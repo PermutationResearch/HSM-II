@@ -1,0 +1,9 @@
+namespace bterm
+
+test "settings catalog covers appearance, terminal, agents and updates" {
+    assert bt_setting_known("theme") && bt_setting_known("voice_record") && bt_setting_known("update_check")
+    assert bt_setting_page("shell") == "Terminal"
+    assert bt_setting_page("tabs") == "Tabs and windows"
+    assert !bt_setting_known("not-a-setting")
+    assert bt_setting_catalog().len() >= 10u64
+}

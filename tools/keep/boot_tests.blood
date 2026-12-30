@@ -1,0 +1,7 @@
+namespace keep
+
+test "the boot unit runs keep resume as the named user" {
+    let text = boot_unit("/usr/bin/keep", "ada")
+    assert text.contains("User=ada") && text.contains("ExecStart=/usr/bin/keep resume")
+    assert text.contains("WantedBy=multi-user.target")
+}

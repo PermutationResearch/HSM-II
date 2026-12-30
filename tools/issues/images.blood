@@ -1,0 +1,270 @@
+/// Pictures in a text for GitHub. A text may name a picture file of its
+/// checkout. GitHub has no public way to attach one to a comment, so the files
+/// are committed to a branch of their own and the text links them there. That
+/// happens only after a typed yes.
+namespace issues
+
+priv const KINDS: Vec<str> = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+
+@derive(std.Json)
+pub struct Picture { pub name: str, pub bytes: u64 }
+
+/// The pictures of one text: where they go, and their copies here.
+@derive(std.Json)
+pub struct Album {
+    /// The repository the branch is made in: the target, or our fork of it.
+    pub at: str = ""
+    pub branch: str = ""
+    pub files: Vec<Picture> = []
+}
+
+priv struct Found { from: u64, to: u64, target: str }
+
+/// Where the addresses of pictures stand: `![text](here)` and `<img src="here">`.
+priv fn targets(body: str) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let at: u64 = 0
+    while true {
+        let start = std.text.find_from(body, "![", at) ?? break
+        at = start + 2
+        let close = std.text.find_from(body, "](", at) ?? break
+        if body[at..close].contains("\n") || body[at..close].contains("]") { continue }
+        let from = close + 2
+        while from < body.len() && body.byte(from) <= 32 { from += 1 }
+        let to = from
+        while to < body.len() && body.byte(to) > 32 && body.byte(to) != 41 { to += 1 }
+        if to > from { out.push(Found { from, to, target: body[from..to].clone() }) }
+    }
+    let low = std.text.lower(body)
+    at = 0
+    while true {
+        let start = std.text.find_from(low, "<img", at) ?? break
+        let end = std.text.find_from(low, ">", start) ?? break
+        at = end + 1
+        let src = std.text.find_from(low, "src", start + 4) ?? continue
+        let from = src + 3
+        while from < end && (body.byte(from) == 32 || body.byte(from) == 61) { from += 1 }
+        if from >= end || (body.byte(from) != 34 && body.byte(from) != 39) { continue }
+        let quote = body.byte(from)
+        from += 1
+        let to = from
+        while to < end && body.byte(to) != quote { to += 1 }
+        if to > from && to < end { out.push(Found { from, to, target: body[from..to].clone() }) }
+    }
+    std.Vec.sort_by(mut out) { a, b => a.from.cmp(b.from) }
+    out
+}
+
+/// A path of the checkout, not an address elsewhere.
+priv fn local(target: str) -> bool {
+    if target.is_empty() || target.starts_with("#") || target.starts_with("//") { return false }
+    for k in 0..target.len() {
+        let b = target.byte(k)
+        // A scheme, such as `https:`.
+        if b == 58 { return k == 0 }
+        if !(b >= 65 && b <= 90 || b >= 97 && b <= 122 || k > 0 && (b >= 48 && b <= 57 || b == 43 || b == 45 || b == 46)) { return true }
+    }
+    true
+}
+
+priv fn hex_of(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { .Some(b - 48) } else if b >= 65 && b <= 70 { .Some(b - 55) } else if b >= 97 && b <= 102 { .Some(b - 87) } else { .None }
+}
+
+/// `%20` and the like, as a browser would read them.
+priv fn unquoted(text: str) -> str {
+    let out: Vec<u8> = []
+    let k: u64 = 0
+    while k < text.len() {
+        let b = text.byte(k)
+        if b == 37 && k + 2 < text.len() && hex_of(text.byte(k + 1)) is .Some(h) && hex_of(text.byte(k + 2)) is .Some(l) { out.push(h * 16 + l); k += 3; continue }
+        out.push(b)
+        k += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn starts_as(ext: str, data: [u8]) -> bool {
+    let head = std.enc.hex_str(data[0..std.num.min(data.len, 12)])
+    match ext {
+        ".png" => head.starts_with("89504e470d0a1a0a"),
+        ".jpg" | ".jpeg" => head.starts_with("ffd8ff"),
+        ".gif" => head.starts_with("474946383761") || head.starts_with("474946383961"),
+        ".webp" => head.len() == 24 && head.starts_with("52494646") && head.ends_with("57454250"),
+        _ => false,
+    }
+}
+
+priv fn kind_of_name(name: str) -> str {
+    let low = std.text.lower(name)
+    for k in KINDS { if low.ends_with(k) { return k.clone() } }
+    ""
+}
+
+/// A name that is safe in an address, and apart from others of the same name.
+priv fn filed(path: str, data: [u8]) -> str {
+    let parts = std.text.split(path, "/")
+    let base = parts[parts.len() - 1].clone()
+    let out = "${std.enc.hex_str(std.crypto.sha256(data))[0..8]}-"
+    for b in std.bytes.of_str(base) {
+        out.push(if b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 46 || b == 95 { std.text.from_utf8_lossy([b]) } else { "_" })
+    }
+    out
+}
+
+/// The repository we may push to: the target, or a fork of it that we have.
+priv fn home_for_pictures(repo: str) -> str needs { Own } fails { Refused } {
+    let there = gh(["api", "repos/$repo"])?
+    // Without the word there is nothing to say we may not.
+    let may = dig(there, ["permissions", "push"])
+    if may.is_null() || may.encode() == "true" { return repo.clone() }
+    let me = text_at(gh(["api", "user"])?, ["login"])
+    let fork = "$me/${repo[(std.text.find(repo, "/") ?? 0) + 1..repo.len()]}"
+    let found = try gh(["api", "repos/$fork"])
+    if found is .Ok(v) && std.text.lower(text_at(v, ["parent", "full_name"])) == std.text.lower(repo) { return fork }
+    fail Refused { why: "you may not write to $repo and have no fork of it for the pictures" }
+}
+
+priv fn pictures_of_draft(id: str) -> str needs { std.sys.Env } { std.path.join(home(), "drafts/$id.pictures") }
+
+/// Our copy behind a link that an earlier draft wrote, as name and path. A change
+/// that was not posted yet carries such links, and their pictures still have to
+/// go up.
+priv fn earlier(repo: str, target: str) -> Option<(str, str)> needs { Own } {
+    if !target.contains("/blob/issues-images/") { return .None }
+    for d in drafts() {
+        if d.repo != repo { continue }
+        for p in d.album.files {
+            if target != "https://github.com/${d.album.at}/blob/${d.album.branch}/${p.name}?raw=true" { continue }
+            let copy = std.path.join(pictures_of_draft(d.id), p.name)
+            if std.sys.Fs.exists(copy) ?? false { return .Some((p.name.clone(), copy)) }
+        }
+    }
+    .None
+}
+
+priv fn Album.holds(a: Album, name: str) -> bool {
+    for p in a.files { if p.name == name { return true } }
+    false
+}
+
+/// Takes a picture into the album, with a copy of its own for this draft.
+priv fn Album.take(mut a: Album, id: str, name: str, data: [u8]) needs { Own } fails { Refused } {
+    if a.holds(name) { return }
+    a.files.push(Picture { name: name.clone(), bytes: data.len() })
+    let folder = pictures_of_draft(id)
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(std.path.join(folder, name), data)?
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot keep image ${plain(name)}: ${kind.message()}" } }
+}
+
+/// Reads the pictures that the texts name in the checkout at `root`, keeps a
+/// copy of each, and writes the texts again with the addresses they will have.
+/// A picture that may not go fails the whole, so that nothing is half posted.
+pub fn gather(id: str, repo: str, root: str, bodies: Vec<str>, most: u64) -> (Album, Vec<str>) needs { Own } fails { Refused } {
+    let album = Album {}
+    let wanted = false
+    for body in bodies { for f in targets(body) { if local(f.target) || earlier(repo, f.target) is .Some(_) { wanted = true } } }
+    let out: Vec<str> = []
+    if !wanted {
+        for body in bodies { out.push(body.clone()) }
+        return (album, out)
+    }
+    let top = std.sys.Fs.resolve(root) ?? fail Refused { why: "the checkout of the pictures is gone" }
+    let named: Map<str, str> = Map.new()
+    for body in bodies {
+        for f in targets(body) {
+            if named.contains(f.target) { continue }
+            if earlier(repo, f.target) is .Some(kept) {
+                let data = std.sys.Fs.read(kept.1) ?? fail Refused { why: "the copy of ${plain(kept.0)} is gone" }
+                album.take(id, kept.0, data)?
+                named.insert(f.target.clone(), kept.0.clone())
+                continue
+            }
+            if !local(f.target) { continue }
+            let shown = plain(f.target)
+            let path = unquoted(f.target)
+            let own = std.sys.Env.var("HOME") ?? ""
+            // Folders of this computer were written as `~` for others.
+            if path.starts_with("~/") && !own.is_empty() { let tail = path[2..path.len()].clone(); path = std.path.join(own, tail) }
+            let real = std.sys.Fs.resolve(if path.starts_with("/") { path.clone() } else { std.path.join(top, path) }) ?? fail Refused { why: "image $shown cannot be read from the checkout" }
+            if !real.starts_with("$top/") { fail Refused { why: "image $shown resolves outside the checkout" } }
+            let seen = std.sys.Fs.lstat(real) ?? fail Refused { why: "image $shown cannot be read from the checkout" }
+            if !(seen.kind is .File) { fail Refused { why: "image $shown is not a regular file" } }
+            let ext = kind_of_name(real)
+            if ext.is_empty() { fail Refused { why: "image $shown is not an image (allowed: ${std.text.join(KINDS, ", ")})" } }
+            if seen.len > most { fail Refused { why: "image $shown is ${seen.len} bytes, over the $most-byte image limit" } }
+            let data = std.sys.Fs.read(real) ?? fail Refused { why: "image $shown cannot be read from the checkout" }
+            if !starts_as(ext, data) { fail Refused { why: "image $shown: content does not match its $ext extension" } }
+            let name = filed(real, data)
+            album.take(id, name, data)?
+            named.insert(f.target.clone(), name)
+        }
+    }
+    album.at = home_for_pictures(repo)?
+    let all: Vec<u8> = []
+    for p in album.files { for b in std.bytes.of_str(p.name) { all.push(b) } }
+    album.branch = "issues-images/${std.enc.hex_str(std.crypto.sha256(all))[0..16]}"
+    for body in bodies {
+        let next = ""
+        let from: u64 = 0
+        for f in targets(body) {
+            if f.from < from { continue }
+            let name = named.get(f.target) ?? continue
+            next.push(body[from..f.from].clone())
+            next.push("https://github.com/${album.at}/blob/${album.branch}/$name?raw=true")
+            from = f.to
+        }
+        next.push(body[from..body.len()].clone())
+        out.push(next)
+    }
+    (album, out)
+}
+
+/// What the person is told before the yes.
+pub fn Album.shown(a: Album) -> str {
+    if a.files.is_empty() { return "" }
+    let out = "The pictures become public with the text (as visible as ${a.at}). On your yes they are committed to the branch ${a.branch} of ${a.at}:\n"
+    for p in a.files { out.push("  ${plain(p.name)}  (${p.bytes} bytes)\n") }
+    out
+}
+
+@derive(std.Json)
+priv struct Blob { content: str, encoding: str }
+@derive(std.Json)
+priv struct Leaf { path: str, mode: str, type: str, sha: str }
+@derive(std.Json)
+priv struct Tree { tree: Vec<Leaf> }
+@derive(std.Json)
+priv struct Commit { message: str, tree: str, parents: Vec<str> }
+@derive(std.Json)
+priv struct Ref { ref: str, sha: str }
+
+/// One call of GitHub's Git data API.
+priv fn sent(at: str, what: str, file: str, body: str) -> std.json.Value needs { Own } fails { Refused } {
+    put(file, body)?
+    let went = try gh(["api", "repos/$at/git/$what", "--method", "POST", "--input", file.clone()])
+    let _ = try std.sys.Fs.remove(file)
+    match went { .Ok(v) => v, .Err(Refused { why }) => fail Refused { why: "uploading the pictures failed: $why; nothing was posted" } }
+}
+
+/// Commits the pictures to their branch. Only after a typed yes.
+pub fn Album.upload(a: Album, id: str) needs { Own } fails { Refused } {
+    if a.files.is_empty() { return }
+    // The branch is named by what it holds, so one that is there is the same.
+    let had = try gh(["api", "repos/${a.at}/git/ref/heads/${a.branch}"])
+    if had is .Ok(v) && !text_at(v, ["object", "sha"]).is_empty() { return }
+    let folder = pictures_of_draft(id)
+    let file = std.path.join(home(), "drafts/.$id.upload")
+    let leaves: Vec<Leaf> = []
+    for p in a.files {
+        let data = std.sys.Fs.read(std.path.join(folder, p.name)) ?? fail Refused { why: "the copy of ${p.name} is gone; nothing was posted" }
+        let blob = sent(a.at, "blobs", file, std.json.encode(Blob { content: std.enc.base64_str(data, .Standard), encoding: "base64" }))?
+        leaves.push(Leaf { path: p.name.clone(), mode: "100644", type: "blob", sha: text_at(blob, ["sha"]) })
+    }
+    let tree = sent(a.at, "trees", file, std.json.encode(Tree { tree: leaves }))?
+    // No parent: the branch holds the pictures and nothing else.
+    let commit = sent(a.at, "commits", file, std.json.encode(Commit { message: "Pictures for a comment", tree: text_at(tree, ["sha"]), parents: [] }))?
+    let _ = sent(a.at, "refs", file, std.json.encode(Ref { ref: "refs/heads/${a.branch}", sha: text_at(commit, ["sha"]) }))?
+}

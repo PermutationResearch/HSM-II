@@ -1,0 +1,236 @@
+namespace agent
+
+/// What a link says: where the room is, and what opens it.
+pub struct RoomLink { base: str, room: str, key: Vec<u8>, token: str = "" }
+
+/// Reads a link in any of the ways one is written: the browser's address, the
+/// relay's with /r/, or only ROOM.KEY for our own relay.
+pub fn link_of(text: str, usual: str) -> RoomLink fails { Failed } {
+    let bad = Failed { why: "that is no link to a shared chat" }
+    let t = std.text.replace(std.text.trim(text), "%23", "#")
+    let base = usual.clone()
+    if (try std.text.find(t, "#")) is .Ok(k) {
+        let left = t[0..k].clone()
+        let right = std.text.replace(t[k + 1..t.len()].clone(), "#", ".")
+        if right.contains(".") {
+            if !left.is_empty() { base = left.clone() }
+            t = right
+        } else { t = "$left.$right" }
+    }
+    if (try std.text.rfind(t, "/r/")) is .Ok(k) { base = t[0..k].clone(); t = t[k + 3..t.len()].clone() }
+    let dot = std.text.rfind(t, ".") ?? fail bad
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(t[dot + 1..t.len()]), .UrlNoPad) ?? fail bad
+    if !room_name(t[0..dot]) || raw.len() != 32 && raw.len() != 48 { fail bad }
+    if base.is_empty() { fail Failed { why: "the link does not say which relay; set collab.relay, or use the whole link" } }
+    let key: Vec<u8> = [ b for b in raw[0..32] ]
+    RoomLink { base: relay_url(base), room: t[0..dot].clone(), key, token: if raw.len() == 48 { std.enc.base64_str(raw[32..48], .UrlNoPad) } else { "" } }
+}
+
+/// How it stands with the chat we look at.
+priv struct Guest { link: RoomLink, id: str, name: str, busy: bool = false, over: bool = false, open: bool = false, people: Vec<str> = [], crew: Vec<str> = [], asked: Fed = Fed { kind: "" }, rest: str = "", all: str = "", last: str = "", title: str = "", answers: u64 = 0, room: str = "", from: u64 = 0, line: Line, up: u64 = 0, drawn: str = "", bad: u64 = 0, told: i64 = 0, input: Vec<u8> = [], awaits: u64 = 0, ended: bool = false, left: bool = false }
+
+priv fn Guest.send(g: Guest, kind: str, text: str, to: str) needs { Machine, std.sys.Random } fails { Failed } {
+    let c = Came { once: chance(16)?, id: g.id.clone(), name: g.name.clone(), kind: kind.clone(), text: text.clone(), token: g.link.token.clone(), to: to.clone() }
+    let (status, why) = put_far("${g.link.base}/r/${g.link.room}/in", "", seal(g.link.key, std.json.encode(c))?)
+    if status != 200 && kind != "here" { fail Failed { why: "not sent: ${if why.is_empty() { "the relay said $status" } else { why }}" } }
+}
+
+priv fn Guest.show(mut g: Guest, f: Fed, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    // Text is shown by the line, so that the prompt can stand below it.
+    if f.kind == "text" {
+        g.rest.push(f.text)
+        g.last.push(f.text)
+        g.all.push(f.text)
+        if (try std.text.rfind(g.rest, "\n")) is .Ok(k) { v.speak(g.rest[0..k + 1])?; g.rest = g.rest[k + 1..g.rest.len()].clone() }
+        return
+    }
+    if !g.rest.is_empty() { v.speak(g.rest)?; g.rest = "" }
+    v.rest()?
+    let by = if f.who.is_empty() { "" } else { "${plain(f.who)}: " }
+    match f.kind {
+        "meta" => {
+            if f.pane.is_empty() && !f.who.is_empty() { g.room = if g.link.token.is_empty() && f.who == "control" { "view" } else { f.who.clone() }; g.title = f.text.clone(); v.say("$DIM${plain(f.text)} · ${if g.room == "control" { "you can write, too" } else { "you can only look" }}$OFF\n")? } else { v.say("$DIM${plain(f.text)}${if f.tool.is_empty() { "" } else { " · ${plain(f.tool)}" }}$OFF\n")? }
+        },
+        "ask" => { g.busy = true; g.last = ""; g.all.push("\n\n› ${f.text}\n\n"); v.begin(); v.say("› $by${plain(f.text)}\n")? },
+        "thought" => if v.thoughts { v.say("$DIM${plain(f.text)}$OFF")? },
+        "tool" => v.call(f.tool, f.text)?,
+        "result" => v.result(f.tool, f.text)?,
+        "note" => v.say("$DIM${plain(f.text)}$OFF\n")?,
+        "done" => { g.busy = false; g.answers += 1; if !f.text.is_empty() { v.say("$DIM${plain(f.text)}$OFF\n")? } },
+        "error" => { g.busy = false; g.answers += 1; v.say("$RED${plain(f.text)}$OFF\n")? },
+        "question" => {
+            g.asked = f.clone()
+            v.say("\x1b[33m?$OFF ${plain(f.text)}\n")?
+            for k in 0..f.choices.len() { v.say("  ${k + 1}  ${plain(f.choices[k])}\n")? }
+            if g.room == "control" { v.say(if f.tool == "allow" { "$DIM  y yes · a always this · n no, or say why not$OFF\n" } else { "$DIM  a number, or your own words$OFF\n" })? }
+        },
+        "answered" => { g.asked = Fed { kind: "" } },
+        "people" => { g.people = f.choices.clone(); v.say("${DIM}here: ${plain(std.text.join(f.choices, ", "))}$OFF\n")? },
+        "crew" => { g.crew = f.choices.clone() },
+        "helper" => if f.id == g.id { v.say("${plain(f.text)}\n")? },
+        "chat" => v.say("$DIM$by${plain(f.text)}$OFF\n")?,
+        "refused" => if f.id == g.id { v.say("$RED${plain(f.text)}$OFF\n")? },
+        "bye" => if f.pane.is_empty() { g.over = true; v.say("${DIM}the chat is no longer shared$OFF\n")? },
+        _ => {},
+    }
+}
+
+/// What the guest typed. True when they leave.
+priv fn Guest.typed(mut g: Guest, text: str, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Random } fails { Failed } {
+    let words = std.text.trim(text)
+    if words.is_empty() { return false }
+    if !words.starts_with("/") {
+        if g.room != "control" { g.send("chat", words, "")?; return false }
+        if !g.asked.id.is_empty() { g.send("answer", words, g.asked.id)?; return false }
+        g.busy = true
+        g.send("say", text, "")?
+        return false
+    }
+    let at = std.text.find(words, " ") ?? words.len()
+    let rest = std.text.trim(words[at..words.len()])
+    match words[0..at] {
+        "/leave" | "/quit" | "/exit" => return true,
+        "/stop" => g.send("stop", "", "")?,
+        "/chat" => if !rest.is_empty() { g.send("chat", rest, "")? },
+        "/collab" | "/who" => v.say("$DIM${plain(g.title)} · here: ${plain(std.text.join(g.people, ", "))}$OFF\n")?,
+        "/thoughts" => { v.thoughts = !v.thoughts; v.say("${DIM}thoughts are ${if v.thoughts { "shown" } else { "hidden" }}$OFF\n")? },
+        "/open" => { let k = std.num.max(std.num.parse_u64(rest) ?? 1, 1); if k > v.cards.len() { fail Failed { why: "no tool has answered yet" } }; v.say(v.cards[v.cards.len() - k])? },
+        "/dump" => v.say("${plain(g.all)}\n")?,
+        "/export" => { let path = if rest.is_empty() { "shared-chat.md" } else { rest }; let went = try std.sys.Fs.write_atomic(path, "# ${g.title}\n${g.all}\n"); if went is .Err(e) { fail Failed { why: "cannot write $path: ${e.kind.message()}" } }; v.say("${DIM}wrote ${plain(path)}$OFF\n")? },
+        "/copy" => { to_clipboard(if rest == "all" { g.all.clone() } else { g.last.clone() })?; v.say("${DIM}copied$OFF\n")? },
+        "/crew" | "/hub" => {
+            if rest.is_empty() { v.say(if g.crew.is_empty() { "${DIM}no helpers$OFF\n" } else { "${plain(std.text.join(g.crew, "\n"))}\n" })?; return false }
+            let k = std.text.find(rest, " ") ?? rest.len()
+            let more = std.text.trim(rest[k..rest.len()])
+            if rest[0..k] == "stop" { g.send("end", "", more)? } else if more.is_empty() { g.send("look", "", rest)? } else { g.send("tell", more, rest[0..k])? }
+        },
+        _ => v.say("${DIM}/stop what goes on (or Esc) · /chat TEXT to the people only · /who · /crew NAME, NAME TEXT or stop NAME · /open N · /thoughts · /copy · /dump · /export FILE · /leave$OFF\n")?,
+    }
+    false
+}
+
+/// Takes part in a shared chat until the guest leaves or it ends. The keyboard
+/// must be in raw mode if `v` is a screen.
+pub fn take_part(link: RoomLink, name: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let g = Guest { link: link.clone(), id: chance(12)?, name: name.clone(), line: Line.with([]) }
+    while true {
+        let child = listen_far("${link.base}/r/${link.room}/out", "", g.from)?
+        let went: std.Result<(), Failed> = try g.hears(mut child, mut v)
+        child.abort()
+        went?
+        if g.over || g.left { break }
+        g.bad += 1
+        if !g.open || g.bad > 20 { fail Failed { why: if g.open { "the relay does not answer any more" } else { "there is no such chat, or its relay cannot be reached" } } }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    if v.screen { std.sys.Stdio.write_out("\r\n")? }
+    if !g.over && g.open { let _ = try g.send("bye", "", "") }
+}
+
+priv fn to_screen(text: str) needs { std.sys.Stdio } fails { Failed } {
+    if (try std.sys.Stdio.write_out(text)) is .Err(e) { fail Failed { why: "cannot write to the terminal: ${e.kind.message()}" } }
+}
+
+/// Takes the prompt off the screen.
+priv fn Guest.wipes(mut g: Guest, v: View) needs { std.sys.Stdio } fails { Failed } {
+    if v.screen { to_screen("\r${if g.up > 0 { "\x1b[${g.up}A" } else { "" }}\x1b[J")?; g.up = 0; g.drawn = "" }
+}
+
+/// Until one connection to the relay ends.
+priv fn Guest.hears(mut g: Guest, mut child: std.sys.IoChild, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.os.Libc } fails { Failed } {
+    let part: str = ""
+    while !g.left {
+        let got = std.bytes.Bytes.new()
+        let _ = try child.read_stdout_within(mut got, 30_000_000)
+        if got.len() > 0 { part.push(std.text.from_utf8_lossy(got.view_of())); g.bad = 0; g.open = true }
+        let new = heard_in(mut part)
+        if !new.is_empty() { g.wipes(v)? }
+        for h in new {
+            if h.over { g.over = true; return }
+            g.from = h.at
+            let text = unseal(g.link.key, h.line) ?? fail Failed { why: "this link does not open the chat" }
+            for f in std.json.decode<Vec<Fed>>(text) ?? [] { g.show(f, mut v)? }
+            if g.over { return }
+        }
+        if g.open && now_ms() - g.told > 20_000 { g.send(if g.told == 0 { "hello" } else { "here" }, "", "")?; g.told = now_ms() }
+        if v.screen { g.keys(mut v)? } else if g.open && !g.room.is_empty() { g.pipe(mut v)? }
+        if Halt.asked() { g.left = true }
+        let done = try child.try_wait()
+        if done is .Ok(.Some(_)) && got.len() == 0 { return }
+    }
+}
+
+priv fn Guest.keys(mut g: Guest, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.os.Libc } fails { Failed } {
+    let bytes = std.bytes.Bytes.new()
+    let read = try std.sys.read_fd_within(0, "the terminal", mut bytes, 20_000_000, true)
+    match read { .Ok(n) => if n == 0 { g.left = true }, .Err(e) => if e.kind is .TimedOut { g.line.settle() } else { g.left = true } }
+    let key = std.text.from_utf8_lossy(bytes.view_of())
+    let say = ""
+    // Escape stops the agent, also in the middle of a line.
+    if key == "\x1b" || key == "\x03" && g.line.text.is_empty() && g.busy && g.room == "control" { if g.busy && g.room == "control" { say = "/stop" } } else if bytes.len() > 0 {
+        match g.line.take(bytes.view_of()) { .Send => { say = g.line.text.clone(); g.line.next() }, .Quit => { g.left = true }, .Drop => { g.line.text = ""; g.line.at = 0 }, _ => {} }
+    }
+    if !say.is_empty() {
+        g.wipes(v)?
+        let went = try g.typed(say, mut v)
+        match went { .Ok(leaves) => if leaves { g.left = true }, .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }
+    }
+    let r = g.line.rows(columns())
+    let below = r.rows.len() - 1 - r.row
+    let drawn = "\x1b[J${std.text.join(r.rows, "\r\n")}${if below > 0 { "\x1b[${below}A" } else { "" }}\r${if r.col > 0 { "\x1b[${r.col}C" } else { "" }}"
+    // Untouched, it is not drawn again, which would end a selection.
+    if drawn != g.drawn { to_screen("\r${if g.up > 0 { "\x1b[${g.up}A" } else { "" }}$drawn")? }
+    g.drawn = drawn
+    g.up = r.row
+}
+
+/// Lines from a program or a file.
+priv fn Guest.pipe(mut g: Guest, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.os.Libc } fails { Failed } {
+    if !g.ended {
+        let bytes = std.bytes.Bytes.new()
+        let read = try std.sys.read_fd_within(0, "the input", mut bytes, 20_000_000, true)
+        match read { .Ok(n) => if n == 0 { g.ended = true }, .Err(e) => if !(e.kind is .TimedOut) { g.ended = true } }
+        for b in bytes.view_of() { g.input.push(b) }
+        if g.ended && !g.input.is_empty() { g.input.push(10) }
+    }
+    while true {
+        let end: Option<u64> = .None
+        for k in 0..g.input.len() { if g.input[k] == 10 { end = .Some(k); break } }
+        let .Some(k) = end else { break }
+        let first: Vec<u8> = [ b for b in g.input[0..k] ]
+        let said = std.text.from_utf8_lossy(first)
+        g.input = [ b for b in g.input[k + 1..g.input.len()] ]
+        if !said.starts_with("/") && g.room == "control" { g.awaits = g.answers + 1 }
+        if g.typed(said, mut v)? { g.left = true; return }
+    }
+    // With nothing more to say, it stays for the answer.
+    if g.ended && g.awaits > 0 && g.answers >= g.awaits && !g.busy { g.left = true }
+}
+
+priv fn guest_name(set: Settings, given: str) -> str needs { std.sys.Env } {
+    let n = set.word(given, "collab", "name", "")
+    if n.is_empty() { std.sys.Env.var("USER") ?? "guest" } else { n }
+}
+
+/// `agent join LINK`.
+pub fn join_cli(link: str, name: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let set = settings(std.sys.Fs.resolve(".")?, "")?
+    let l = link_of(link, set.word("", "collab", "relay", ""))?
+    let who = guest_name(set, name)
+    let v = View { screen: std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1), theme: theme_of(set) }
+    v.begin()
+    if !v.screen { take_part(l, who, mut v)?; return 0 }
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    std.sys.Stdio.write_out("\x1b[?2004h")?
+    let went: std.Result<(), Failed> = try part_of_it(l, who, mut v)
+    let _ = try std.sys.Stdio.write_out("\x1b[?2004l")
+    std.sys.Tty.restore(tty, before)?
+    went?
+    0
+}
+
+pub fn part_of_it(l: RoomLink, who: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.os.Libc } fails { Failed } {
+    try { take_part(l, who, mut v)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, .. } => fail Failed { why: "the terminal or curl failed: ${kind.message()}" } }
+}

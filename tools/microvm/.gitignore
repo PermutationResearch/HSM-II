@@ -1,3 +1,6 @@
 .blood/
 /microvm
 native/guest.inc
+native/linux_guest.inc
+native/page.inc
+standin/guest

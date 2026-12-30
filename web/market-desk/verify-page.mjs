@@ -33,6 +33,7 @@ function shell({ title, description = DEFAULT_DESCRIPTION, tag, h1, badge, badge
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title>
 <meta name="description" content="${description}">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📟</text></svg>">
 <link rel="stylesheet" href="/verify.css"></head>
 <body><div class="desktop">
 <nav class="desktop-icons" aria-label="Desktop"><a class="desktop-icon" href="/"><span class="glyph">📟</span><span class="label">Live Tape</span></a><a class="desktop-icon" href="/stocks"><span class="glyph">🏦</span><span class="label">Stock Screener</span></a><a class="desktop-icon" href="/portfolio"><span class="glyph">🧮</span><span class="label">Portfolio Lab</span></a><a class="desktop-icon selected" href="/verify"><span class="glyph">🔍</span><span class="label">Verify Token</span></a><a class="desktop-icon" href="/api/status"><span class="glyph">📈</span><span class="label">Status</span></a></nav>

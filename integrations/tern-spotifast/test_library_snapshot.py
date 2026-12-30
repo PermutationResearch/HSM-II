@@ -10,7 +10,7 @@ from library_snapshot import MAX_BYTES, snapshot
 
 class LibrarySnapshotTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="spoti-library-", dir="/private/tmp")
+        self.tmp = tempfile.TemporaryDirectory(prefix="spoti-library-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.path = self.root / "session.json"

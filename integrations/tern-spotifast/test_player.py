@@ -1,7 +1,7 @@
 """Exercise real Tern panes against an isolated Spotifast CLI fixture.
 
 Run: python3 integrations/tern-spotifast/test_player.py
-Needs the Tern desktop CLI and permission to start a test window.
+Needs the Tern desktop CLI. TERN_TEST_HEADLESS=1 runs its offscreen renderer.
 Never reads credentials or changes the user's actual playback or Tern config.
 """
 
@@ -18,6 +18,7 @@ import unittest
 
 PLUGIN = Path(__file__).resolve().parent
 TERN = shutil.which("tern")
+HEADLESS = os.environ.get("TERN_TEST_HEADLESS") == "1"
 FIXTURE = r'''
 import hashlib, json, sys, time
 from pathlib import Path
@@ -130,7 +131,8 @@ else:
 class PlayerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix="tern-spoti-", dir="/private/tmp")
+        # Keep the Unix control socket below the system's path length limit.
+        cls.tmp = tempfile.TemporaryDirectory(prefix="tern-spoti-", dir="/tmp")
         cls.root = Path(cls.tmp.name)
         config = cls.root / "config"
         (config / "plugins").mkdir(parents=True)
@@ -143,8 +145,9 @@ class PlayerTest(unittest.TestCase):
                        TERN_SPOTIFAST_SESSION=str(cls.root / "session.json"), TERN_SPOTIFAST_PYTHON=sys.executable,
                        TERN_SPOTIFAST_CACHE=str(cls.root / "cache"), TERN_SPOTIFAST_PUBLIC_TITLES="0")
         cls.log = (cls.root / "tern.log").open("w+")
+        command = [TERN, "serve"] if HEADLESS else [TERN]
         cls.process = subprocess.Popen(
-            [TERN, "--control", cls.socket],
+            [*command, "--control", cls.socket],
             env=cls.env, stdout=cls.log, stderr=cls.log,
         )
         cls.addClassCleanup(cls.cleanup)
@@ -154,6 +157,9 @@ class PlayerTest(unittest.TestCase):
                 cls.log.seek(0)
                 raise RuntimeError("Tern renderer did not start: " + cls.log.read())
             time.sleep(0.1)
+        if HEADLESS:
+            # serve uses session-local plugins instead of the desktop daemon.
+            cls.ctl("plugins", "load", str(PLUGIN))
 
     @classmethod
     def cleanup(cls):
@@ -166,15 +172,25 @@ class PlayerTest(unittest.TestCase):
         cls.log.close()
         cls.tmp.cleanup()
 
-    def ctl(self, *args):
+    @classmethod
+    def ctl(cls, *args):
         result = subprocess.run(
-            [TERN, "ctl", "--control", self.socket, *args], env=self.env,
+            [TERN, "ctl", "--control", cls.socket, *args], env=cls.env,
             text=True, capture_output=True, timeout=25,
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if result.returncode != 0:
+            raise AssertionError(result.stdout + result.stderr)
         answer = json.loads(result.stdout)
-        self.assertTrue(answer.get("ok"), answer)
+        if not answer.get("ok"):
+            raise AssertionError(answer)
         return answer
+
+    def poll(self, seconds=0.1):
+        # The offscreen renderer advances timers only on explicit clock ticks.
+        if HEADLESS:
+            self.ctl("wait", str(round(seconds * 1000)))
+        else:
+            time.sleep(seconds)
 
     def setUp(self):
         self.data = dict(state="paused", title="Midnight & Montréal", artist="Test Artist",
@@ -203,11 +219,30 @@ class PlayerTest(unittest.TestCase):
         while "Midnight & Montréal" not in (self.ctl("state").get("focused", {}).get("label") or ""):
             if time.monotonic() > deadline:
                 self.fail("The player did not receive the initial track")
-            time.sleep(0.1)
+            self.poll()
         if self._testMethodName not in {"test_player_fills_pane", "test_side_player_launch"}:
             self.ctl("zoom")
             self.ctl("key", "d")
             self.wait_text("Midnight & Montréal")
+            if HEADLESS:
+                self.wait_for_queue_layout()
+
+    def wait_for_queue_layout(self):
+        # The title is ready before the queue arrives and zoom finishes. Tern
+        # clicks the center of a selector, so wait for both controls to stay
+        # in place across a renderer tick before sending any pointer input.
+        selector = 'button[data-role="choose_playlist"], button[data-role="queue_play=2"]'
+        previous = None
+        deadline = time.monotonic() + 10
+        while True:
+            nodes = self.ctl("tree", selector)["nodes"]
+            rects = [node["rect"] for node in nodes]
+            if len(rects) == 2 and all(w > 0 and h > 0 for _, _, w, h in rects) and rects == previous:
+                return
+            if time.monotonic() > deadline:
+                self.fail(f"Player controls did not settle after zoom: {rects!r}")
+            previous = rects
+            self.poll()
 
     def tearDown(self):
         self.ctl("close")
@@ -230,7 +265,7 @@ class PlayerTest(unittest.TestCase):
                 log = (self.root / "tern.log").read_text()[-2500:]
                 self.fail(f"Expected {text!r}, absent {absent!r}, got {actual!r}\n"
                           f"Window state: {self.ctl('state')}\nTern log: {log}")
-            time.sleep(0.1)
+            self.poll()
 
     def click(self, label):
         self.wait_text("CONNECTED / SPOTIFAST")
@@ -362,7 +397,7 @@ class PlayerTest(unittest.TestCase):
         self.ctl("click", 'button[data-role="repeat_mode"]')
         deadline = time.monotonic() + 3
         while len(self.commands()) < 2 and time.monotonic() < deadline:
-            time.sleep(0.1)
+            self.poll()
         self.assertEqual(self.commands(), [["shuffle"], ["repeat"]],
                          "Both rapid control clicks should reach Spotifast in order")
 
@@ -463,14 +498,14 @@ class PlayerTest(unittest.TestCase):
         deadline = time.monotonic() + 3
         while not json.loads((self.root / "state.json").read_text()).get("pending_select"):
             self.assertLess(time.monotonic(), deadline, "The native request was never accepted")
-            time.sleep(0.05)
+            self.poll(0.05)
         accepted = json.loads((self.root / "state.json").read_text())["pending_select"]["token"]
         while True:
             observed = json.loads((self.root / "queue-observed.json").read_text())
             if observed and observed["token"] == accepted and observed["status"] == "pending":
                 break
             self.assertLess(time.monotonic(), deadline, "Tern never read the accepted native request")
-            time.sleep(0.05)
+            self.poll(0.05)
         current = json.loads((self.root / "state.json").read_text())
         current.pop("pending_select")
         current["selection"] = dict(token="another-client", uri="spotify:track:" + "B" * 22,
@@ -684,7 +719,7 @@ class PlayerTest(unittest.TestCase):
         self.wait_text("CONNECTED / SPOTIFAST")
         deadline = time.monotonic() + 5
         while len(self.commands()) < 6 and time.monotonic() < deadline:
-            time.sleep(0.1)
+            self.poll()
         self.assertEqual(self.commands(), [["seek-to", "40"], ["seek-to", "30"], ["seek-to", "100"],
                                           ["volume", "30"], ["shuffle"], ["repeat"]])
 

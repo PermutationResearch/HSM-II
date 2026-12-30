@@ -68,5 +68,8 @@ networks, the static site, and self-updates. `desk` is the full-screen view.
 
 ## Tests
 
+The CLI suite needs Git and Node.js. It uses Python 3’s standard XML parser to
+validate the exported SVG.
+
     blood test
     blood build -o flywheel && node --test cli.test.mjs

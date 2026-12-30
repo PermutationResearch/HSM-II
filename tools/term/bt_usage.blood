@@ -1,0 +1,51 @@
+/// Provider-specific usage adapters for the widget bar. Each adapter reads a
+/// local quota file or a documented environment value. Live vendor APIs are
+/// used only when the matching key is already in the environment.
+namespace bterm
+
+priv struct BtQuota { provider: str, used: str, limit: str, unit: str }
+
+priv fn bt_quota_line(q: BtQuota) -> str {
+    if q.limit.is_empty() { "${q.provider} ${q.used} ${q.unit}" } else { "${q.provider} ${q.used}/${q.limit} ${q.unit}" }
+}
+
+priv fn bt_quota_from_text(provider: str, text: str) -> BtQuota {
+    let used = ""
+    let limit = ""
+    let unit = "req"
+    for line in std.text.lines(text) {
+        let t = line.trim()
+        if t.starts_with("used=") { used = t[5u64..t.len()].clone() }
+        if t.starts_with("limit=") { limit = t[6u64..t.len()].clone() }
+        if t.starts_with("unit=") { unit = t[5u64..t.len()].clone() }
+        if t.contains("/") && used.is_empty() {
+            let cut = try std.text.split_once(t, "/")
+            if cut is .Ok(pair) { used = pair.before.trim().clone(); limit = pair.after.trim().clone() }
+        }
+    }
+    BtQuota { provider: provider.clone(), used, limit, unit }
+}
+
+priv fn bt_usage_adapters() -> Vec<str> {
+    ["openai", "anthropic", "stencil", "omp", "ollama", "code-agent"]
+}
+
+priv fn bt_usage_read(provider: str) -> BtQuota needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HSM_TERM_DIR") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state/blood-terminal")
+    let file = std.path.join(home, "usage-$provider.txt")
+    if std.sys.Fs.exists(file) ?? false {
+        return bt_quota_from_text(provider, std.sys.Fs.read_text(file) ?? "")
+    }
+    let env_used = std.sys.Env.var("USAGE_${std.text.upper(provider)}_USED") ?? ""
+    let env_limit = std.sys.Env.var("USAGE_${std.text.upper(provider)}_LIMIT") ?? ""
+    BtQuota { provider: provider.clone(), used: env_used, limit: env_limit, unit: "req" }
+}
+
+priv fn bt_usage_lines() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in bt_usage_adapters() {
+        let q = bt_usage_read(name)
+        if !q.used.is_empty() { out.push(bt_quota_line(q)) }
+    }
+    out
+}

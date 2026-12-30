@@ -1,0 +1,125 @@
+namespace bterm
+
+/// Follow the caret when the terminal is narrower than the editor's
+/// wrapped rows. Split by cells so a UTF-8 character is never cut in half.
+priv fn bt_draft_tail(before: str, width: f32) -> str {
+    let cells = std.text.str_width(before)
+    let room = ((width - 58.0) / 9.0).to_u64()
+    if cells <= room { return before.clone() }
+    let (_, tail) = bt_omp_split(before, cells - room)
+    "…$tail"
+}
+
+priv fn bt_omp_draft_view(mut v: ui.View<BtMsg>, home: BtOmp, box: BtOmpLayout, fg: ui.Color, muted: ui.Color, caret: ui.Color, empty: bool) {
+    let input = ch_text_style(mut v, fg, 14.0, ui.FACE_REGULAR)
+    let dim = ch_text_style(mut v, muted, 14.0, ui.FACE_REGULAR)
+    let (start, end) = bt_draft_window(home, box)
+    let cursor = v.style(ui.Style { bg: .Some(caret) })
+    v.col("input", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 + box.rise }, pad: ui.Insets.xy(9.0, 7.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for i in start..end {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
+                if i != home.caret {
+                    v.text_box("line", home.lines[i].clone(), .Fill, .Hug, input)
+                } else if empty && home.ghost.is_empty() {
+                    v.text("hint", "What are we cooking?", dim)
+                } else {
+                    if !home.before.is_empty() { v.text("before", bt_draft_tail(home.before, box.width), input) }
+                    v.rect("cursor", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 17.0 }, style: cursor })
+                    if !home.after.is_empty() { v.text_box("after", home.after.clone(), .Fill, .Hug, input) }
+                    if !home.ghost.is_empty() { v.text_box("prediction", home.ghost.clone(), .Fill, .Hug, dim) }
+                }
+            }
+        }
+        if !home.hints.is_empty() {
+            v.text_box("completions", std.text.join(home.hints, "     "), .Fill, .Fixed { pt: 20.0 }, dim)
+        }
+    }
+}
+
+/// The live TSP editor already supplies a validated cursor offset. Preserve
+/// trailing spaces and empty lines, which the ANSI projection cannot do.
+priv fn bt_dock_editor(term: vt.Terminal, bar: str, chat: bool) -> Option<BtOmp> {
+    let (text, cursor, props) = term.sink.tsp_editor("omp.editor", "input") ?? return .None
+    if (props.get("chat") ?? return .None).as_bool() != .Some(chat) { return .None }
+    // A tool can clear the status report while the dock remains live.
+    let meta = bar.clone()
+    if (try props.get("bar")) is .Ok(raw) && raw.as_str() is .Some(saved) && !saved.is_empty() { meta = saved.clone() }
+    let home = BtOmp { model: bt_bar_read(meta).model, dock: true }
+    if (try props.get("root")) is .Ok(raw) && raw.as_str() is .Some(path) && path.starts_with("/") { home.root = path.clone() }
+    if chat {
+        for e in term.sink.tsp_editor_events("omp.editor", "input") {
+            home.events.push(BtOmpEvent { kind: e.kind.clone(), id: e.id.clone(), title: e.title.clone(), text: e.text.clone(), state: e.state.clone(), ms: e.ms, images: e.images.clone(), image_cols: e.image_cols, image_rows: e.image_rows, rate: e.rate, tokens: e.tokens, expanded: e.expanded })
+        }
+    }
+    if (try props.get("busy")) is .Ok(busy) { home.streaming = busy.as_bool() ?? false }
+    if home.model.is_empty() { return .None }
+    bt_omp_metadata(mut home, meta)
+    home.lines = std.text.split(text, "\n")
+    let left = std.text.split(text[0..cursor].clone(), "\n")
+    if left.is_empty() { return .None }
+    home.caret = left.len() - 1
+    home.before = left[home.caret].clone()
+    let right = std.text.splitn(text[cursor..text.len()].clone(), "\n", 2u64)
+    if !right.is_empty() { home.after = right[0].clone() }
+    if (try props.get("ghost")) is .Ok(g) { home.ghost = g.as_str() ?? "" }
+    if (try props.get("selected")) is .Ok(i) { home.selected = i.as_u64() ?? 0 }
+    if (try props.get("choices")) is .Ok(items) && items.is_array() {
+        for i in 0u64..std.num.min(items.len(), 64u64) {
+            let raw = items.at(i) ?? continue
+            let row = raw.as_str() ?? continue
+            let label = if row.starts_with("@") { "  $row" } else { row.clone() }
+            let item = bt_omp_item(label, home.model) ?? break
+            item.selected = i == home.selected
+            home.items.push(item)
+        }
+    }
+    if home.selected >= home.items.len() { home.selected = 0 }
+    if (try props.get("hints")) is .Ok(hints) && hints.is_array() {
+        for i in 0u64..std.num.min(hints.len(), 8u64) {
+            let raw = hints.at(i) ?? continue
+            home.hints.push(raw.as_str() ?? continue)
+        }
+    }
+    .Some(home)
+}
+
+priv fn bt_draft_window(home: BtOmp, box: BtOmpLayout) -> (u64, u64) {
+    let slots = 1u64 + (box.rise / 20.0).to_u64()
+    let count = if home.hints.is_empty() { slots } else { slots - 1 }
+    let start = home.caret.saturating_sub(count - 1)
+    let end = std.num.min(std.num.max(home.lines.len(), 1u64), start + count)
+    (start, end)
+}
+
+/// Match the actual font and the same clipped rows used to draw the draft.
+/// Send a byte boundary within the visible row, never a terminal column.
+priv fn bt_draft_click(sh: ui.Window, home: BtOmp, box: BtOmpLayout, x: f32, y: f32) -> str needs { ui.WindowHost } {
+    if !home.dock || x < box.left + 13.0 || x >= box.left + box.width - 13.0 || y < box.top + 13.0 { return "" }
+    let (start, end) = bt_draft_window(home, box)
+    let row = start + (std.f32.max(0.0, y - box.top - 19.0) / 20.0).to_u64()
+    if row >= end || row >= home.lines.len() { return "" }
+    let text = home.lines[row]
+    let target = x - box.left - 22.0
+    let offset: u64 = 0
+    let prior: f32 = 0.0
+    if row == home.caret {
+        let tail = bt_draft_tail(home.before, box.width)
+        if tail != home.before {
+            offset = home.before.len() - (tail.len() - "…".len())
+            prior = sh.measure_text("…", 14.0, ui.FACE_REGULAR, "")
+        }
+    }
+    let at = offset
+    let previous = prior
+    while at < text.len() {
+        let next = at + 1
+        while next < text.len() && !std.text.is_char_boundary(text, next) { next += 1 }
+        let prefix = text[offset..next].clone()
+        let measured = sh.measure_text(prefix, 14.0, ui.FACE_REGULAR, "")
+        let width = prior + if measured > 0.0 { measured } else { std.text.str_width(prefix).to_f32() * 7.0 }
+        if target < (previous + width) * 0.5 { break }
+        at = next
+        previous = width
+    }
+    "\x1b[94;$row;$at~"
+}

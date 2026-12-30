@@ -1,0 +1,72 @@
+/// A clip on its own has no live session controls or server key.
+namespace keep
+
+priv const PLAYER: str = r##"<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terminal recording</title>
+<style>
+body{margin:0;background:#111;color:#ddd;font:14px system-ui}
+nav{display:flex;align-items:center;gap:1rem;padding:1rem}
+input{flex:1;min-width:0}pre{overflow:auto;margin:0;padding:1rem}
+button{color:inherit;background:#333;border:0;border-radius:6px;padding:.5rem 1rem}
+</style>
+<nav><button>Play</button><input type="range" aria-label="Time" min="0" value="0" step="0.01"><output></output></nav>
+<pre></pre><script>
+"##
+
+priv const PLAYBACK: str = r##"
+const events = cast.trimEnd().split("\n").slice(1).map(line => JSON.parse(line)).filter(e => e[1] === "o");
+const range = document.querySelector("input"), play = document.querySelector("button");
+const duration = events.at(-1)?.[0] ?? 0;
+range.max = duration;
+let at = 0, start, timer, drawn = -1;
+function draw(seconds) {
+  at = Math.min(seconds, duration);
+  range.value = at;
+  document.querySelector("output").textContent = at.toFixed(1) + " / " + duration.toFixed(1) + " s";
+  let n = 0;
+  while (n < events.length && events[n][0] <= at) ++n;
+  if (n !== drawn) {
+    drawn = n;
+    document.querySelector("pre").replaceChildren(...paint(events.slice(0,n).map(e => e[2]).join("")));
+  }
+  if (at >= duration) stop();
+}
+function stop() {
+  clearInterval(timer);
+  timer = null;
+  play.textContent = at >= duration ? "Replay" : "Play";
+}
+range.oninput = () => { stop(); draw(+range.value); };
+play.onclick = () => {
+  if (timer) return stop();
+  if (at >= duration) draw(0);
+  start = performance.now() - at * 1000;
+  play.textContent = "Pause";
+  timer = setInterval(() => draw((performance.now() - start) / 1000), 50);
+};
+draw(0);
+</script>
+"##
+
+pub fn publish_clip(name: str, url: str) needs { Keep, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
+    let link = std.text.split(url, "?")[0].clone()
+    if !(link.starts_with("https://") || link.starts_with("http://127.0.0.1:")) || link.contains("@") || url.contains("#") || link.ends_with("/") {
+        fail Failed { why: "provide an HTTPS file address without embedded credentials or a fragment" }
+    }
+    let text = clip_text(name) ?? fail Failed { why: "give the name of a recording in the clips directory" }
+    // An echoed </script> is terminal output, never part of the player.
+    let data = std.json.encode(text).replace("<", "\\u003c")
+    let page = "$PLAYER$PAINT\nconst cast = $data;\n$PLAYBACK"
+    let nonce = std.sys.Random.bytes(12) ?? fail Failed { why: "cannot name the upload" }
+    let suffix = std.enc.hex_str(nonce.view_of())
+    let file = std.path.join(home(), "publish-${suffix}.html")
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(page))?
+    defer { let _ = try std.sys.Fs.remove(file) }
+    let cmd = std.sys.command("curl")
+    for word in ["--disable", "--silent", "--globoff", "--max-time", "60", "--header", "Content-Type: text/html; charset=utf-8", "--upload-file", file.clone(), "--output", "/dev/null", "--write-out", "%{http_code}", "--url", url.clone()] { std.sys.arg(mut cmd, word) }
+    let sent: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(response) = sent else { fail Failed { why: "upload failed; check curl and the destination" } }
+    if !response.stdout.starts_with("2") { fail Failed { why: "clip upload failed (HTTP ${response.stdout})" } }
+    std.sys.Stdio.write_out("$link\n")?
+}

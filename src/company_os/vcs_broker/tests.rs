@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -3492,7 +3493,7 @@ fn actual_jj_path() -> PathBuf {
     Path::new("/opt/homebrew/bin/jj").canonicalize().unwrap()
 }
 
-#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn broker_runs_pinned_git_with_external_private_metadata() {
     let source_parent = tempfile::tempdir().unwrap();
@@ -3706,7 +3707,7 @@ async fn broker_child_sandbox_denies_directory_fd_escape() {
     assert!(workspace.worktree_root().is_dir());
 }
 
-#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn broker_runs_pinned_jujutsu_with_private_store_and_working_copy() {
     let source_parent = tempfile::tempdir().unwrap();
@@ -3778,7 +3779,7 @@ async fn broker_runs_pinned_jujutsu_with_private_store_and_working_copy() {
     assert_eq!(snapshot.change_id.as_deref(), Some(initialized.change_id()));
 }
 
-#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+#[cfg(target_os = "macos")]
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_provisioner_runs_real_git_to_a_completed_typed_receipt(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
@@ -3842,7 +3843,7 @@ async fn broker_provisioner_runs_real_git_to_a_completed_typed_receipt(pool: PgP
     assert_eq!(state, "completed");
 }
 
-#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+#[cfg(target_os = "macos")]
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_replays_a_completed_request_without_reopening_the_source(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
@@ -3994,7 +3995,7 @@ async fn broker_replays_a_completed_request_without_reopening_the_source(pool: P
     assert_eq!(state, "reconciliation_required");
 }
 
-#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+#[cfg(target_os = "macos")]
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_provisioner_runs_real_jujutsu_to_a_completed_typed_receipt(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
@@ -4065,7 +4066,7 @@ async fn broker_provisioner_runs_real_jujutsu_to_a_completed_typed_receipt(pool:
     );
 }
 
-#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+#[cfg(target_os = "macos")]
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_socket_dispatches_real_git_and_returns_completed_receipt(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
@@ -4129,7 +4130,7 @@ async fn broker_socket_dispatches_real_git_and_returns_completed_receipt(pool: P
     assert_eq!(response.error_class(), None);
 }
 
-#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+#[cfg(target_os = "macos")]
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_materializes_receipted_worker_edit_into_review_artifact(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();
@@ -4247,7 +4248,7 @@ async fn broker_materializes_receipted_worker_edit_into_review_artifact(pool: Pg
     );
 }
 
-#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
+#[cfg(target_os = "macos")]
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn broker_checkpoint_and_restore_round_trip_failed_execute(pool: PgPool) {
     let source_parent = tempfile::tempdir().unwrap();

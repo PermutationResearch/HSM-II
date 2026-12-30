@@ -1,0 +1,53 @@
+/// What the processor leaves the guest for, and what answers it.
+namespace vmm
+
+pub enum Act {
+    /// A load or store that no memory answers: `size` bytes, register 31 is zero.
+    Access { write: bool, size: u64, register: u32 },
+    /// A firmware call (PSCI); `advance` when the program counter still points at it.
+    Call { advance: bool },
+    /// A system register of the debug locks, read as zero.
+    Lock { read: bool, register: u32 },
+    Idle,
+    Unknown,
+}
+
+pub fn decode(syndrome: u64) -> Act {
+    let class = (syndrome >> 26u32) & 0x3fu64
+    if class == 0x24u64 {
+        // Without a valid syndrome the instruction would have to be decoded.
+        if (syndrome >> 24u32) & 1u64 == 0u64 { return Act.Unknown }
+        return Act.Access { write: (syndrome >> 6u32) & 1u64 == 1u64, size: 1u64 << ((syndrome >> 22u32) & 3u64).to_u32(), register: ((syndrome >> 16u32) & 0x1fu64).to_u32() }
+    }
+    if class == 0x16u64 { return Act.Call { advance: false } }
+    if class == 0x17u64 { return Act.Call { advance: true } }
+    if class == 0x18u64 { return Act.Lock { read: syndrome & 1u64 == 1u64, register: ((syndrome >> 5u32) & 0x1fu64).to_u32() } }
+    if class == 0x01u64 { return Act.Idle }
+    Act.Unknown
+}
+
+pub enum Firmware { Answer(u64), Stop }
+
+/// PSCI 1.0 for a machine of one processor.
+pub fn psci(function: u64) -> Firmware {
+    let not_there = 0xffff_ffff_ffff_ffffu64
+    match function {
+        0x8400_0000u64 => Firmware.Answer(0x1_0000u64),
+        0x8400_0006u64 => Firmware.Answer(2u64),
+        0x8400_0008u64 => Firmware.Stop,
+        0x8400_0009u64 => Firmware.Stop,
+        _ => Firmware.Answer(not_there),
+    }
+}
+
+/// What a read of the serial port gives: of its registers only the line status
+/// matters here, "the sender is empty", as nothing is received yet.
+pub fn serial_read(offset: u64) -> u64 { if offset == 5u64 { 0x60u64 } else { 0u64 } }
+
+/// The serial port: the byte to print, if a write is one. While the divisor
+/// latch is open, the same address sets the speed.
+pub fn serial_write(mut latch: bool, offset: u64, value: u64) -> Option<u8> {
+    if offset == 3u64 { latch = value & 0x80u64 != 0u64 }
+    if offset == 0u64 && !latch { return .Some((value & 0xffu64).to_u8()) }
+    .None
+}

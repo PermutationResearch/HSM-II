@@ -1,0 +1,88 @@
+namespace agent
+
+// Upkeep the settings can ask of the model: a list of steps made and kept up
+// (todo.eager, todo.mid_run_nudges), and lessons written down after its work
+// (autolearn.*).
+
+pub struct Upkeep {
+    /// default, preferred or always: how strongly a list is asked for first.
+    pub eager: str = "default"
+    /// off, capped or backoff: how often a long turn is told to bring its list
+    /// up to date; only with todo.reminders.
+    pub nudges: str = "off"
+    pub learn: bool = false
+    /// A turn of its own to write lessons down, after work of `least` calls.
+    pub capture: bool = false
+    pub least: u64 = 5
+    pub turns: u64 = 10
+}
+
+priv fn said_true(s: Settings, part: str, key: str) -> bool { match s.value(part, key) { .Some(v) => v.as_bool() ?? false, .None => false } }
+
+pub fn upkeep_of(s: Settings) -> Upkeep needs { std.sys.Env } {
+    let reminds = said_true(s, "todo", "reminders")
+    Upkeep {
+        eager: s.word("", "todo", "eager", "default"), nudges: if reminds { s.word("", "todo", "mid_run_nudges", "capped") } else { "off" },
+        learn: said_true(s, "autolearn", "enabled"), capture: said_true(s, "autolearn", "enabled") && said_true(s, "autolearn", "auto_continue"), least: s.number(-1.0, "autolearn", "min_tool_calls", 5.0).to_u64(), turns: std.num.max(s.number(-1.0, "autolearn", "max_turns", 10.0), 1.0).to_u64(),
+    }
+}
+
+/// What is put to the first question of a chat.
+pub fn Upkeep.opening(h: Upkeep) -> str {
+    match h.eager {
+        "preferred" => "\n\n[If this takes more than a step or two, start a list of steps with `todo` and keep it up to date.]",
+        "always" => "\n\n[Before anything else, write the list of steps with `todo`, and keep it up to date.]",
+        _ => "",
+    }
+}
+
+/// Calls that changed things since the list was last brought up to date.
+pub struct Nudging { pub changes: u64 = 0, pub said: u64 = 0 }
+
+/// The note to put before the next request, if the list has been left behind:
+/// after 10 changes, then at most 3 times (capped), or after ever twice as
+/// many (backoff).
+pub fn Nudging.after(mut n: Nudging, h: Upkeep, called: [(str, str)], open: bool) -> Option<str> {
+    for c in called {
+        if c.0 == "todo" { n.changes = 0 } else if one_of(["edit", "write", "apply_patch", "bash", "eval"], c.0) { n.changes += 1 }
+    }
+    if h.nudges == "off" || !open || h.nudges == "capped" && n.said >= 3 { return .None }
+    let due: u64 = 10
+    if h.nudges == "backoff" { for _ in 0..n.said { due *= 2 } }
+    if n.changes < due { return .None }
+    n.changes = 0
+    n.said += 1
+    .Some("[Your list of steps has not changed for a while, though the files have. Bring it up to date with `todo`, then go on.]")
+}
+
+pub fn Shop.open_steps(s: Shop) -> bool needs { Machine } {
+    for x in s.steps().items { if x.state == "open" || x.state == "doing" { return true } }
+    false
+}
+
+pub const LEARN_GUIDANCE: str = "\n\nWhen you learn something here that will matter again (how the person wants things, what broke and why), write it down with `learn`; keep a procedure you had to work out as a skill."
+
+priv const CAPTURE: str = "You look back at one piece of work of a coding agent, to write down what is worth knowing next time: lessons with `learn`, and a procedure that had to be worked out as a skill. Most work teaches nothing lasting: then write nothing and answer `nothing`."
+
+/// The private turn after work of enough calls (`autolearn.auto_continue`).
+pub fn Talk.capture(t: Talk, from: u64, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let how = t.mind.how.upkeep
+    if !how.capture || t.broke || !(t.kept.engine is .Local) { return }
+    let done: Vec<str> = [t.messages[k].clone() for k in std.num.min(from, t.messages.len())..t.messages.len()]
+    let calls: u64 = 0
+    for m in done { if m.starts_with("{\"role\":\"tool\"") { calls += 1 } }
+    if calls < how.least { return }
+    v.say("${DIM}looking back for lessons$OFF\n")?
+    let desk = std.path.join(t.mind.desk, "capture")
+    try { std.sys.Fs.make_dir_all(desk)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $desk: ${kind.message()}" } }
+    let own = t.mind.how.clone()
+    own.soft = how.turns
+    own.unannounced = true
+    own.upkeep = Upkeep {}
+    own.advise.on = false
+    let mind = Mind { desk: desk.clone(), rules: CAPTURE.clone(), how: own, watch: [], editor: "", ..t.mind.clone() }
+    let shop = Shop { tools: "learn,manage_skill", log: std.path.join(desk, "log.jsonl"), helpers: Helpers {}, ..t.shop.clone() }
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "paid"))
+    let _ = try mind.hand_turn(shop, clip(talk_as_text(done), 60_000), "", 0.25, 300)
+    let _ = try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "paid"), "${t.mind.paid() + mind.paid()}")
+}

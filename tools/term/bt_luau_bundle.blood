@@ -1,0 +1,226 @@
+/// Restricted UI entries receive a keyed terminal view. Unlike service
+/// entries, they get no program, file, network, logging or native loader API.
+namespace bterm
+
+priv const BT_LUAU_BUNDLE: str = r##"mountBundle = function(model, send)
+  local env = {
+    assert = assert, error = error, pcall = pcall, pairs = pairs, ipairs = ipairs,
+    next = next, select = select, tonumber = tonumber, tostring = tostring,
+    type = type, typeof = typeof, unpack = unpack, string = string, table = table,
+    math = math, utf8 = utf8, bit32 = bit32,
+  }
+  local function evaluate(source, name)
+    local fn, err = loadstring(source, name)
+    assert(fn, err)
+    setfenv(fn, env)
+    return fn()
+  end
+  local loaded, loading = {}, {}
+  function env.require(name)
+    if loaded[name] ~= nil then return loaded[name] end
+    assert(not loading[name], "cycle in UI modules")
+    loading[name] = true
+    local source = assert(__bundle.modules[name], "undeclared UI module")
+    loaded[name] = evaluate(source, name)
+    loading[name] = nil
+    return loaded[name]
+  end
+  local app = evaluate(__bundle.entry, "bundle")
+  local root = {children = {}}
+  local nodes, timers, serial = {[""] = root}, {}, 0
+  local view = {}
+  local function find(key) return assert(nodes[key], "no such UI element") end
+  function view.el(key, parent, tag)
+    assert(type(key) == "string" and key ~= "" and not string.find(key, "[%c=]"), "invalid UI key")
+    if nodes[key] then
+      assert(nodes[key].parent == parent and nodes[key].tag == tag, "conflicting UI key")
+      return
+    end
+    local element = {key = key, tag = tag, parent = parent, children = {}, events = {}, text = ""}
+    table.insert(find(parent).children, element)
+    nodes[key] = element
+  end
+  function view.text(key, value) find(key).text = tostring(value) end
+  function view.bind(key, name) find(key).events[name] = true end
+  local focus, dialog, tickets, ticket = nil, nil, {}, 0
+  function view.focus(key) find(key) focus = key end
+  function view.class(key, value) find(key).class = value end
+  function view.attr(key, name, value)
+    local node = find(key)
+    if name == "class" then node.class = value
+    elseif name == "width" or name == "height" then node[name] = assert(tonumber(value),"expected pixels")
+    elseif name == "hidden" then node.hidden = value ~= nil and value ~= false
+    elseif name == "value" then node.text = tostring(value or "") end
+  end
+  function view.cap(scope, op)
+    assert(type(scope)=="string" and type(op)=="string", "expected capability and operation")
+    ticket += 1
+    table.insert(tickets, {id=ticket, result=ask("ui-cap", scope, op)})
+    return ticket
+  end
+  local function replies()
+    local index = 1
+    while tickets[index] do
+      local item = tickets[index]
+      if app.reply then app.reply(view, item.id, item.result.ok, item.result.value) end
+      index += 1
+    end
+    table.clear(tickets)
+  end
+  function view.confirm(key, options)
+    find(key)
+    dialog = { key=key, kind="confirm", title=options.title, rows={
+      {id="confirm",label=options.confirm or "Confirm"}, {id="cancel",label="Cancel"} } }
+  end
+  function view.menu(key, rows)
+    find(key)
+    assert(#rows <= 9, "terminal menus support up to nine choices")
+    dialog = { key=key,kind="menu",rows=rows }
+  end
+  function view.slider(key, spec)
+    local node = find(key)
+    assert(#spec.steps > 0 and #spec.steps <= 9, "expected one to nine steps")
+    node.slider = spec
+    node.events.click = true
+  end
+  function view.canvas(key, items)
+    local node = find(key)
+    local spec = {width=node.width or 320, height=node.height or 160, items=items}
+    node.canvas = tern.json.encode(spec)
+    node.regions = {}
+    local function regions(parts)
+      for _,item in ipairs(parts) do
+        local id = item.region or (if item.kind=="region" then item.id else nil)
+        if id and not table.find(node.regions,id) then
+          assert(type(id)=="string" and not string.find(id,"[%c=]"),"invalid region")
+          table.insert(node.regions,id)
+        end
+        if item.items then regions(item.items) end
+      end
+    end
+    regions(items)
+  end
+  function view.cancel(id)
+    if timers[id] then timers[id].handle:cancel() timers[id] = nil end
+  end
+  function view.remove(key)
+    assert(key ~= "", "cannot remove root")
+    local element = find(key)
+    for _, child in table.clone(element.children) do view.remove(child.key) end
+    for id, timer in timers do if timer.owner == key then view.cancel(id) end end
+    local siblings = find(element.parent).children
+    table.remove(siblings, table.find(siblings, element))
+    if focus == key then focus = nil end
+    if dialog and dialog.key == key then dialog = nil end
+    nodes[key] = nil
+  end
+  local function schedule(ms, fn, owner, repeatIt)
+    if owner then find(owner) end
+    serial += 1
+    local id = serial
+    local function fire()
+      if not repeatIt then timers[id] = nil end
+      fn(view)
+      if timers[id] then timers[id].handle = tern.timer(ms, fire) end
+    end
+    timers[id] = {owner = owner, handle = tern.timer(ms, fire)}
+    return id
+  end
+  function view.after(ms, fn, owner) return schedule(ms, fn, owner, false) end
+  function view.every(ms, fn, owner) return schedule(ms, fn, owner, true) end
+  function view.send(key, name, value)
+    find(key)
+    send({key = key, target = key, ev = name, value = value or ""})
+  end
+  local function emit(key,name,value)
+    local ev = {key=key, target=key, ev=name, value=value or ""}
+    if app.event then app.event(view, ev) else send(ev) end
+  end
+  local function receive(event)
+    if dialog then
+      local selected = dialog
+      local i = tonumber(string.match(event, "^choice:(%d+)$"))
+      local row = i and selected.rows[i]
+      if not row and event ~= "key:\27" then return end
+      dialog = nil
+      if selected.kind=="confirm" then
+        emit(selected.key, if row and row.id=="confirm" then "confirm" else "cancel")
+      elseif selected.kind=="slider" then
+        if row then
+          find(selected.key).slider.value = i-1
+          emit(selected.key,"step",row.id)
+          emit(selected.key,"change",row.id)
+        end
+      else emit(selected.key,"menu",if row then row.id else "") end
+      return
+    end
+    local action = happened(event)
+    if not action then
+      local key = string.sub(event,5)
+      local node = focus and find(focus)
+      if node and node.slider then
+        local spec = node.slider
+        local pos = spec.value or 0
+        local last = #spec.steps - 1
+        if key=="ArrowRight" or key=="ArrowUp" then pos = math.min(last,pos+1)
+        elseif key=="ArrowLeft" or key=="ArrowDown" then pos = math.max(0,pos-1)
+        elseif key=="Home" then pos=0
+        elseif key=="End" then pos=last end
+        if pos ~= (spec.value or 0) then
+          spec.value=pos
+          emit(node.key,"step",tostring(pos))
+          emit(node.key,"change",tostring(pos))
+        end
+      end
+      if node and node.events.keydown then emit(node.key,"keydown",key) end
+      return
+    end
+    local key = action.act
+    local element = find(key)
+    if element.regions and table.find(element.regions,action.value) then
+      emit(key,"hit",action.value)
+      return
+    end
+    local name = if action.value ~= nil then "submit" else "click"
+    if not element.events[name] then return end
+    if element.slider then
+      local rows = {}
+      for i,label in ipairs(element.slider.steps) do table.insert(rows,{id=tostring(i-1),label=label}) end
+      dialog = {key=key,kind="slider",title=element.slider.label,rows=rows}
+    else emit(key,name,action.value) end
+  end
+  local function draw(element)
+    for _, child in element.children do
+      if child.hidden then continue end
+      local label = child.text
+      if child.slider then label = child.slider.label .. "  " .. child.slider.steps[1+(child.slider.value or 0)] end
+      local text = string.gsub(label, "[%c]", " ")
+      local styles = __bundle.styles
+      local code = styles["#"..child.key] or styles["."..(child.class or "")] or styles[child.tag]
+      if code and text ~= "" then text = "\27["..code.."m"..text.."\27[0m" end
+      if child.canvas then
+        print("@canvas",child.key,child.canvas)
+        for _,id in ipairs(child.regions) do print("@act",child.key.."="..id,id) end
+      end
+      if child.events.submit then print("@input", child.key, text)
+      elseif child.events.click then print("@act", child.key, text)
+      elseif text ~= "" then print(text) end
+      draw(child)
+    end
+  end
+  local function paint()
+    if not dialog then draw(root) return end
+    if dialog.title then print((string.gsub(dialog.title,"[%c]"," "))) end
+    for i,row in ipairs(dialog.rows) do
+      print("@act","choice:"..i,(string.gsub(row.label or row.title or row.id,"[%c]"," ")))
+    end
+  end
+  app.mount(view, model)
+  replies()
+  return {
+    update = function(value) if app.update then app.update(view, value) end replies() end,
+    receive = function(event) receive(event) replies() end,
+    draw = paint,
+  }
+end
+"##

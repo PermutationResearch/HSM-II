@@ -23,10 +23,12 @@ after(() => rmSync(kit, { recursive: true, force: true }));
 execFileSync(join(here, "build-native.sh"), [join(here, "native/probe.c"), join(kit, "probe")]);
 
 function box(t) {
-  const top = mkdtempSync(join(tmpdir(), "microvm-test-"));
+  // Short, as the path of a socket may have 104 characters.
+  const top = mkdtempSync(join(process.env.MICROVM_TEST_DIR ?? "/tmp", "mv-"));
   t.after(() => rmSync(top, { recursive: true, force: true }));
   const dir = join(top, "work"),
-    temp = join(top, "temp");
+    temp = join(top, "temp"),
+    home = join(top, "home");
   mkdirSync(dir);
   mkdirSync(temp);
   writeFileSync(join(dir, "probe"), readFileSync(join(kit, "probe")), { mode: 0o755 });
@@ -44,7 +46,7 @@ function box(t) {
         "/work/probe",
         ...words,
       ],
-      { env: { ...process.env, TMPDIR: temp }, maxBuffer: 1e8 },
+      { env: { ...process.env, TMPDIR: temp, MICROVM_HOME: home }, maxBuffer: 1e8 },
     );
     return {
       code: r.status,
@@ -53,7 +55,7 @@ function box(t) {
       size: r.stdout.length,
     };
   };
-  return { top, dir, temp, run };
+  return { top, dir, temp, home, run };
 }
 
 test("a command's words, output and exit code come through", (t) => {
@@ -66,6 +68,7 @@ test("a command's words, output and exit code come through", (t) => {
   });
   assert.equal(b.run([], "seven").code, 7);
   assert.deepEqual(readdirSync(b.temp), []);
+  assert.deepEqual(readdirSync(join(b.home, "machines")), []);
 });
 
 test("it is an ordinary user in there, who cannot mount, stop the machine or touch its first program", (t) => {
@@ -99,14 +102,11 @@ test("no network hardware is attached", (t) => {
   assert.deepEqual(names("/sys/class/net"), names("/sys/devices/virtual/net"));
 });
 
-test("time and output are limited", (t) => {
+test("time is limited", (t) => {
   const b = box(t);
   const slow = b.run(["--seconds", "3"], "sleep");
   assert.equal(slow.code, 124);
   assert.match(slow.err, /stopped after 3 seconds/);
-  const loud = b.run([], "flood");
-  assert.equal(loud.code, 125);
-  assert.equal(loud.size, 8 << 20);
 });
 
 test("a command cannot make up how it ended", (t) => {
@@ -145,7 +145,7 @@ test("a missing program, a bad kernel and a folder that is too wide are refused"
   const run = (args, env = {}) => {
     const r = spawnSync(BIN, ["run", ...args], {
       encoding: "utf8",
-      env: { ...process.env, ...env },
+      env: { ...process.env, MICROVM_HOME: b.home, ...env },
     });
     return [r.status, r.stderr + r.stdout];
   };

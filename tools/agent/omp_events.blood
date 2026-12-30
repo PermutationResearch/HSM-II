@@ -1,0 +1,442 @@
+namespace agent
+
+@derive(std.Json)
+pub struct OmpEventBlock {
+    kind: str = "", id: str = "", title: str = "", text: str = "",
+    state: str = "running", ms: u64 = 0,
+    images: Vec<str> = [], image_cols: u64 = 100, image_rows: u64 = 20,
+    tokens: u64 = 0, rate: f64 = 0.0, expanded: bool = false
+}
+
+/// The provider's call IDs stay private and are scoped to this engine turn.
+struct OmpSpan {
+    key: str, id: str, began: u64,
+    /// Keep only what the call displays when later snapshots omit args.
+    input: str = "", parked: bool = false
+}
+/// Private working state for one assistant message, never put on the wire.
+struct OmpThinking {
+    rows: Vec<u64> = [], prefix: str = "", piece: str = "", withheld: bool = false,
+    sampled: bool = false, at: u64 = 0, count: u64 = 0, rates: Vec<(u64, f64)> = []
+}
+
+struct OmpStream {
+    turn: i64, serial: u64 = 0, active: Vec<OmpSpan> = [],
+    changed_tool: Option<u64> = .None, thinking: OmpThinking = OmpThinking {},
+    changed_thoughts: Vec<u64> = []
+}
+
+fn OmpStream.span_index(mut s: OmpStream, mut blocks: Vec<OmpEventBlock>, key: str, kind: str, title: str, now: u64) -> u64 {
+    for span in s.active {
+        if span.key != key { continue }
+        for j in 0u64..blocks.len() {
+            if blocks[j].id == span.id {
+                blocks[j].ms = now.saturating_sub(span.began)
+                return j
+            }
+        }
+    }
+    s.serial += 1
+    let turn = s.turn
+    let serial = s.serial
+    let id = "omp-$turn-$serial"
+    s.active.push(OmpSpan { key: key.clone(), id: id.clone(), began: now })
+    blocks.push(OmpEventBlock { kind: kind.clone(), id, title: title.clone() })
+    blocks.len() - 1
+}
+
+fn OmpStream.finish_span(mut s: OmpStream, mut blocks: Vec<OmpEventBlock>, key: str, now: u64, failed: bool = false) -> bool {
+    let changed = false
+    let i = s.active.len()
+    while i > 0 {
+        i -= 1
+        if s.active[i].key != key { continue }
+        let span = s.active[i].clone()
+        let _ = try s.active.remove(i)
+        for j in 0u64..blocks.len() {
+            if blocks[j].id != span.id { continue }
+            blocks[j].state = if failed { "error" } else { "done" }
+            blocks[j].ms = now.saturating_sub(span.began)
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Keep commands, searches, absolute paths, and edits out of the title.
+priv fn omp_tool_title(name: str, args: std.json.Value, root: str) -> str {
+    let title: str = match name {
+        "read" => "Read", "write" => "Write", "edit" | "apply_patch" => "Edit",
+        "eval" => match text_at(args, "language") {
+            "py" | "python" => "Eval · python",
+            "js" | "javascript" => "Eval · javascript",
+            _ => "Eval",
+        },
+        "bash" | "shell" => "Shell", "code_search" | "code_grep" | "grep" => "Search",
+        "find" => "Find files", "ls" => "List files",
+        _ => if skill_name(name) { plain(clip(name, 48)) } else { "Tool" },
+    }
+    if name != "read" && name != "write" && name != "edit" { return title }
+    let path = text_at(args, "path")
+    if !root.is_empty() && path.starts_with("$root/") { path = path[root.len() + 1..path.len()].clone() }
+    if path.is_empty() || path.starts_with("/") || path.starts_with("~") || path.contains("..") || path.contains(":") || path.contains("\\") || path.contains("?") || path.contains("=") || path.contains("\n") || path.contains("\t") { return title }
+    let label = plain(clip(path, 96))
+    "$title · $label"
+}
+
+/// Commands and tool output are untrusted display text. Strip terminal controls
+/// and known key shapes, including secrets in a Bearer header.
+priv fn omp_display(text: str) -> str {
+    let clean = no_escapes(text)
+    let keys = key_spans(clean, true)
+    if keys.is_empty() { return clean }
+    let shown: str = ""
+    let at: u64 = 0
+    for key in keys {
+        shown.push(clean[at..key.lo])
+        shown.push("[hidden]")
+        at = key.hi
+    }
+    shown.push(clean[at..clean.len()])
+    shown
+}
+
+priv fn omp_change(mut lines: Vec<str>, before: str, after: str) {
+    for line in std.text.lines(before) { lines.push("- $line") }
+    for line in std.text.lines(after) { lines.push("+ $line") }
+}
+
+/// Only the fields understood by a tool's presenter can become visible.
+priv fn omp_input(name: str, args: std.json.Value) -> str {
+    let lines: Vec<str> = []
+    match name {
+        "eval" => lines.push(text_at(args, "code")),
+        "bash" | "shell" => {
+            let command = text_at(args, "command")
+            if !command.is_empty() { lines.push("$$ $command") }
+        },
+        "edit" | "apply_patch" => {
+            for field in ["input", "patch", "diff"] {
+                let patch = text_at(args, field)
+                if !patch.is_empty() { return omp_display(patch) }
+            }
+            omp_change(mut lines, text_at(args, "old"), text_at(args, "new"))
+            omp_change(mut lines, text_at(args, "oldText"), text_at(args, "newText"))
+            for edit in parts_of(dig(args, ["edits"])) {
+                let diff = text_at(edit, "diff")
+                if !diff.is_empty() { lines.push(diff) }
+                omp_change(mut lines, text_at(edit, "oldText"), text_at(edit, "newText"))
+            }
+        },
+        "write" => omp_change(mut lines, "", text_at(args, "content")),
+        "code_search" => lines.push(text_at(args, "query")),
+        "code_grep" | "grep" => lines.push(text_at(args, "pattern")),
+        _ => {},
+    }
+    omp_display(std.text.join(lines, "\n"))
+}
+
+/// Only inline raster bytes go to the terminal. Neither a URL nor a local
+/// path is a picture. The receiver verifies the pixels before uploading.
+priv fn omp_attach(mut images: Vec<str>, mut budget: u64, gallery: Gallery, mime: str, data: str) -> bool {
+    if !gallery.on || gallery.rows == 0 || gallery.cols == 0 || images.len() >= std.num.min(8u64, gallery.most) { return false }
+    if data.is_empty() || data.len() > budget { return false }
+    let ok = match mime {
+        "" | "image/png" => data.starts_with("iVBORw0KGgo"),
+        "image/jpeg" => data.starts_with("/9j/"),
+        "image/gif" => data.starts_with("R0lGOD"),
+        "image/bmp" => data.starts_with("Qk"),
+        "image/webp" => data.starts_with("UklGR"),
+        _ => false,
+    }
+    if !ok { return false }
+    let decoded = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) ?? return false
+    if decoded.is_empty() { return false }
+    budget -= data.len()
+    images.push(data.clone())
+    true
+}
+
+/// Results are snapshots. Keep the text and any displayable pictures
+/// separate so previews never wrap, search or copy the base64 payload.
+priv fn omp_output(result: std.json.Value, gallery: Gallery, mut images: Vec<str>) -> str {
+    let lines: Vec<str> = []
+    let budget = 4_194_304u64
+    for part in parts_of(dig(result, ["content"])) {
+        let kind = text_at(part, "type")
+        if kind == "image" {
+            if !omp_attach(mut images, mut budget, gallery, text_at(part, "mimeType"), text_at(part, "data")) { lines.push("[a picture]") }
+            continue
+        }
+        if !kind.is_empty() && kind != "text" { continue }
+        let text = text_at(part, "text")
+        if picture_in(text) is .Some(p) {
+            if !omp_attach(mut images, mut budget, gallery, p.0, p.1) { lines.push("[a picture]") }
+        } else if !text.is_empty() { lines.push(text) }
+    }
+    // Eval exposes progress images in details before the final result
+    // moves them into content. Match the order of omp's tool presenter.
+    for part in parts_of(dig(result, ["details", "images"])) {
+        let data = text_at(part, "data")
+        if data.is_empty() { continue }
+        if !omp_attach(mut images, mut budget, gallery, text_at(part, "mimeType"), data) { lines.push("[a picture]") }
+    }
+    omp_display(std.text.join(lines, "\n"))
+}
+
+/// The JSON print stream announces a call (id/name), finishes its args,
+/// then delivers execution snapshots. All three update the same row.
+fn OmpStream.tool_span(mut s: OmpStream, mut v: View, e: OmpEvent, raw: std.json.Value, now: u64, announced: str = "") -> bool {
+    let how = if v.drawn_as.is_empty() { v.activity.clone() } else { v.drawn_as.clone() }
+    let name = omp_tool(e.toolName)
+    if v.activity == "hidden" || how == "hidden" || name == "react" || name.is_empty() { return false }
+    let call = if announced.is_empty() { text_at(raw, "toolCallId") } else { announced.clone() }
+    let key = if call.is_empty() { "name/$name" } else { "call/$call" }
+    let title = if v.drawn_label.is_empty() { omp_tool_title(name, e.args, v.root) } else { omp_display(v.drawn_label) }
+    let i = s.span_index(mut v.events, key, "tool", title, now)
+    s.changed_tool = .Some(i)
+    let k: u64 = 0
+    while k < s.active.len() && s.active[k].key != key { k += 1 }
+    if k == s.active.len() { return false }
+    let full = how == "detailed" || how == "full"
+    let custom = !v.drawn_label.is_empty() || !v.drawn_rows.is_empty()
+    if e.type == "tool_stream_update" { return true }
+    if e.type == "tool_execution_start" {
+        if !e.args.is_null() { v.events[i].title = title.clone() }
+        if custom {
+            s.active[k].input = omp_display(std.text.join(v.drawn_rows, "\n"))
+        } else if full && !e.args.is_null() {
+            s.active[k].input = omp_input(name, e.args)
+        }
+        v.events[i].text = s.active[k].input.clone()
+        return true
+    }
+    let end = e.type == "tool_execution_end"
+    let result = if end { e.result.clone() } else { dig(raw, ["partialResult"]) }
+    let job = text_at(dig(result, ["details", "async"]), "state")
+    let settled = job == "completed" || job == "failed" || job == "cancelled"
+    let images: Vec<str> = []
+    let text = if full && !custom && (name != "read" || v.read_shown) { omp_output(result, v.gallery, mut images) } else { "" }
+    if !images.is_empty() || !text.is_empty() {
+        v.events[i].images = move images
+        v.events[i].image_cols = v.gallery.cols
+        v.events[i].image_rows = v.gallery.rows
+        v.events[i].text = s.active[k].input.clone()
+    }
+    let failed = (dig(raw, ["isError"]).as_bool() ?? false) || (dig(result, ["isError"]).as_bool() ?? false) || text.starts_with("Failed: ") || job == "failed" || job == "cancelled"
+    if full && !custom && (name == "edit" || name == "apply_patch" || name == "write") {
+        let diff = text_at(dig(result, ["details"]), "diff")
+        if !diff.is_empty() { s.active[k].input = omp_display(diff) }
+        if !failed && !s.active[k].input.is_empty() { text = "" }
+        v.events[i].text = s.active[k].input.clone()
+    }
+    if !text.is_empty() {
+        let input = s.active[k].input.clone()
+        v.events[i].text = if input.is_empty() { text } else { "$input\n$text" }
+    }
+    // A backgrounded command can keep receiving frames after its call returned.
+    if end && job == "running" && !failed { s.active[k].parked = true }
+    else if end || (settled && s.active[k].parked) { let _ = s.finish_span(mut v.events, key, now, failed) }
+    true
+}
+
+/// Fold fenced examples and drop empty summary comments, even if the
+/// delimiters arrived in separate deltas. A closed fence must use the same
+/// marker as its opener and must be at least as long.
+priv fn omp_thought_text(source: str, prose: bool) -> str {
+    let clean = std.text.trim(omp_display(source))
+    if clean.is_empty() || clean == "..." || clean == "…" || clean == "." { return "" }
+    let lines: Vec<str> = []
+    let fence = ""
+    let all = std.text.split(clean, "\n")
+    for i in 0u64..all.len() {
+        let line = all[i].clone()
+        let trim = std.text.trim(line)
+        let marker = trim.starts_with("```") || trim.starts_with("~~~")
+        let n = 0u64
+        if marker && line.len() - std.text.trim_start(line).len() <= 3 {
+            while n < trim.len() && trim.byte(n) == trim.byte(0) { n += 1 }
+        }
+        if !fence.is_empty() {
+            if trim.starts_with(fence) && n == trim.len() { fence = "" }
+            if !prose { lines.push(line) }
+            continue
+        }
+        if trim.starts_with("<!--") {
+            let after = std.text.trim(trim[4..trim.len()])
+            if after == "-->" || (after.is_empty() && i + 1 == all.len()) { continue }
+        }
+        if n >= 3 && (trim.starts_with("~") || !trim[n..trim.len()].contains("`")) {
+            fence = trim[0..n].clone()
+            if prose {
+                let at = lines.len()
+                while at > 0 && std.text.trim(lines[at - 1]).is_empty() { at -= 1 }
+                if at == 0 { lines.push("...") }
+                else {
+                    let lead = std.text.trim_end(lines[at - 1])
+                    if !lead.ends_with("...") { lines[at - 1] = if lead.ends_with(".") { "$lead.." } else { "$lead..." } }
+                }
+                continue
+            }
+        }
+        lines.push(line)
+    }
+    std.text.trim(std.text.join(lines, "\n")).clone()
+}
+
+fn omp_redacted(item: std.json.Value) -> bool {
+    text_at(item, "type") == "redactedThinking" || (dig(item, ["redacted"]).as_bool() ?? false) ||
+        (dig(item, ["hidden"]).as_bool() ?? false)
+}
+
+/// Like omp's thinking meter, average positive provider usage deltas over
+/// three seconds. A model that sends no live counts has no live speed.
+priv fn OmpThinking.sample(mut t: OmpThinking, mut block: OmpEventBlock, usage: std.json.Value, now: u64) {
+    let n = dig(usage, ["reasoningTokens"]).as_u64() ?? dig(usage, ["output"]).as_u64() ?? return
+    if t.sampled && now > t.at && n > t.count {
+        let rate = (n - t.count).to_f64() * 1000.0 / (now - t.at).to_f64()
+        t.rates.push((now, std.num.min(rate, 200.0)))
+    }
+    t.sampled = true
+    t.count = n
+    t.at = now
+    while !t.rates.is_empty() && now.saturating_sub(t.rates[0].0) > 3000 { let _ = try t.rates.remove(0) }
+    let total = 0.0
+    for sample in t.rates { total += sample.1 }
+    block.tokens = n
+    block.rate = if t.rates.is_empty() { 0.0 } else { total / t.rates.len().to_f64() }
+}
+
+priv fn omp_thought_join(prior: str, text: str) -> str {
+    if prior.is_empty() { text.clone() } else if text.is_empty() { prior.clone() } else { "$prior\n\n$text" }
+}
+
+/// Only public thinking_delta.delta and thinking_end.content enter the
+/// preview. Neither a provider signature nor a raw replay field is text.
+fn OmpStream.thought_span(mut s: OmpStream, mut v: View, delta: std.json.Value, now: u64) -> bool {
+    let phase = text_at(delta, "type")
+    let last = v.events.len().saturating_sub(1u64)
+    if !s.thinking.rows.is_empty() && s.thinking.rows[s.thinking.rows.len() - 1] == last && v.events[last].state == "done" {
+        // Consecutive thinking items share their first disclosure and clock.
+        s.thinking.prefix = v.events[last].text.clone()
+        s.thinking.piece = ""
+        s.thinking.withheld = false
+        s.active.push(OmpSpan { key: "thought", id: v.events[last].id.clone(), began: now.saturating_sub(v.events[last].ms) })
+        v.events[last].state = "running"
+        v.event_base = std.num.min(v.event_base, last)
+    }
+    let i = s.span_index(mut v.events, "thought", "thought", "Thinking", now)
+    if !s.thinking.rows.contains(i) {
+        let rows = s.thinking.rows.clone()
+        s.thinking = OmpThinking { rows }
+        s.thinking.rows.push(i)
+    }
+    if !v.thoughts || omp_redacted(delta) { s.thinking.withheld = true; s.thinking.piece = "" }
+    if !s.thinking.withheld {
+        if phase == "thinking_delta" { s.thinking.piece.push(text_at(delta, "delta")) }
+        if phase == "thinking_end" && !text_at(delta, "content").is_empty() { s.thinking.piece = text_at(delta, "content") }
+        let text = omp_thought_text(s.thinking.piece, v.prose)
+        v.events[i].text = omp_thought_join(s.thinking.prefix, text)
+        v.events[i].expanded = v.expand_thinking
+        if v.rate_shown { s.thinking.sample(mut v.events[i], dig(delta, ["usage"]), now) }
+    } else { v.events[i].text = if v.thoughts { s.thinking.prefix.clone() } else { "" } }
+    s.changed_thoughts.push(i)
+    if phase == "thinking_end" { let _ = s.finish_span(mut v.events, "thought", now) }
+    true
+}
+
+/// The print stream usually supplies usage only on message_end. Update the
+/// original rows, including for a provider that sent only a final message.
+/// Never attribute a whole-message output count to a reasoning section.
+fn OmpStream.final_thoughts(mut s: OmpStream, mut v: View, message: std.json.Value, now: u64) {
+    let rows = s.thinking.rows.clone()
+    s.thinking = OmpThinking {}
+    if !v.thoughts { return }
+    let groups: Vec<(str, u64)> = []
+    let adjacent = false
+    for item in parts_of(dig(message, ["content"])) {
+        let kind = text_at(item, "type")
+        if kind != "thinking" && kind != "redactedThinking" { adjacent = false; continue }
+        let visible = if omp_redacted(item) { "" } else { omp_thought_text(text_at(item, "thinking"), v.prose) }
+        let ms = std.num.max(0.0, dig(item, ["duration"]).as_f64() ?? 0.0).to_u64()
+        if adjacent {
+            let k = groups.len() - 1
+            let joined = omp_thought_join(groups[k].0, visible)
+            let took = groups[k].1 + ms
+            groups[k] = (joined, took)
+        } else { groups.push((visible, ms)) }
+        adjacent = true
+    }
+    let count = dig(message, ["usage", "reasoningTokens"]).as_u64() ?? 0u64
+    for k in 0u64..groups.len() {
+        if k >= rows.len() && groups[k].0.is_empty() { continue }
+        let i = if k < rows.len() { rows[k] } else {
+            let index = s.span_index(mut v.events, "thought", "thought", "Thinking", now)
+            let _ = s.finish_span(mut v.events, "thought", now)
+            index
+        }
+        v.events[i].text = groups[k].0.clone()
+        v.events[i].expanded = v.expand_thinking
+        if groups[k].1 > 0 { v.events[i].ms = groups[k].1 }
+        if v.rate_shown && count > 0 && groups.len() == 1 && !groups[k].0.is_empty() {
+            v.events[i].tokens = count
+            if v.events[i].ms > 0 { v.events[i].rate = count.to_f64() * 1000.0 / v.events[i].ms.to_f64() }
+        }
+        s.changed_thoughts.push(i)
+        v.event_base = std.num.min(v.event_base, i)
+    }
+}
+
+/// Keep split Markdown fences intact as assistant deltas arrive.
+fn OmpStream.update_span(mut s: OmpStream, mut v: View, e: OmpEvent, line: str, spoke: bool, now: u64) -> bool {
+    s.changed_tool = .None
+    s.changed_thoughts = []
+    if v.mute || v.hush || !(v.wire is .None) { return false }
+    if e.type.starts_with("tool_execution_") || e.type == "tool_stream_update" {
+        let raw = std.json.Value.parse(line) ?? return false
+        return s.tool_span(mut v, e, raw, now)
+    }
+    if e.type == "message_update" {
+        let delta = e.assistantMessageEvent
+        match text_at(delta, "type") {
+            "text_delta" => {
+                let _ = s.finish_span(mut v.events, "thought", now)
+                let i = s.span_index(mut v.events, "reply", "reply", "", now)
+                v.events[i].text.push(plain(text_at(delta, "delta")))
+                return true
+            },
+            "thinking_start" | "thinking_delta" | "thinking_end" => return s.thought_span(mut v, delta, now),
+            "toolcall_end" => {
+                let tool = dig(delta, ["toolCall"])
+                let id = text_at(tool, "id")
+                if id.is_empty() { return false }
+                let start = OmpEvent { type: "tool_execution_start", toolName: text_at(tool, "name"), args: dig(tool, ["arguments"]) }
+                return s.tool_span(mut v, start, tool, now, id)
+            },
+            "text_end" => return s.finish_span(mut v.events, "reply", now),
+            _ => return false,
+        }
+    }
+    if e.type != "message_end" || e.message.role != "assistant" { return false }
+    let raw = std.json.Value.parse(line) ?? std.json.Value.Null
+    let stop = text_at(dig(raw, ["message"]), "stopReason")
+    let failed = !e.message.errorMessage.is_empty() || stop == "aborted" || stop == "error"
+    let _ = s.finish_span(mut v.events, "thought", now, failed)
+    s.final_thoughts(mut v, dig(raw, ["message"]), now)
+    if !spoke {
+        for part in e.message.content {
+            if part.type != "text" || part.text.is_empty() { continue }
+            let i = s.span_index(mut v.events, "reply", "reply", "", now)
+            v.events[i].text.push(plain(part.text))
+        }
+    }
+    let _ = s.finish_span(mut v.events, "reply", now, failed)
+    if failed {
+        let label = if stop == "aborted" { "Stopped" } else { "Model request failed" }
+        let _ = s.span_index(mut v.events, "error", "error", label, now)
+        let _ = s.finish_span(mut v.events, "error", now, true)
+    }
+    true
+}
+
+fn omp_millis() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }

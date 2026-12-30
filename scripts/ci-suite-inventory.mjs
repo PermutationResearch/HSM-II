@@ -23,12 +23,17 @@ const exclusions = [
 // the inventory as scenarios, with what each one needs.
 const blood = "The program built with the Blood compiler; see the tool's README";
 const localSuites = new Map([
+  ["node:tools/abhost", blood],
   ["node:tools/agent", blood],
   ["node:tools/checkout", blood],
   ["node:tools/code-index", blood],
   ["node:tools/desk", blood],
+  ["node:tools/durable-js", `${blood}; also needs the pinned dquickts library`],
   ["node:tools/e2b", blood],
   ["node:tools/flywheel", blood],
+  ["node:tools/issues", `${blood}; also needs CHECKOUT_BIN and AGENT_BIN`],
+  ["node:tools/look", `${blood}; build the terminal workspace first`],
+  ["node:tools/term", `${blood}; built bterm, look and keep in one bundle`],
   ["node:tools/microvm", `${blood}; boots microVMs`],
   ["node:scripts:agent-stack", "macOS sandbox-exec, ovnfs, code-index, oc and omp"],
   ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
@@ -51,7 +56,27 @@ const rootDefault = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const jsTest = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const pythonTest = /(?:^|\/)test_[^/]+\.py$/;
 const unittestRunner = `import sys, unittest
+shard = sys.argv[2] if sys.argv[1:2] == ["--shard"] else None
+if shard is not None:
+    del sys.argv[1:3]
 suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
+if shard is not None:
+    if unittest.defaultTestLoader.errors:
+        sys.exit("\\n".join(unittest.defaultTestLoader.errors))
+    def cases(group):
+        for item in group:
+            if isinstance(item, unittest.TestSuite):
+                yield from cases(item)
+            else:
+                yield item
+    tests = sorted(cases(suite), key=lambda case: case.id())
+    ids = {case.id() for case in tests}
+    if None in ids or "" in ids or len(ids) != len(tests):
+        sys.exit("ci-suite-inventory: missing or duplicate Python test ID")
+    index, count = map(int, shard.split("/"))
+    if not 1 <= index <= count <= len(tests):
+        sys.exit("ci-suite-inventory: invalid or empty Python shard: " + shard)
+    suite = unittest.TestSuite(tests[index-1::count])
 if suite.countTestCases() == 0:
     print("ci-suite-inventory: Python suite selected zero tests", file=sys.stderr)
     sys.exit(66)
@@ -80,6 +105,8 @@ function dependencyInputs(root, tracked, suite) {
     [
       "node:scripts",
       "node:console-orphans",
+      "node:console-keychain",
+      "node:console-evidence",
       "node:skills/anatomy/scripts",
       "node:services/agent-decision-audit/tests",
     ].includes(suite.id)
@@ -88,6 +115,8 @@ function dependencyInputs(root, tracked, suite) {
   if (suite.id === "node:console-orphans") directories.add("integrations/company-os-openui");
   if (suite.id === "package:web/research/core" || suite.id === "package:web/market-desk")
     directories.add("web/research/core/json-runtime");
+  // Composer tests resolve esbuild and React from the UI package.
+  if (suite.id === "package:web/research/core") directories.add("web/research/ui");
   if (
     suite.id === "package:integrations/company-os-chatgpt" ||
     suite.inputs.includes("scripts/company-os-chat-finish.test.mjs")
@@ -272,9 +301,19 @@ function inventory(root) {
         throw new Error(`console guard returned an untracked or invalid test: ${path}`);
       }
     }
-    if (orphans.length)
+    // Keep all guard-discovered tests blocking, with native prerequisites
+    // on the runners that supply them. Each file belongs to exactly one job.
+    const nativeSuites = new Map([
+      ["scripts/device-keychain-scope.test.mjs", "node:console-keychain"],
+      ["scripts/device-file-backend.test.mjs", "node:console-keychain"],
+      ["scripts/beads-viewer-evidence.test.mjs", "node:console-evidence"],
+      ["scripts/cass-memory-promotion.test.mjs", "node:console-evidence"],
+    ]);
+    for (const [id, files] of Object.entries(
+      Object.groupBy(orphans, (path) => nativeSuites.get(path) ?? "node:console-orphans"),
+    )) {
       suites.push({
-        id: "node:console-orphans",
+        id,
         kind: "node",
         runner: "node",
         cwd: consoleDir,
@@ -283,15 +322,16 @@ function inventory(root) {
           "--import",
           "./scripts/register-tsx.mjs",
           "--test",
-          ...orphans,
+          ...files,
         ],
-        inputs: orphans.map((path) => `${consoleDir}/${path}`),
+        inputs: files.map((path) => `${consoleDir}/${path}`),
         requirements: {
           notes: [
             "Console dependencies, including sucrase and the existing TypeScript/TSX resolver; browser tests require Playwright browsers",
           ],
         },
       });
+    }
   }
 
   const pythonGroups = new Map();
@@ -444,6 +484,7 @@ function inventory(root) {
   }
   for (const [id, { runner, cwd, inputs }] of extraGroups) {
     const args = runner === "bun" ? ["test"] : ["--experimental-strip-types", "--test"];
+    if (id === "node:tools/term") args.push("--test-concurrency=1");
     const notes = [
       "Runner identified from the authored test's explicit node:test or bun:test import; success is not assumed",
     ];
@@ -575,10 +616,40 @@ function main(argv) {
   try {
     let args = [...suite.args];
     // Only the outer runner owns the shard. Nested test commands must run in full.
-    if (process.env.CI_SCRIPT_SHARD) {
-      if (suite.id !== "node:scripts") throw new Error("unexpected scripts shard");
-      args = scriptShardArgs(suite, process.env.CI_SCRIPT_SHARD);
+    if (
+      /^node:tasks\/session-integration-recovery-01a134ae\/human-inventory\/(fixture|recognition-red)\/scripts$/.test(
+        suite.id,
+      )
+    ) {
+      args = ["scripts/ci-recovery-replay.mjs", ...suite.inputs];
+      if (process.env.CI_SCRIPT_SHARD) args.push("--shard", process.env.CI_SCRIPT_SHARD);
+    } else if (process.env.CI_SCRIPT_SHARD) {
+      if (suite.id === "node:scripts") {
+        args = scriptShardArgs(suite, process.env.CI_SCRIPT_SHARD);
+        // The release digest hashes every tracked byte, including the audio
+        // excluded from the initial matrix checkout. Only its owner needs it.
+        if (
+          process.env.GITHUB_ACTIONS === "true" &&
+          args.includes("scripts/company-os-release-spine-contract.test.mjs")
+        ) {
+          git(root, ["sparse-checkout", "add", "/web/remotion-company-console-ad/public/**/*.wav"]);
+        }
+      } else if (suite.id === "node:skills/anatomy/scripts") {
+        args.splice(args.indexOf("--test") + 1, 0, "--test-shard=" + process.env.CI_SCRIPT_SHARD);
+      } else if (suite.id === "python:integrations/tern-spotifast:unittest") {
+        // Most cases share one module. Partition by case, keeping the class
+        // fixture (its own renderer and socket) local to each worker.
+        const shard = process.env.CI_SCRIPT_SHARD;
+        if (!/^[1-9]\d*\/[1-9]\d*$/.test(shard)) throw new Error(`invalid Python shard: ${shard}`);
+        args.splice(2, 0, "--shard", shard);
+        args.unshift("-B");
+      } else throw new Error("unexpected scripts shard");
     }
+    if (
+      suite.id ===
+      "node:tasks/session-integration-recovery-01a134ae/legacy-profile/proposed/infrastructure/docker"
+    )
+      args = ["scripts/ci-recovery-replay.mjs", ...suite.inputs];
     const report = temporary && join(temporary, "results.xml");
     if (suite.kind === "bun") {
       const seed = process.env.CI_TEST_SEED ?? "1";

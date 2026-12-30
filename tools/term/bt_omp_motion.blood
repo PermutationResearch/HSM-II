@@ -1,0 +1,70 @@
+namespace bterm
+
+/// omp's spinnerIndex samples the shared frame clock, independent of the
+/// number of deltas a tool sends. A zero interval holds the first frame.
+priv fn bt_tool_phase(time: ui.Time, pace: u64) -> f32 {
+    if pace == 0 { return 0.0 }
+    let step = (ui.Time.cycle_ms(time, pace * 8u64) * 8.0).to_u64()
+    step.to_f32() * 0.78539816
+}
+
+/// Match the tool clock in omp's bash look, including half-up tenths.
+priv fn bt_tool_clock(ms: u64) -> str {
+    if ms < 1000 { return bt_event_duration(ms) }
+    if ms < 60_000 {
+        let tenths = (ms + 50) / 100
+        return "${tenths / 10}.${tenths % 10}s"
+    }
+    let seconds = ms % 60_000 / 1000
+    if seconds == 0 { "${ms / 60_000}m" } else { "${ms / 60_000}m${seconds}s" }
+}
+
+/// Keep a live clock without asking Agent to retransmit the tool's output.
+const BT_OMP_FRAME_NS: u64 = 80_000_000
+
+priv fn bt_omp_clock_step(mut m: BtWinModel, now: u64) {
+    for i in 0u64..m.panes.len() {
+        let last = m.panes[i].omp_clock_ns
+        if last != 0 && now.saturating_sub(last) < BT_OMP_FRAME_NS { continue }
+        let delta = if last == 0 { 0u64 } else { now.saturating_sub(last) / 1_000_000 }
+        if m.panes[i].state.term.sink.tsp_advance_editor("omp.editor", "input", delta) {
+            m.panes[i].omp_clock_ns = now
+            m.dirty = true
+        } else { m.panes[i].omp_clock_ns = 0 }
+    }
+}
+
+/// In Tern the 7 pt core stays solid. Two consecutive pulse intervals
+/// measured 2397 and 2387 ms. Approximate the expanding fade with a
+/// cubic curve followed by a quiet interval. Tool time survives reflow.
+priv fn bt_rail_pulse(ms: u64, pace: u64) -> (f32, f32) {
+    let phase = ms % 2400
+    if pace == 0 || pace >= 250 || phase >= 1550 { return (7.0, 0.0) }
+    let t = 1.0 - phase.to_f32() / 1550.0
+    let remaining = t * t * t
+    (19.0 - 12.0 * remaining, 0.54 * remaining)
+}
+
+/// Tern anchors the dot to the last preview line. New output moves it
+/// down, the pulse alone changes while the command is silent.
+priv fn bt_tool_rail(mut v: ui.View<BtMsg>, row: BtOmpRow, rail: ui.Color, tail: ui.Color, pace: u64, elapsed: u64) {
+    let height = row.height
+    let tip = row.activity_tip
+    v.canvas("rail", ui.Size { w: 8.0, h: height }, |mut c, _| {
+        let y = if tip { height * 0.5 } else { height }
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, 0.0), bt_mark_pt(4.0, y), bt_mark_pen(rail, 1.5))
+        if tip {
+            ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, y), bt_mark_pt(4.0, height), bt_mark_pen(tail, 1.0))
+            let point = bt_mark_pt(4.0, y)
+            let end = bt_mark_pt(4.0, y + 0.1)
+            let (width, opacity) = bt_rail_pulse(elapsed, pace)
+            if opacity > 0.0 {
+                let halo = bt_mark_pen(rail, width)
+                c.set_alpha(opacity)
+                ui.canvas.Ctx.line(mut c, point, end, halo)
+                c.set_alpha(1.0)
+            }
+            ui.canvas.Ctx.line(mut c, point, end, bt_mark_pen(rail, 7.0))
+        }
+    })
+}

@@ -1,0 +1,176 @@
+namespace agent
+
+priv fn omp_event_fixture(mut s: OmpStream, mut v: View, line: str, now: u64, spoke: bool = false) -> bool {
+    let e = std.json.decode<OmpEvent>(line) ?? return false
+    s.update_span(mut v, e, line, spoke, now)
+}
+
+test "omp tracks overlapping calls, streams visible output and isolates turns" {
+    let v = View { screen: true, root: "/repo" }
+    let s = OmpStream { turn: 1 }
+    let first = "{\"type\":\"tool_execution_start\",\"toolCallId\":\"private-1\",\"toolName\":\"mcp__agent_read\",\"args\":{\"path\":\"/repo/src/main.txt\"}}"
+    assert omp_event_fixture(mut s, mut v, first, 100)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_start\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"args\":{\"command\":\"make check\"}}", 108)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_update\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"partialResult\":{\"content\":[{\"text\":\"compiling\"}]}}", 110)
+    assert v.events.len() == 2 && v.events[0].title == "Read · src/main.txt"
+    assert v.events[1].text == "$$ make check\ncompiling" && v.events[1].ms == 2 && v.events[1].state == "running"
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_end\",\"toolCallId\":\"private-2\",\"toolName\":\"bash\",\"isError\":true}", 122)
+    assert v.events[1].state == "error" && v.events[1].ms == 14
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"tool_execution_end\",\"toolCallId\":\"private-1\",\"toolName\":\"read\",\"result\":{\"content\":[{\"text\":\"private-read\"}]}}", 140)
+    assert v.events[0].state == "done" && v.events[0].text.is_empty() && v.events[0].ms == 40
+    let next = OmpStream { turn: 2 }
+    assert omp_event_fixture(mut next, mut v, first, 200)
+    assert v.events.len() == 3 && v.events[0].id != v.events[2].id
+    assert !std.json.encode(v.events).contains("private")
+    v.activity = "hidden"
+    assert !omp_event_fixture(mut next, mut v, first, 210)
+}
+
+test "omp keeps hidden thinking private and joins split Markdown fences exactly once" {
+    let v = View { screen: true, thoughts: false }
+    let s = OmpStream { turn: 2 }
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"delta\":\"private\"}}", 1)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"``\"}}", 5)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"`js\\n1\\n```\"}}", 7)
+    assert omp_event_fixture(mut s, mut v, "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"duplicate\"}]}}", 10, true)
+    assert v.events.len() == 2 && v.events[0].kind == "thought" && v.events[0].text.is_empty()
+    assert v.events[1].state == "done" && v.events[1].text == "```js\n1\n```"
+    assert !std.json.encode(v.events).contains("private")
+}
+
+test "omp preserves whole snapshots through announcement, arguments, command, partial output and completion" {
+    let v = View { screen: true }
+    let s = OmpStream { turn: 4 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_stream_update","toolName":"mcp__agent_bash","toolCallId":"a"}"#, 1)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"id":"a","name":"mcp__agent_bash","arguments":{"command":"test","unrelated":"private"}}}}"#, 3)
+    assert v.events[0].text == "$$ test"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_start","toolName":"bash","toolCallId":"a","args":{"command":"test"}}"#, 5)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_update","toolName":"bash","toolCallId":"a","partialResult":{"content":[{"type":"text","text":"a\nb"}]}}"#, 6)
+    assert v.events[0].text == "$$ test\na\nb"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_update","toolName":"bash","toolCallId":"a","partialResult":{"content":[{"type":"text","text":"a\nb\nc"}]}}"#, 7)
+    assert v.events[0].text == "$$ test\na\nb\nc"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"bash","toolCallId":"a","result":{"content":[{"type":"text","text":"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12"},{"type":"image","data":"private"},{"type":"text","text":"\u001b[32mcomplete\u001b[0m"}]}}"#, 20)
+    assert v.events.len() == 1 && v.events[0].state == "done"
+    assert v.events[0].text == "$$ test\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n[a picture]\ncomplete"
+    assert s.active.is_empty()
+}
+
+test "omp shows the executed diff in place of suggested edits and honors limited display modes" {
+    let v = View { screen: true }
+    let s = OmpStream { turn: 5 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_start","toolName":"edit","toolCallId":"a","args":{"path":"a.txt","old":"a\nb","new":"c"}}"#, 1)
+    assert v.events[0].title == "Edit · a.txt" && v.events[0].text == "- a\n- b\n+ c"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"edit","toolCallId":"a","result":{"details":{"diff":"- b\n+ c"},"content":[{"text":"edited"}]}}"#, 2)
+    assert v.events[0].text == "- b\n+ c"
+    v.activity = "concise"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_start","toolName":"bash","toolCallId":"b","args":{"command":"private"}}"#, 3)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"bash","toolCallId":"b","result":{"content":[{"text":"private"}]}}"#, 4)
+    assert v.events[1].text.is_empty() && v.events[1].state == "done"
+    v.activity = "detailed"
+    v.read_shown = true
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"read","toolCallId":"c","result":{"content":[{"text":"1\n2\n3\n4\n5\n6\n7\n8\n9\n10"}]}}"#, 5)
+    assert v.events[2].text.ends_with("8\n9\n10")
+}
+
+test "omp tracks a background job through its final frame and reports aborted requests" {
+    let v = View { screen: true }
+    let s = OmpStream { turn: 6 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_start","toolName":"bash","toolCallId":"b","args":{"command":"run"}}"#, 1)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"bash","toolCallId":"b","result":{"details":{"async":{"state":"running"}}}}"#, 3)
+    assert v.events[0].state == "running"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_update","toolName":"bash","toolCallId":"b","partialResult":{"details":{"async":{"state":"failed"}},"content":[{"text":"failed"}]}}"#, 7)
+    assert v.events.len() == 1 && v.events[0].text == "$$ run\nfailed" && v.events[0].state == "error"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_end","message":{"role":"assistant","stopReason":"aborted","errorMessage":"private"}}"#, 9)
+    assert v.events[1].title == "Stopped" && !std.json.encode(v.events).contains("private")
+}
+
+test "omp folds streamed examples and uses only reported thinking counts" {
+    let v = View { screen: true, thoughts: true, prose: true, expand_thinking: true, rate_shown: true }
+    let s = OmpStream { turn: 7 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","usage":{"reasoningTokens":0}}}"#, 100)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"Inspecting.\n~~","usage":{"reasoningTokens":8}}}"#, 500)
+    assert v.events[0].rate == 20.0 && v.events[0].tokens == 8
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"~js\nprivate\n~~~\n<!-- -->\nChecking."}}"#, 600)
+    assert v.events[0].text == "Inspecting...\nChecking." && v.events[0].expanded
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_end"}}"#, 700)
+    v.event_base = 1
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Inspecting...\nChecking.","duration":800,"thinkingSignature":"private","rawThinking":"private"},{"type":"text","text":"Ready"}],"usage":{"reasoningTokens":20,"output":40}}}"#, 1200)
+    assert v.event_base == 0 && v.events.len() == 2 && v.events[1].text == "Ready"
+    assert v.events[0].state == "done" && v.events[0].ms == 800 && v.events[0].tokens == 20 && v.events[0].rate == 25.0
+    assert !std.json.encode(v.events).contains("private")
+}
+
+test "omp joins consecutive visible summaries without showing withheld items or guessing tokens" {
+    let v = View { screen: true, thoughts: true, prose: false, rate_shown: true }
+    let s = OmpStream { turn: 8 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"private","redacted":true}}"#, 1)
+    assert v.events[0].text.is_empty()
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","content":"private"}}"#, 2)
+    assert v.events[0].text.is_empty()
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","content":"One."}}"#, 5)
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","content":"Two."}}"#, 7)
+    assert v.events.len() == 1 && v.events[0].text == "One.\n\nTwo."
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"redactedThinking","data":"private"},{"type":"thinking","thinking":"One."},{"type":"thinking","thinking":"Two."},{"type":"text","text":"Done"}],"usage":{"output":20}}}"#, 10)
+    assert v.events[0].tokens == 0 && v.events[0].rate == 0.0 && !v.events[0].expanded
+    assert !std.json.encode(v.events).contains("private")
+}
+
+test "omp hides final-only thinking when configured and filters prose-only code" {
+    let v = View { screen: true, thoughts: false }
+    let s = OmpStream { turn: 9 }
+    let line = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Check\n```\ncode\n```\nDone.","duration":450}]}}"#
+    assert omp_event_fixture(mut s, mut v, line, 10)
+    assert v.events.is_empty()
+    v.thoughts = true
+    v.prose = true
+    assert omp_event_fixture(mut s, mut v, line, 20)
+    assert v.events[0].text == "Check...\nDone." && v.events[0].ms == 450
+    v.prose = false
+    assert omp_event_fixture(mut s, mut v, line, 30)
+    assert v.events[1].text.contains("code")
+}
+
+test "omp eval presents its code and language without copying unrelated arguments" {
+    let v = View { screen: true, activity: "full" }
+    let s = OmpStream { turn: 8 }
+    let line = r#"{"type":"tool_execution_start","toolCallId":"e","toolName":"eval","args":{"language":"py","code":"print(3)","extra":"not-shown"}}"#
+    assert omp_event_fixture(mut s, mut v, line, 1)
+    assert v.events[0].title == "Eval · python" && v.events[0].text == "print(3)"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolCallId":"e","toolName":"eval","result":{"content":[{"text":"3"}]}}"#, 400)
+    assert v.events[0].text == "print(3)\n3"
+    v.activity = "summary"
+    s = OmpStream { turn: 9 }
+    assert omp_event_fixture(mut s, mut v, line, 12)
+    assert v.events[1].text.is_empty()
+}
+
+test "omp context meter only uses measured usage and an available model window" {
+    assert omp_usage_label(6000, 10000) == "\ncontext_pct\t60%"
+    assert omp_usage_label(42, 0).is_empty() && omp_usage_label(0, 42).is_empty()
+    assert omp_usage_label(200, 100) == "\ncontext_pct\t100%"
+}
+
+test "omp transports only permitted inline tool images and respects gallery limits" {
+    let v = View { screen: true, gallery: Gallery { on: true, most: 1, rows: 6, cols: 42 } }
+    let s = OmpStream { turn: 71 }
+    let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQKPj/HwAEkgJ/0yV/gwAAAABJRU5ErkJggg=="
+    let raw = r#"{"type":"tool_execution_end","toolName":"eval","toolCallId":"inline","result":{"content":[{"type":"text","text":"Plot"},{"type":"image","mimeType":"image/png","data":"DATA"},{"type":"image","mimeType":"image/png","data":"DATA"}]}}"#
+    let line = std.text.replace(raw, "DATA", data)
+    let partial = r#"{"type":"tool_execution_update","toolName":"eval","toolCallId":"inline","partialResult":{"details":{"images":[{"data":"DATA"}]}}}"#
+    assert omp_event_fixture(mut s, mut v, std.text.replace(partial, "DATA", data), 3)
+    assert v.events[0].images == [data.clone()] && v.events[0].state == "running"
+    assert omp_event_fixture(mut s, mut v, line, 4)
+    assert v.events.len() == 1 && v.events[0].state == "done"
+    assert v.events[0].images == [data.clone()] && v.events[0].image_rows == 6 && v.events[0].image_cols == 42
+    assert v.events[0].text == "Plot\n[a picture]"
+    v.gallery.on = false
+    assert omp_event_fixture(mut s, mut v, line, 5)
+    assert v.events[1].images.is_empty() && !v.events[1].text.contains(data)
+    v.gallery.on = true
+    let native = r#"{"type":"tool_execution_end","toolName":"bash","result":{"content":[{"type":"text","text":"\u0001picture image/png DATA"}]}}"#
+    assert omp_event_fixture(mut s, mut v, std.text.replace(native, "DATA", data), 6)
+    assert v.events[2].images == [data.clone()] && v.events[2].text.is_empty()
+    let blocked = std.text.replace(raw, "DATA", "https://invalid.example/x.png")
+    assert omp_event_fixture(mut s, mut v, blocked, 7)
+    assert v.events[3].images.is_empty() && !v.events[3].text.contains("https")
+}

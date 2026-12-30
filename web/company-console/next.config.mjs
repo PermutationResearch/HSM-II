@@ -19,8 +19,7 @@ function strictExternalRateLimitStoreConfigured() {
   const explicitStore = (process.env.HSM_STRICT_RATE_LIMIT_STORE ?? "").trim().toLowerCase();
 
   return Boolean(
-    (upstashUrl && upstashToken) ||
-      (explicitStore === "upstash" && upstashUrl && upstashToken)
+    (upstashUrl && upstashToken) || (explicitStore === "upstash" && upstashUrl && upstashToken),
   );
 }
 
@@ -30,7 +29,7 @@ function warnIfStrictSecurityUsesInMemoryRateLimit() {
   console.warn(
     "[company-console] HSM_STRICT_SECURITY_MODE is enabled, but no external shared rate-limit store is configured. " +
       "The current limiter is in-process only and does not protect multi-replica deployments. " +
-      "For production, back strict rate limiting with Redis or Upstash and move enforcement to shared storage."
+      "For production, back strict rate limiting with Redis or Upstash and move enforcement to shared storage.",
   );
 }
 
@@ -48,7 +47,8 @@ const openvidHeaders = securityHeaders.map((header) =>
   header.key === "Permissions-Policy"
     ? {
         key: "Permissions-Policy",
-        value: 'camera=(self "https://openvid.dev" "http://localhost:3210"), microphone=(self "https://openvid.dev" "http://localhost:3210"), display-capture=(self "https://openvid.dev" "http://localhost:3210"), geolocation=()',
+        value:
+          'camera=(self "https://openvid.dev" "http://localhost:3210"), microphone=(self "https://openvid.dev" "http://localhost:3210"), display-capture=(self "https://openvid.dev" "http://localhost:3210"), geolocation=()',
       }
     : header,
 );
@@ -78,6 +78,11 @@ const nextConfig = {
   },
   reactStrictMode: true,
   output: "standalone",
+  // The production CI build has no persistent webpack cache. Collect server
+  // traces alongside the client bundle instead of serializing both passes.
+  ...(process.env.HSM_WEBPACK_CACHE === "0" && {
+    experimental: { webpackBuildWorker: true, parallelServerBuildTraces: true },
+  }),
   outputFileTracingIncludes: {
     "/api/operator-dictation": [
       "./scripts/parakeet-redux-stt.py",

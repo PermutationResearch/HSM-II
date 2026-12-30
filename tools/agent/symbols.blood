@@ -1,0 +1,28 @@
+namespace agent
+
+// `symbolPreset: ascii`: the marks the program draws itself, a column each as
+// before, for a terminal that has no others. The words of an answer stay as the
+// model wrote them.
+
+priv const MARKS: [(str, str); 76] = [
+    ("●", "*"), ("•", "*"), ("○", "o"), ("◔", "o"), ("◑", "o"), ("◕", "o"), ("⎿", "\\"), ("└", "`"), ("├", "|"), ("┬", "+"), ("│", "|"), ("─", "-"),
+    ("▎", "|"), ("▌", "|"), ("▐", "|"), ("›", ">"), ("❯", ">"), ("▶", ">"), ("◀", "<"), ("…", "."), ("→", ">"), ("✓", "+"), ("✗", "x"), ("·", "-"),
+    ("╭", "+"), ("╮", "+"), ("╰", "+"), ("╯", "+"), ("┌", "+"), ("┐", "+"), ("┘", "+"), ("┤", "+"), ("┴", "+"), ("┼", "+"), ("┃", "#"), ("▏", "|"),
+    ("╌", "-"), ("▼", "v"), ("▸", ">"), ("▾", "v"), ("‹", "<"), ("←", "<"), ("↑", "^"), ("↓", "v"), ("⇥", "T"), ("⇧", "S"), ("⌥", "M"), ("⌦", "D"), ("⎋", "Q"),
+    ("⏎", "E"), ("␣", "_"), ("☰", "="), ("✕", "x"), ("−", "-"), ("—", "-"), ("–", "-"), ("◆", "*"), ("◇", "o"), ("■", "#"), ("◉", "@"), ("≡", "="),
+    ("√", "+"), ("⤴", "^"), ("⤵", "v"), ("⏱", "t"), ("⚡", "!"), ("▁", "_"), ("▂", "."), ("▃", ":"), ("▄", "-"), ("▅", "="), ("▆", "+"), ("▇", "*"),
+    ("█", "#"), ("░", "."), ("▪", "*"),
+]
+
+/// Also tells the prompt, which has no settings at hand.
+pub fn ascii_wanted(s: Settings) -> bool needs { Addons } {
+    let yes = s.word("", "chat", "symbolPreset", "unicode") == "ascii"
+    Addons.note("ascii", if yes { "on" } else { "" })
+    yes
+}
+
+pub fn ascii_marks(text: str) -> str {
+    let out = text.clone()
+    for m in MARKS { if out.contains(m.0) { out = std.text.replace(out, m.0, m.1) } }
+    out
+}

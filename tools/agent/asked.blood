@@ -1,0 +1,106 @@
+namespace agent
+
+// What a program may ask of its chat besides talking: `agent chat --json`.
+
+/// The tools that the program at the other end does itself.
+pub fn Shop.lent(s: Shop) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    parts_of(std.json.Value.parse(file_text(std.path.join(s.desk(), "lent.json")) ?? "[]") ?? std.json.Value.Null)
+}
+
+pub fn Shop.lent_offers(s: Shop) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for t in s.lent() {
+        // A plan changes nothing, and only they know whether a tool does.
+        if s.looking && !(dig(t, ["looks"]).as_bool() ?? false) { continue }
+        out.push(",{\"name\":${std.json.encode(text_at(t, "name"))},\"description\":${std.json.encode(text_at(t, "description"))},\"inputSchema\":${if dig(t, ["input"]) is .Null { "{\"type\":\"object\"}" } else { dig(t, ["input"]).encode() }}}")
+    }
+    out
+}
+
+/// Has the other program do one of its tools.
+pub fn Shop.lent_tool(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
+    for t in s.lent() {
+        if text_at(t, "name") != name { continue }
+        if s.looking && !(dig(t, ["looks"]).as_bool() ?? false) { fail Failed { why: "this is plan mode: $name is off" } }
+        let said = Person.ask(Ask { kind: "call", text: name.clone(), choices: [input.clone()] }) ?? fail Failed { why: "$name was not done: the program that has it is gone, or it was stopped" }
+        let v = std.json.Value.parse(said) ?? fail Failed { why: "the answer of $name is not understood" }
+        let wrong = text_at(v, "error")
+        if !wrong.is_empty() { fail Failed { why: wrong } }
+        return .Some(s.shown(text_at(v, "text"), SHOWN)?)
+    }
+    .None
+}
+
+/// Takes in the tools they lend, instead of those before.
+priv fn Talk.lend(t: Talk, tools: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let names: Vec<str> = []
+    let far = Outside.none()
+    let offered = t.shop.offers(far)
+    far.close()
+    let before = [text_at(x, "name") for x in t.shop.lent()]
+    let have: Vec<str> = []
+    for x in parts_of(std.json.Value.parse(offered) ?? std.json.Value.Null) { if !before.contains(text_at(x, "name")) { have.push(text_at(x, "name")) } }
+    for x in parts_of(tools) {
+        let name = text_at(x, "name")
+        if name.is_empty() || !letters_only(name) { fail Failed { why: "a tool needs a name of letters, digits, _ and -, not ${std.json.encode(name)}" } }
+        if have.contains(name) || names.contains(name) { fail Failed { why: "there is a tool $name already" } }
+        if !(dig(x, ["input"]) is .Null | .Object { .. }) { fail Failed { why: "`input` of $name is a JSON schema" } }
+        names.push(name)
+    }
+    t.shop.keep_file("lent.json", if names.is_empty() { "[]" } else { tools.encode() })?
+    std.json.encode(names)
+}
+
+/// The answer to one request, as JSON.
+pub fn Talk.answer(t: Talk, m: std.json.Value, v: View) -> str needs { Machine, std.sys.Stdio } fails { Failed } {
+    if m.get_view("tools") is .Some(x) { return t.lend(x)? }
+    let run = text_at(m, "run")
+    if !run.is_empty() {
+        Halt.rearm()
+        let r = t.shop.run(["/bin/bash", "-c", run], 600)?
+        return "{\"code\":${r.code},\"text\":${std.json.encode(r.text)},\"note\":${std.json.encode(r.note)}}"
+    }
+    let out: Vec<str> = []
+    match text_at(m, "get") {
+        "state" => {
+            let loops = if t.again_ask.is_empty() || t.rounds == 0 && t.every == 0 { "null" } else { "{\"ask\":${std.json.encode(t.again_ask)},\"left\":${t.rounds},\"every\":${t.every}}" }
+            let engine = match t.kept.engine { .Claude => "claude", .Codex => "codex", .Omp => "omp", .Local => "local", .Acp => "acp" }
+            let network = match t.kept.network { .None => "none", .Local => "local", .All => "all" }
+            return "{\"chat\":${std.json.encode(t.name)},\"title\":${std.json.encode(title_of(t.name))},\"dir\":${std.json.encode(t.kept.root)},\"engine\":\"$engine\",\"model\":${std.json.encode(t.kept.model)},\"think\":${std.json.encode(t.kept.think)},\"network\":\"$network\",\"plan\":${t.shop.looking},\"turns\":${exchanges(t.name).len()},\"used\":${t.mind.used()},\"room\":${t.mind.room},\"cost\":${std.text.fmt_f64_fixed(t.paid(), 4)},\"budget\":${std.text.fmt_f64_fixed(t.budget, 4)},\"goal\":${std.json.encode(t.goal)},\"goalPaused\":${t.goal_paused},\"goalBudget\":${t.goal_limit},\"goalUsed\":${t.goal_used()},\"goalRefusal\":${std.json.encode(t.goal_refusal())},\"goalComes\":${t.goal_moved && !t.goal_paused && t.goal_goes("rpc")},\"loop\":$loops,\"jobs\":${std.json.encode(t.shop.jobs())}}"
+        },
+        "found" => return t.found_json()?,
+        "talk" => for x in exchanges(t.name) { out.push("{\"asked\":${std.json.encode(x.asked)},\"said\":${std.json.encode(x.said)}}") },
+        "messages" => { if !(t.kept.engine is .Local) { fail Failed { why: "this engine keeps the messages itself; ask for `talk`" } }; for x in t.messages { out.push(x.clone()) } },
+        "models" => for x in t.models_here()? { out.push(std.json.encode(x)) },
+        "chats" => for x in earlier(t.kept.root) { out.push("{\"chat\":${std.json.encode(x)},\"title\":${std.json.encode(title_of(x))}}") },
+        "commands" => {
+            for c in ORDERS { out.push("{\"name\":${std.json.encode(c.0)},\"about\":${std.json.encode(c.1)},\"kind\":\"command\"}") }
+            for s in t.skills { out.push("{\"name\":${std.json.encode("/${s.name}")},\"about\":${std.json.encode(s.about)},\"kind\":\"skill\"}") }
+            for s in knows_of(t.kept.root).sayings() { out.push("{\"name\":${std.json.encode("/${s.name}")},\"about\":${std.json.encode(s.about)},\"kind\":\"prompt\"}") }
+        },
+        "tools" => {
+            let far = t.shop.outside()?
+            let all = t.shop.offers(far)
+            far.close()
+            return all
+        },
+        other => fail Failed { why: if other.is_empty() { "a line is {\"say\": TEXT}, or a request with `get`, `do`, `run` or `tools`" } else { "there is no $other; get is one of state, talk, messages, models, chats, commands and tools" } },
+    }
+    let _ = v
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Pictures that came with a message, as files the model can look at.
+pub fn Talk.pictures_of(t: Talk, m: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let out: str = ""
+    let n: u64 = 0
+    for p in parts_of(dig(m, ["images"])) {
+        n += 1
+        let kind = match text_at(p, "type") { "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", "image/webp" => "webp", other => fail Failed { why: "a picture is image/png, image/jpeg, image/gif or image/webp, not $other" } }
+        let raw = std.enc.base64_decode_vec(std.bytes.of_str(text_at(p, "data")), .Standard) ?? fail Failed { why: "picture $n is not base64" }
+        let path = std.path.join(t.shop.scratch, "sent-${std.sys.Clock.wall().ns}-$n.$kind")
+        try { std.sys.Fs.write_atomic(path, raw)? } catch { std.sys.IoError { kind: k, .. } => fail Failed { why: "cannot write $path: ${k.message()}" } }
+        out.push(" @$path")
+    }
+    out
+}

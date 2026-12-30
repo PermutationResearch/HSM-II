@@ -1,0 +1,292 @@
+namespace agent
+
+// A WebKit with no window, driven through WebDriver, the way it offers to be
+// driven. Clicks and keys are the engine's own; the page runs no script of ours
+// except to be read, and to keep its console once that is asked for.
+
+/// The elements to act on, kept in the page so that an `id` finds them again.
+priv const SEEN: str = "window.__agentEls=[...document.querySelectorAll('a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[onclick],[contenteditable=true]')].filter(e=>e.getClientRects().length&&e.type!=='hidden').slice(0,400);return location.href+' — '+document.title+'\\n'+window.__agentEls.map((e,i)=>'['+(i+1)+'] '+(e.getAttribute('role')||(e.tagName==='A'?'link':e.tagName==='INPUT'?({checkbox:'checkbox',radio:'radio',submit:'button',button:'button'}[e.type]||'textbox'):e.tagName==='SELECT'?'combobox':e.tagName==='TEXTAREA'?'textbox':e.tagName.toLowerCase()))+' \"'+((e.getAttribute('aria-label')||e.labels?.[0]?.textContent||e.innerText||e.placeholder||e.name||'').trim().slice(0,200))+'\"'+(e.value&&e.tagName!=='BUTTON'?' value='+JSON.stringify(String(e.value).slice(0,200)):'')+(e.checked?' checked':'')+(e.disabled?' disabled':'')).join('\\n')"
+
+/// Keeps what the page writes to its console, from now on.
+priv const HEAR: str = "if(!window.__agentSaid){const said=window.__agentSaid=[];for(const k of ['log','info','warn','error','debug']){const was=console[k];console[k]=(...a)=>{said.push(k+': '+a.map(String).join(' '));if(said.length>500)said.shift();was.apply(console,a)}}addEventListener('error',e=>said.push('uncaught: '+e.message));addEventListener('unhandledrejection',e=>said.push('uncaught: '+e.reason))}return window.__agentSaid"
+
+priv const ELEMENT: str = "element-6066-11e4-a52e-4f735466cecf"
+
+@derive(std.Json)
+priv struct WebTab { name: str, handle: str }
+@derive(std.Json)
+priv struct WebSession { id: str = "", tabs: Vec<WebTab> = [] }
+
+priv fn Shop.webkit_folder(s: Shop) -> str { std.path.join(s.desk(), "webkit") }
+
+priv fn Shop.web_session(s: Shop) -> WebSession needs { std.sys.Fs } {
+    std.json.decode<WebSession>(file_text(std.path.join(s.webkit_folder(), "session.json")) ?? "{}") ?? WebSession {}
+}
+
+priv fn Shop.keep_web_session(s: Shop, w: WebSession) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.write_atomic(std.path.join(s.webkit_folder(), "session.json"), std.json.encode(w))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+}
+
+/// Whether this name is a tab of the WebKit.
+pub fn Shop.in_webkit(s: Shop, name: str) -> bool needs { std.sys.Fs } { for t in s.web_session().tabs { if t.name == name { return true } }; false }
+
+/// One WebDriver request; gives back `value`.
+priv fn driver_ask(method: str, url: str, body: str = "") -> std.json.Value needs { Machine } fails { Failed } {
+    let words: Vec<str> = ["/usr/bin/curl", "-sS", "--noproxy", "*", "--max-time", "90", "-X", method.clone(), "-H", "Content-Type: application/json"]
+    if method == "POST" { words.push("--data-binary"); words.push("@-") }
+    words.push("--")
+    words.push(url.clone())
+    let said = desk_run(words, if method == "POST" && body.is_empty() { "{}" } else { body })?
+    let v = dig(std.json.Value.parse(said) ?? fail Failed { why: "the WebKit driver answered no JSON: ${clip(said, 300)}" }, ["value"])
+    let trouble = text_at(v, "error")
+    if !trouble.is_empty() { fail Failed { why: "$trouble: ${clip(text_at(v, "message"), 600)}" } }
+    v
+}
+
+priv fn Shop.stop_webkit(s: Shop) needs { Machine } {
+    let folder = s.webkit_folder()
+    let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "stop"), "")
+    let until = std.sys.Clock.wall().ns + 5_000_000_000
+    while std.sys.Clock.wall().ns < until && (std.sys.Fs.exists(std.path.join(folder, "ports")) ?? false) { std.sys.Clock.sleep(std.time.millis(20)) }
+    let _ = try std.sys.Fs.remove(std.path.join(folder, "session.json"))
+}
+
+/// Ends the WebKit, where one runs.
+pub fn Shop.quit_webkit(s: Shop) needs { Machine } { if std.sys.Fs.exists(std.path.join(s.webkit_folder(), "ports")) ?? false { s.stop_webkit() } }
+
+/// The address of the session, with the driver and the session started if
+/// they do not run.
+priv fn Shop.web_driver(s: Shop) -> str needs { Machine } fails { Failed } {
+    let folder = s.webkit_folder()
+    let ports = std.path.join(folder, "ports")
+    let lines = std.text.lines(file_text(ports) ?? "")
+    let held = s.web_session()
+    if lines.len() >= 2 && !held.id.is_empty() {
+        let at = "http://127.0.0.1:${lines[1]}/session/${held.id}"
+        // Not the current window: it may have been closed, and the session lives.
+        let alive = try driver_ask("GET", "$at/window/handles")
+        if alive is .Ok(_) { return at }
+    }
+    let program = s.webkit_driver()?
+    if program.is_empty() { fail Failed { why: "there is no WebKit driver here: install webkit2gtk-driver or wpewebkit-driver, or set browser.webkitPath" } }
+    let safari = program.ends_with("safaridriver")
+    // Safari takes no proxy from its driver, so our network rule cannot hold it.
+    if safari && !(s.network is .All) { fail Failed { why: "Safari is not held by our network rule, so it needs the network `all`" } }
+    s.stop_webkit()
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        for name in ["stop", "ports"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+        let cmd = std.sys.command(s.helpers.me)
+        for w in ["browser-keep", "--chrome", "webkit:$program", "--folder", folder.clone(), "--owner", "${if s.owner > 0 { s.owner } else { Posix.pid() }}"] { std.sys.arg(mut cmd, w) }
+        let reach = Reachable { near: !(s.network is .None), far: s.web || s.network is .All }
+        if reach.near { std.sys.arg(mut cmd, "--near") }
+        if reach.far { std.sys.arg(mut cmd, "--far") }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot start the WebKit's keeper" } },
+        }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start the WebKit: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+    let until = std.sys.Clock.wall().ns + 30_000_000_000
+    let trouble: str = "it did not say where it listens"
+    while std.sys.Clock.wall().ns < until && !Halt.asked() {
+        let said = std.text.lines(file_text(ports) ?? "")
+        if said.len() < 2 { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        let proxy = "127.0.0.1:${said[0]}"
+        let options = if program.ends_with("WPEWebDriver") { ",\"wpe:browserOptions\":{\"args\":[\"--headless\",\"--automation\"]}" } else if safari { "" } else { ",\"webkitgtk:browserOptions\":{\"args\":[\"--automation\"]}" }
+        let through = if safari { "" } else { ",\"proxy\":{\"proxyType\":\"manual\",\"httpProxy\":\"$proxy\",\"sslProxy\":\"$proxy\"}" }
+        let made = try driver_ask("POST", "http://127.0.0.1:${said[1]}/session", "{\"capabilities\":{\"alwaysMatch\":{\"unhandledPromptBehavior\":\"ignore\"$through$options}}}")
+        match made {
+            .Ok(v) => {
+                let id = text_at(v, "sessionId")
+                s.keep_web_session(WebSession { id: id.clone() })?
+                return "http://127.0.0.1:${said[1]}/session/$id"
+            },
+            .Err(e) => { trouble = e.why.clone(); std.sys.Clock.sleep(std.time.millis(200)) },
+        }
+    }
+    let log = clip(std.text.trim(file_text(std.path.join(folder, "browser.log")) ?? ""), 800)
+    s.stop_webkit()
+    fail Failed { why: if safari { "Safari's driver gave no session ($trouble). Allow it once: run `safaridriver --enable` yourself, and in Safari turn on Develop > Allow Remote Automation" } else { "the WebKit did not start: $trouble\n$log" } }
+}
+
+priv fn run_js(at: str, script: str, args: str = "[]") -> std.json.Value needs { Machine } fails { Failed } {
+    driver_ask("POST", "$at/execute/sync", "{\"script\":${std.json.encode(script)},\"args\":$args}")?
+}
+
+/// The element a selector or an `id` of observe names, waiting for it.
+priv fn web_element(at: str, a: Act, selector: str, id: u64) -> str needs { Machine } fails { Failed } {
+    if id == 0 && selector.is_empty() { fail Failed { why: "give an `id` from observe, or a `selector`" } }
+    let until = std.sys.Clock.wall().ns + std.num.clamp(a.timeout_seconds, 1, 300).to_i64() * 1_000_000_000
+    while true {
+        let found = if id != 0 { run_js(at, "return (window.__agentEls||[])[arguments[0]]||null", "[${id - 1}]")? } else { run_js(at, "return ($EVERY)(arguments[0],document)[0]||null", "[${std.json.encode(selector)}]")? }
+        let ref_id = text_at(found, ELEMENT)
+        if !ref_id.is_empty() { return ref_id }
+        if std.sys.Clock.wall().ns > until { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    fail Failed { why: if id != 0 { "there is no element $id; observe again" } else { "nothing fits $selector" } }
+}
+
+priv fn as_arg(element: str) -> str { "{\"$ELEMENT\":${std.json.encode(element)}}" }
+
+/// The keys of a combination, each as WebDriver's JSON text: a named key is a
+/// code point of its own.
+priv fn web_keys(combo: str) -> Vec<str> fails { Failed } {
+    let out: Vec<str> = []
+    for part in std.text.split(combo, "+") {
+        let code: str = match std.text.lower(part) {
+            "control" | "ctrl" => "E009", "shift" => "E008", "alt" => "E00A", "meta" | "cmd" => "E03D",
+            "enter" => "E007", "tab" => "E004", "escape" | "esc" => "E00C", "backspace" => "E003", "delete" => "E017", "space" => "E00D",
+            "arrowleft" | "left" => "E012", "arrowup" | "up" => "E013", "arrowright" | "right" => "E014", "arrowdown" | "down" => "E015",
+            "home" => "E011", "end" => "E010", "pageup" => "E00E", "pagedown" => "E00F",
+            _ => "",
+        }
+        if code.is_empty() {
+            if part.len() != 1 { fail Failed { why: "there is no key $part" } }
+            out.push(std.json.encode(part))
+        } else { out.push("\"\\u$code\"") }
+    }
+    out
+}
+
+priv fn where_now(at: str) -> str needs { Machine } fails { Failed } {
+    clip(run_js(at, "return location.href+' — '+document.title")?.as_str() ?? "", 600)
+}
+
+/// One action in the WebKit.
+pub fn Shop.webkit_browser(s: Shop, a: Act) -> str needs { Machine } fails { Failed } {
+    if a.action == "close" && a.all { s.quit_webkit(); return "closed" }
+    let at = s.web_driver()?
+    let held = s.web_session()
+    let k = std.Vec.find_index(held.tabs) { t => t.name == a.name }
+    if a.action == "tabs" { return std.text.join(["${t.name} (WebKit)" for t in held.tabs], "\n") }
+    if a.action == "open" {
+        if k is .Some(i) { let _ = driver_ask("POST", "$at/window", "{\"handle\":${std.json.encode(held.tabs[i].handle)}}")? } else {
+            // The first name takes the window the session came with.
+            if !held.tabs.is_empty() {
+                let made = driver_ask("POST", "$at/window/new", "{\"type\":\"tab\"}")?
+                let _ = driver_ask("POST", "$at/window", "{\"handle\":${std.json.encode(text_at(made, "handle"))}}")?
+            }
+            held.tabs.push(WebTab { name: a.name.clone(), handle: driver_ask("GET", "$at/window")?.as_str() ?? "" })
+            s.keep_web_session(held)?
+        }
+        if a.width > 0 && a.height > 0 { let _ = driver_ask("POST", "$at/window/rect", "{\"width\":${a.width},\"height\":${a.height}}")? }
+        if !a.url.is_empty() { let _ = driver_ask("POST", "$at/url", "{\"url\":${std.json.encode(a.url)}}")? }
+        return "tab ${a.name}: ${where_now(at)?}"
+    }
+    let .Some(i) = k else { fail Failed { why: "there is no tab ${a.name}; `open` it first" } }
+    if a.action == "close" {
+        let _ = driver_ask("POST", "$at/window", "{\"handle\":${std.json.encode(held.tabs[i].handle)}}")?
+        let _ = try held.tabs.remove(i)
+        if held.tabs.is_empty() { s.stop_webkit() } else { let _ = driver_ask("DELETE", "$at/window")?; s.keep_web_session(held)? }
+        return "closed ${a.name}"
+    }
+    let _ = driver_ask("POST", "$at/window", "{\"handle\":${std.json.encode(held.tabs[i].handle)}}")?
+    // A dialog holds the page, so it is answered before anything else is asked.
+    if a.action == "dialog" {
+        if !a.text.is_empty() { let _ = driver_ask("POST", "$at/alert/text", "{\"text\":${std.json.encode(a.text)}}")? }
+        let _ = driver_ask("POST", "$at/alert/${if a.accept ?? false { "accept" } else { "dismiss" }}")?
+        return "answered the dialog"
+    }
+    let target = if a.selector.is_empty() && a.id == 0 { "html" } else { a.selector }
+    match a.action {
+        "back" | "forward" => { let _ = driver_ask("POST", "$at/${a.action}")?; where_now(at)? },
+        "reload" => { let _ = driver_ask("POST", "$at/refresh")?; where_now(at)? },
+        "url" => driver_ask("GET", "$at/url")?.as_str() ?? "",
+        "title" => driver_ask("GET", "$at/title")?.as_str() ?? "",
+        "observe" => s.shown(run_js(at, SEEN)?.as_str() ?? "", 30_000)?,
+        "click" | "check" | "uncheck" => {
+            let el = web_element(at, a, a.selector, a.id)?
+            if a.action != "click" && (run_js(at, "return !!arguments[0].checked", "[${as_arg(el)}]")?.as_bool() ?? false) == (a.action == "check") { return "it is ${a.action}ed already" }
+            let _ = driver_ask("POST", "$at/element/$el/click")?
+            // A click may have opened a dialog, which holds every further question.
+            let now = try where_now(at)
+            match now { .Ok(said) => "clicked; now at ${said.clone()}", .Err(e) => "clicked; ${e.why.clone()}" }
+        },
+        "dblclick" | "hover" => {
+            let el = web_element(at, a, a.selector, a.id)?
+            let presses = if a.action == "hover" { "" } else { ",{\"type\":\"pointerDown\",\"button\":0},{\"type\":\"pointerUp\",\"button\":0},{\"type\":\"pointerDown\",\"button\":0},{\"type\":\"pointerUp\",\"button\":0}" }
+            let _ = driver_ask("POST", "$at/actions", "{\"actions\":[{\"type\":\"pointer\",\"id\":\"mouse\",\"actions\":[{\"type\":\"pointerMove\",\"origin\":${as_arg(el)},\"x\":0,\"y\":0}$presses]}]}")?
+            if a.action == "hover" { "hovering" } else { "clicked twice" }
+        },
+        "fill" | "type" => {
+            let el = web_element(at, a, a.selector, a.id)?
+            if a.action == "fill" { let _ = driver_ask("POST", "$at/element/$el/clear")? }
+            if !a.text.is_empty() { let _ = driver_ask("POST", "$at/element/$el/value", "{\"text\":${std.json.encode(a.text)}}")? }
+            if a.action == "fill" { "filled" } else { "typed" }
+        },
+        "upload" => {
+            if a.files.is_empty() { fail Failed { why: "upload needs files" } }
+            let el = web_element(at, a, a.selector, a.id)?
+            let full = s.upload_copies(a.files)?
+            let _ = driver_ask("POST", "$at/element/$el/value", "{\"text\":${std.json.encode(std.text.join(full, "\n"))}}")?
+            "attached ${a.files.len()} file(s)"
+        },
+        "press" => {
+            if a.id != 0 || !a.selector.is_empty() { let _ = run_js(at, "arguments[0].focus()", "[${as_arg(web_element(at, a, a.selector, a.id)?)}]")? }
+            let keys = web_keys(a.key)?
+            // All go down, then come up the other way round.
+            let all: Vec<str> = []
+            for k in keys { all.push("{\"type\":\"keyDown\",\"value\":$k}") }
+            let n = keys.len()
+            for k in 0..n { all.push("{\"type\":\"keyUp\",\"value\":${keys[n - 1 - k]}}") }
+            let _ = driver_ask("POST", "$at/actions", "{\"actions\":[{\"type\":\"key\",\"id\":\"keys\",\"actions\":[${std.text.join(all, ",")}]}]}")?
+            "pressed ${a.key}"
+        },
+        "select" => {
+            let el = web_element(at, a, a.selector, a.id)?
+            run_js(at, "const e=arguments[0],w=arguments[1];if(!e.options)throw new Error('not a list');const got=[];for(const o of e.options){const hit=w.includes(o.value)||w.includes(o.label.trim());o.selected=hit;if(hit)got.push(o.value)}if(!got.length)throw new Error('no such choice');e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return 'chosen: '+got.join(', ')", "[${as_arg(el)},${std.json.encode(a.values)}]")?.as_str() ?? ""
+        },
+        "scroll" => {
+            let what = if a.id != 0 || !a.selector.is_empty() { as_arg(web_element(at, a, a.selector, a.id)?) } else { "null" }
+            let _ = run_js(at, "(arguments[0]||window).scrollBy(arguments[1],arguments[2])", "[$what,${a.dx},${a.dy}]")?
+            "scrolled"
+        },
+        "text" | "html" | "value" | "attr" => {
+            let el = web_element(at, a, target, a.id)?
+            let code = match a.action { "text" => "return arguments[0].innerText??arguments[0].textContent", "html" => "return arguments[0].outerHTML", "value" => "return String(arguments[0].value??'')", _ => "const v=arguments[0].getAttribute(arguments[1]);if(v===null)throw new Error('it has no such attribute');return v" }
+            s.shown(run_js(at, code, "[${as_arg(el)},${std.json.encode(a.key)}]")?.as_str() ?? "", 30_000)?
+        },
+        "evaluate" => {
+            let v = run_js(at, "return eval(arguments[0])", "[${std.json.encode(a.script)}]")?
+            s.shown(v.as_str() ?? v.encode(), 30_000)?
+        },
+        "console" | "errors" => {
+            let all = parts_of(run_js(at, HEAR)?)
+            let lines = [x.as_str() ?? "" for x in all]
+            let wanted = [l.clone() for l in lines if a.action == "console" || l.starts_with("uncaught: ") || l.starts_with("error: ")]
+            if wanted.is_empty() { "nothing since it was first asked: a WebKit tab keeps them only from then" } else { s.shown(std.text.join(wanted, "\n"), 30_000)? }
+        },
+        "wait" => {
+            let until = std.sys.Clock.wall().ns + std.num.clamp(a.timeout_seconds, 1, 300).to_i64() * 1_000_000_000
+            let gone = a.state == "hidden" || a.state == "detached"
+            if a.text.is_empty() && a.url.is_empty() && a.selector.is_empty() { fail Failed { why: "wait for a selector, a text or a url" } }
+            while true {
+                let there: bool = if !a.text.is_empty() { (run_js(at, "return !!document.body&&document.body.innerText.includes(arguments[0])", "[${std.json.encode(a.text)}]")?.as_bool() ?? false) != gone }
+                    else if !a.url.is_empty() { where_now(at)?.contains(a.url) }
+                    else {
+                        let seen = run_js(at, "const e=($EVERY)(arguments[0],document)[0];return e?(e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'?'seen':'there'):'gone'", "[${std.json.encode(a.selector)}]")?.as_str() ?? "gone"
+                        match a.state { "attached" => seen != "gone", "detached" => seen == "gone", "hidden" => seen != "seen", _ => seen == "seen" }
+                    }
+                if there { return "there now" }
+                if std.sys.Clock.wall().ns > until { fail Failed { why: "waited ${a.timeout_seconds} seconds in vain" } }
+                std.sys.Clock.sleep(std.time.millis(100))
+            }
+            ""
+        },
+        "screenshot" => {
+            if picture_kind(a, "png")?.0 != "png" { fail Failed { why: "the WebKit takes png pictures only" } }
+            let part = if a.id != 0 || !a.selector.is_empty() { "element/${web_element(at, a, a.selector, a.id)?}/screenshot" } else { "screenshot" }
+            let data = driver_ask("GET", "$at/$part")?.as_str() ?? ""
+            if data.is_empty() { fail Failed { why: "the browser gave no picture" } }
+            s.keep_picture(data, "png")?
+            if a.path.is_empty() { return "${PICTURE}image/png $data" }
+            s.put_coded(data, a.path)?
+            "wrote ${a.path}; look at it with `read`"
+        },
+        "cookies" => s.shown(driver_ask("GET", "$at/cookie")?.encode(), 20_000)?,
+        "clear_cookies" => { let _ = driver_ask("DELETE", "$at/cookie")?; "cookies cleared" },
+        _ => fail Failed { why: "the WebKit cannot ${a.action}; open the tab with app chromium" },
+    }
+}

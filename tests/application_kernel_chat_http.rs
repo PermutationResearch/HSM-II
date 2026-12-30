@@ -1,5 +1,6 @@
 //! Opt-in real-provider proof: natural-language chat creates and extends an application.
 //! No mocked model responses. Normal test runs ignore this network/spend acceptance.
+//! Set HSM_APPLICATION_CHAT_OLLAMA_MODEL to opt into the local CI daemon.
 #[path = "support/application_kernel_chat_server.rs"]
 mod application_kernel_chat_server;
 
@@ -27,6 +28,7 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use uuid::Uuid;
 const APP: &str = "customer-tracker";
 const TRANSPORT: &str = "application-chat-proof-local-transport";
+const LOCAL_MODEL: &str = "HSM_APPLICATION_CHAT_OLLAMA_MODEL";
 
 struct Environment(Vec<(&'static str, Option<OsString>)>);
 impl Environment {
@@ -52,6 +54,32 @@ impl Drop for Environment {
         }
     }
 }
+
+fn configure_provider(env: &Environment) -> String {
+    let Some(tag) = std::env::var_os(LOCAL_MODEL) else {
+        assert!(
+            std::env::var("OPENROUTER_API_KEY").is_ok_and(|key| !key.trim().is_empty()),
+            "real provider key is unavailable"
+        );
+        return std::env::var("HSM_AGENT_CHAT_MODEL").expect("configured real model required");
+    };
+    let model = tag.into_string().expect("expected a UTF-8 Ollama tag");
+    let normalized = model.to_ascii_lowercase();
+    assert!(
+        !model.is_empty()
+            && !model.chars().any(char::is_whitespace)
+            && !normalized.contains("cloud")
+            && !normalized.ends_with(":free"),
+        "expected an installed local Ollama model"
+    );
+    // Scope local pricing and routing to this application proof. The other
+    // workspace tests retain their own provider configuration.
+    env.set("OLLAMA_URL", "http://127.0.0.1:11434");
+    env.set("HSM_LLM_PROVIDER_ORDER", "ollama");
+    env.set("HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD", "0");
+    model
+}
+
 struct Server {
     base: String,
     task: Option<JoinHandle<()>>,
@@ -210,6 +238,11 @@ async fn chat(
         body["thread_id"].is_string(),
         "chat omitted durable thread identity: {body}"
     );
+    if let Ok(model) = std::env::var(LOCAL_MODEL) {
+        let binding = &body["host_model_binding"];
+        assert_eq!(binding["provider"], "ollama");
+        assert_eq!(binding["effective_model"], model);
+    }
     body
 }
 
@@ -311,11 +344,12 @@ async fn natural_language_customer_tracker_survives_restart_and_extension(pool: 
         Ok("1"),
         "use company-os-application-chat-smoke.sh to explicitly opt in"
     );
-    assert!(
-        std::env::var("OPENROUTER_API_KEY").is_ok_and(|key| !key.trim().is_empty()),
-        "real provider key is unavailable"
-    );
-    let model = std::env::var("HSM_AGENT_CHAT_MODEL").expect("configured real model required");
+    let provider_env = Environment::new(&[
+        "OLLAMA_URL",
+        "HSM_LLM_PROVIDER_ORDER",
+        "HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD",
+    ]);
+    let model = configure_provider(&provider_env);
     let migrations = std::env::var("HSM_COMMITTED_MIGRATIONS_DIR")
         .unwrap_or_else(|_| format!("{}/migrations", env!("CARGO_MANIFEST_DIR")));
     sqlx::migrate::Migrator::new(Path::new(&migrations))

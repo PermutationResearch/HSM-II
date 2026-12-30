@@ -1,0 +1,61 @@
+namespace agent
+
+/// What has arrived on a socket: more bytes, the end, or nothing yet.
+pub enum FrameCame { Some, End, Nothing }
+
+/// Takes what is there without waiting, on a socket that does not block.
+pub fn came(sock: i32, mut into: std.bytes.Bytes) -> FrameCame needs { std.sys.Net } {
+    let fd = std.os.from_raw(sock)
+    let got = try std.sys.Net.recv_upto(fd, mut into, 65_536)
+    let _ = std.os.into_raw(move fd)
+    match got {
+        .Ok(n) => if n == 0 { .End } else { .Some },
+        .Err(e) => if e.kind is .WouldBlock { .Nothing } else { .End },
+    }
+}
+
+/// Sends from a place on, as much as the socket takes now; none if it is gone.
+pub fn gave(sock: i32, bytes: std.bytes.Bytes, from: u64) -> Option<u64> needs { std.sys.Net } {
+    let fd = std.os.from_raw(sock)
+    let sent = try std.sys.Net.send_from(fd, bytes, from)
+    let _ = std.os.into_raw(move fd)
+    match sent {
+        .Ok(n) => .Some(n),
+        .Err(e) => if e.kind is .WouldBlock { .Some(0) } else { .None },
+    }
+}
+
+/// Makes a socket one that does not block, and lets it go as a number.
+pub fn loose(move fd: std.os.Fd) -> i32 needs { std.sys.Net } {
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    std.os.into_raw(move fd)
+}
+
+/// Whether the other end of a blocking socket has closed it: looks without
+/// waiting. Used where nothing more is expected from it.
+pub fn hung_up(sock: i32) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(sock)
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let _ = std.os.into_raw(move fd)
+    let unread = std.bytes.Bytes.new()
+    let ended = came(sock, mut unread) is .End
+    let again = std.os.from_raw(sock)
+    let _ = try std.sys.Net.set_nonblocking(again, false)
+    let _ = std.os.into_raw(move again)
+    ended
+}
+
+pub fn shut(sock: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(sock)) }
+
+/// A connection to an address given as numbers.
+pub fn dialled(ip: str, port: u16) -> Option<i32> needs { std.sys.Net } {
+    let at: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_bits(0))
+    let four = try std.sys.Ipv4Addr.parse(ip)
+    if four is .Ok(a) { at = .V4(a) } else {
+        let six = try std.sys.Ipv6Addr.parse(ip)
+        let .Ok(a) = six else { return .None }
+        at = .V6(a)
+    }
+    let fd = try std.sys.Net.connect(std.sys.SocketAddr.from_ip(at, port), .Some(std.os.Timespec { sec: 15, nsec: 0 }))
+    match move fd { .Ok(x) => .Some(loose(move x)), .Err(_) => .None }
+}

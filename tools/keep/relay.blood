@@ -1,0 +1,69 @@
+/// Carry the same sealed calls as keep serve in single UDP packets.
+/// The token correlates replies. Only sealed_answer authorizes operations.
+namespace keep
+
+priv const RELAY_PORT: u64 = 8376u64
+
+priv struct RelayPeer { host: str, port: u64, token: str }
+
+priv fn relay_packet(token: str, payload: str) -> str {
+    "keep1 $token ${payload.len()} $payload"
+}
+
+priv fn relay_open(packet: str) -> Option<(str, str)> {
+    if !packet.starts_with("keep1 ") { return .None }
+    let rest = packet[6u64..packet.len()].clone()
+    let cut = try std.text.split_once(rest, " ")
+    let .Ok(first) = cut else { return .None }
+    let again = try std.text.split_once(first.after, " ")
+    let .Ok(second) = again else { return .None }
+    let n = std.num.parse_u64(second.before) ?? return .None
+    if first.before.is_empty() || second.after.len() != n { return .None }
+    .Some((first.before.clone(), second.after.clone()))
+}
+
+priv fn relay_target(peer: RelayPeer) -> str { "${peer.host}:${peer.port}" }
+
+priv fn relay_listen(listen: str) needs { Visit, std.sys.Random, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let addr = address(listen) ?? fail Failed { why: "expected IPv4:PORT" }
+    let key = serve_key()?
+    let fd = std.sys.Net.socket(.V4, .Datagram)?
+    let bound = try std.sys.Net.bind(fd, addr)
+    if bound is .Err(_) {
+        let _ = try std.sys.Net.close(move fd)
+        fail Failed { why: "cannot bind UDP at $listen" }
+    }
+    let port = std.sys.Net.local_port(fd) ?? 0u16
+    let _ = try std.sys.Stdio.write_out("udp $port\n")
+    let asked: Vec<(u64, str)> = []
+    while true {
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.Net.recv_from(fd, mut bytes, 65535u64)
+        let .Ok(info) = got else { break }
+        let packet = utf8(bytes.view_of()) ?? continue
+        let (tag, body) = relay_open(packet) ?? continue
+        let response = sealed_answer(body, key.view_of(), mut asked) ?? continue
+        let answer = relay_packet(tag, response)
+        if answer.len() <= 65507 {
+            let _ = try std.sys.Net.send_to(fd, info.addr, std.bytes.of_str(answer).view_of())
+        }
+    }
+    let _ = try std.sys.Net.close(move fd)
+    fail Failed { why: "UDP receive stopped" }
+}
+
+pub fn relay_command(words: [str]) -> u8 needs { Visit, std.sys.Random, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if words.is_empty() || words[0] == "status" {
+        std.sys.Stdio.write_out("udp $RELAY_PORT\n")?
+        return 0u8
+    }
+    if words[0] == "serve" && words.len() <= 2 {
+        relay_listen(if words.len() == 2 { words[1].clone() } else { "127.0.0.1:$RELAY_PORT" })?
+        return 0u8
+    }
+    if words[0] == "pack" && words.len() == 3u64 {
+        std.sys.Stdio.write_out("${relay_packet(words[1], words[2])}\n")?
+        return 0u8
+    }
+    fail Failed { why: "keep relay [status|pack TOKEN PAYLOAD|serve [IPv4:PORT]]" }
+}

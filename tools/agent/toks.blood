@@ -1,0 +1,361 @@
+namespace agent
+
+// omp's `omp toks`: a file or a text counted with tokenizers, offline. omp
+// carries the vocabularies of many makers. We count with those that are public:
+// OpenAI's here, the open models' in `toks_open.blood`. `agent toks --fetch NAME`
+// downloads one after a yes; Claude's and Gemini's are not published.
+
+/// Name, omp's name for it, the models, and where it is published.
+priv const VOCABS: [(str, str, str, str); 2] = [
+    ("o200k_base", "O200kBase", "GPT-4o · o1 · GPT-5+", "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"),
+    ("cl100k_base", "Cl100kBase", "GPT-3.5 · GPT-4", "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"),
+]
+
+/// What omp counts with and we cannot.
+priv const UNCOUNTED: str = "not counted: claude-v3, claude-v47, claude-v5, claude-v5-sonnet, gemini4, jev (not published)"
+
+pub struct ToksAsked { words: Vec<str> = [], json: bool = false, fetch: str = "", vocab: str = "" }
+
+/// The words of `agent toks`.
+pub fn toks_asked(words: [str]) -> Option<ToksAsked> fails { Failed } {
+    if words.is_empty() || words[0] != "toks" { return .None }
+    // Its help is the parser's.
+    for w in words { if w == "--help" || w == "-h" { return .None } }
+    let a = ToksAsked {}
+    let k: u64 = 1
+    while k < words.len() {
+        let w = words[k].clone()
+        k += 1
+        if w == "--json" { a.json = true } else if w == "--fetch" { if k >= words.len() { fail Failed { why: "--fetch takes a vocabulary's name or all" } }; a.fetch = words[k].clone(); k += 1 } else if w == "--vocab" { if k >= words.len() { fail Failed { why: "--vocab takes a tokenizer.json or a .tiktoken file" } }; a.vocab = words[k].clone(); k += 1 } else if w.starts_with("--") && w.len() > 2 && !w.contains(" ") { fail Failed { why: "there is no flag $w of toks; it takes --vocab, --json and --fetch" } } else { a.words.push(w) }
+    }
+    if a.words.is_empty() && a.fetch.is_empty() { fail Failed { why: "it is `toks FILE-OR-TEXT… [--vocab FILE] [--json]`, or `toks --fetch NAME`" } }
+    .Some(a)
+}
+
+/// Where a fetched one is kept, and where one of the person's may be put.
+priv fn vocab_file(name: str) -> str needs { std.sys.Env } { std.path.join(settings_folder(), "vocab/$name.${if name == "o200k_base" || name == "cl100k_base" || name == "kimi-k2" { "tiktoken" } else { "json" }}") }
+
+/// Nothing is downloaded before the person has said yes.
+priv fn toks_yes(question: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("$question [y/N]")
+    let said = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(said.view_of()).contains("\n") {
+        if std.sys.Stdio.read_in(mut said)? == 0 { break }
+    }
+    let all = std.text.from_utf8_lossy(said.view_of())
+    one_of(["y", "yes"], std.text.lower(std.text.trim(all[0..std.text.find(all, "\n") ?? all.len()])))
+}
+
+priv fn fetch_vocabs(which: str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let all: Vec<(str, str, str)> = [(v.0.clone(), v.3.clone(), "a few") for v in VOCABS]
+    for v in toks_fetchable() { all.push((v.0.clone(), v.1.clone(), "about ${v.2}")) }
+    let found = false
+    std.sys.Fs.make_dir_all(std.path.join(settings_folder(), "vocab"))?
+    for v in all {
+        if which != "all" && which != v.0 { continue }
+        found = true
+        let path = vocab_file(v.0)
+        // Another place to get them from, for a copy that is kept nearer.
+        let url: str = match std.sys.Env.var("AGENT_VOCAB_URL") { .Some(base) => "$base/${std.path.file_name(path) ?? v.0}", .None => v.1.clone() }
+        if !toks_yes("Download ${v.0} (${v.2} MB) from $url to $path?")? { std.sys.Stdio.eprintln("${v.0} was not fetched"); continue }
+        let cmd = std.sys.command("curl")
+        for w in ["-fsSL", "--max-time", "300", "-o", "$path.part", url.clone()] { std.sys.arg(mut cmd, w) }
+        let ran = try { hear_all(cmd, 320)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "curl: ${kind.message()}" } }
+        if ran.code != 0 { fail Failed { why: "cannot fetch $url: ${clip(std.text.trim(ran.note), 300)}" } }
+        std.sys.Fs.rename("$path.part", path)?
+        std.sys.Stdio.write_out("fetched ${v.0} from $url\n")?
+    }
+    if !found {
+        let why = if toks_gated(which) { "$which is given only to who has an account with its maker; put its tokenizer.json at ${vocab_file(which)}, or name it with --vocab" } else { "there is no vocabulary $which to fetch; --fetch takes ${std.text.join([v.0.clone() for v in all], ", ")} or all" }
+        fail Failed { why }
+    }
+}
+
+/// The kinds of character the patterns tell apart.
+priv const BLANK: u8 = 0
+priv const BREAK: u8 = 1
+priv const SMALL: u8 = 2
+priv const CAPITAL: u8 = 3
+priv const DIGIT: u8 = 4
+priv const OTHER: u8 = 5
+/// A Han character, for Kimi alone.
+priv const HAN: u8 = 6
+
+/// `mark` is `\p{M}`. `both` is what o200k counts as a small letter and as a
+/// capital: a mark, or a letter that has no case.
+priv struct Glyph { at: u64, kind: u8, han: bool, mark: bool, both: bool }
+
+priv fn glyphs(text: str) -> Vec<Glyph> {
+    let out: Vec<Glyph> = []
+    let marks = mark_ranges()
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let one = text[at..at + d.len]
+        let c: u32 = d.c
+        let mark = c >= 0x300 && is_mark(marks[0..marks.len()], c)
+        let kind: u8 = if mark { OTHER } else if one == "\n" || one == "\r" { BREAK } else if std.text.is_whitespace(d.c) { BLANK } else if std.text.is_alphabetic(d.c) { if std.text.lower(one) != one { CAPITAL } else { SMALL } } else if std.text.is_alphanumeric(d.c) { DIGIT } else { OTHER }
+        let both = mark || kind == SMALL && std.text.upper(one) == one
+        out.push(Glyph { at, kind, han: c >= 0x3400 && c <= 0x9fff || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x3ffff, mark, both })
+        at += d.len
+    }
+    out
+}
+
+priv fn toks_letter(kind: u8) -> bool { kind == SMALL || kind == CAPITAL }
+
+/// Whether a character is part of a word: in o200k's pattern a mark is.
+priv fn in_piece(x: Glyph, newer: bool) -> bool { toks_letter(x.kind) || newer && x.mark }
+
+/// The length in characters of a `'s`, `'ll` and the like at `k`, or nought.
+priv fn contraction(text: str, g: [Glyph], k: u64) -> u64 {
+    if k + 1 >= g.len() || text.byte(g[k].at) != 39 { return 0 }
+    // The two letters after it, which need not be one byte each.
+    let rest = std.text.lower(text[g[k + 1].at..if k + 3 < g.len() { g[k + 3].at } else { text.len() }])
+    if rest == "re" || rest == "ve" || rest == "ll" { return 3 }
+    if rest.starts_with("s") || rest.starts_with("t") || rest.starts_with("m") || rest.starts_with("d") { 2 } else { 0 }
+}
+
+/// Where the piece that starts at character `k` ends, by the pattern tiktoken
+/// cuts text with before it merges: `newer` is o200k's, else cl100k's with
+/// `digits` of them at a time. `kimi` is o200k's with Han runs first, `'s` only
+/// as the end of a word and no `/` among line breaks.
+priv fn piece_end(text: str, g: [Glyph], k: u64, newer: bool, digits: u64, kimi: bool) -> u64 {
+    let n = g.len()
+    let short = if kimi { 0 } else { contraction(text, g, k) }
+    if short > 0 { return k + short }
+    if g[k].kind == HAN {
+        let to = k
+        while to < n && g[to].kind == HAN { to += 1 }
+        return to
+    }
+    // A word, with one mark or blank before it.
+    let from = k
+    if !in_piece(g[k], newer) && g[k].kind != DIGIT && g[k].kind != BREAK && k + 1 < n && in_piece(g[k + 1], newer) { from = k + 1 }
+    if in_piece(g[from], newer) {
+        let to = from
+        if newer {
+            // o200k parts a word where small letters give way to capitals.
+            while to < n && (g[to].kind == CAPITAL || g[to].both) { to += 1 }
+            if to < n && g[to].kind == SMALL {
+                while to < n && (g[to].kind == SMALL || g[to].both) { to += 1 }
+            } else {
+                // No small letter follows: the last that may stand for one ends it.
+                let q = to
+                while q > from && !g[q - 1].both { q -= 1 }
+                if q > from { to = q }
+            }
+            return to + contraction(text, g, to)
+        }
+        while to < n && toks_letter(g[to].kind) { to += 1 }
+        return to
+    }
+    if g[k].kind == DIGIT {
+        let to = k
+        while to < n && to < k + digits && g[to].kind == DIGIT { to += 1 }
+        return to
+    }
+    let sign = if g[k].kind == OTHER { k } else if text.byte(g[k].at) == 32 && k + 1 < n && g[k + 1].kind == OTHER { k + 1 } else { n }
+    if sign < n {
+        let to = sign
+        while to < n && g[to].kind == OTHER { to += 1 }
+        while to < n && (g[to].kind == BREAK || newer && !kimi && text.byte(g[to].at) == 47) { to += 1 }
+        return to
+    }
+    // Blanks: up to the last line break among them; else all but the one that
+    // goes with what follows.
+    let to = k
+    let after_break: u64 = 0
+    while to < n && (g[to].kind == BLANK || g[to].kind == BREAK) {
+        if g[to].kind == BREAK { after_break = to + 1 }
+        to += 1
+    }
+    if after_break > 0 { return after_break }
+    if to < n && to > k + 1 { return to - 1 }
+    to
+}
+
+/// How many tokens one piece is: its bytes are merged, the pair of lowest rank
+/// first, while the vocabulary has the two as one.
+priv fn merged(ranks: std.Map<str, u64>, bytes: [u8]) -> u64 {
+    let starts: Vec<u64> = [k for k in 0..bytes.len() + 1]
+    while starts.len() > 2 {
+        let best: u64 = 0
+        let low: u64 = 18_446_744_073_709_551_615
+        for k in 0..starts.len() - 2 {
+            let pair = std.enc.base64_str(bytes[starts[k]..starts[k + 2]], .Standard)
+            let r: u64 = ranks.get(pair) ?? low
+            if r < low { low = r; best = k + 1 }
+        }
+        if best == 0 { break }
+        let kept: Vec<u64> = [starts[k] for k in 0..starts.len() if k != best]
+        starts = kept
+    }
+    starts.len() - 1
+}
+
+priv fn count_with(ranks: std.Map<str, u64>, text: str, g: [Glyph], newer: bool) -> u64 {
+    let all: u64 = 0
+    let seen: std.Map<str, u64> = std.Map.new()
+    let k: u64 = 0
+    while k < g.len() {
+        let to = piece_end(text, g, k, newer, 3, false)
+        if to <= k { to = k + 1 }
+        let piece: str = text[g[k].at..if to < g.len() { g[to].at } else { text.len() }].clone()
+        let n: u64 = seen.get(piece) ?? merged(ranks, std.bytes.of_str(piece))
+        seen.insert(piece, n)
+        all += n
+        k = to
+    }
+    all
+}
+
+/// The pieces of a text as Qwen, GLM and MiniMax cut it.
+pub fn toks_pieces(text: str, cut: ToksCut) -> Vec<str> {
+    pieces_of(text, glyphs(text), cut is .Parted, if cut is .Ones { 1 } else { 3 }, false)
+}
+
+priv fn kimi_pieces(text: str) -> Vec<str> {
+    let g: Vec<Glyph> = []
+    for x in glyphs(text) { g.push(Glyph { at: x.at, kind: if x.han { HAN } else { x.kind }, han: x.han, mark: x.mark, both: x.both }) }
+    pieces_of(text, g, true, 3, true)
+}
+
+priv fn pieces_of(text: str, g: [Glyph], newer: bool, digits: u64, kimi: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let k: u64 = 0
+    while k < g.len() {
+        let to = std.num.max(piece_end(text, g, k, newer, digits, kimi), k + 1)
+        out.push(text[g[k].at..if to < g.len() { g[to].at } else { text.len() }].clone())
+        k = to
+    }
+    out
+}
+
+/// 1 for digits, 2 for what DeepSeek keeps as a run of Chinese and Japanese, 0
+/// for the rest.
+priv fn deepseek_class(text: str, x: Glyph) -> u8 {
+    if x.kind == DIGIT { return 1 }
+    let c: u32 = std.text.decode_char(text, x.at).c
+    if c >= 0x4e00 && c <= 0x9fa5 || c >= 0x3040 && c <= 0x30ff { 2 } else { 0 }
+}
+
+/// DeepSeek: digits three at a time, then runs of Chinese and Japanese, then
+/// words, marks and blanks in what is left.
+pub fn toks_deepseek_pieces(text: str) -> Vec<str> {
+    let g = glyphs(text)
+    let out: Vec<str> = []
+    let k: u64 = 0
+    while k < g.len() {
+        let class = deepseek_class(text, g[k])
+        let to = k + 1
+        while to < g.len() && deepseek_class(text, g[to]) == class && !(class == 1 && to == k + 3) { to += 1 }
+        let part: str = text[g[k].at..if to < g.len() { g[to].at } else { text.len() }].clone()
+        if class == 0 { deepseek_words(part, mut out) } else { out.push(part) }
+        k = to
+    }
+    out
+}
+
+priv fn deepseek_words(text: str, mut out: Vec<str>) {
+    let g = glyphs(text)
+    let n = g.len()
+    let k: u64 = 0
+    while k < n {
+        let c = text.byte(g[k].at)
+        let ascii_mark = g[k].kind == OTHER && c < 128
+        let next_ascii = k + 1 < n && toks_letter(g[k + 1].kind) && text.byte(g[k + 1].at) < 128
+        let to = k
+        if ascii_mark && next_ascii {
+            to = k + 1
+            while to < n && toks_letter(g[to].kind) && text.byte(g[to].at) < 128 { to += 1 }
+        } else if in_piece(g[k], true) || g[k].kind != OTHER && g[k].kind != BREAK && k + 1 < n && in_piece(g[k + 1], true) {
+            to = k + 1
+            while to < n && in_piece(g[to], true) { to += 1 }
+        } else if g[k].kind == OTHER || c == 32 && k + 1 < n && g[k + 1].kind == OTHER && !g[k + 1].mark {
+            to = k + 1
+            while to < n && g[to].kind == OTHER && !g[to].mark { to += 1 }
+            while to < n && g[to].kind == BREAK { to += 1 }
+        } else {
+            to = std.num.max(piece_end(text, g, k, false, 3, false), k + 1)
+        }
+        out.push(text[g[k].at..if to < n { g[to].at } else { text.len() }].clone())
+        k = to
+    }
+}
+
+priv fn ranks_of(text: str) -> std.Map<str, u64> {
+    let out: std.Map<str, u64> = std.Map.new()
+    for l in std.text.lines(text) {
+        let cut = place(l, " ", 0) ?? continue
+        out.insert(l[0..cut].clone(), std.num.parse_u64(l[cut + 1..l.len()]) ?? continue)
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct ToksSource { kind: str, path: str = "" }
+@derive(std.Json)
+priv struct ToksOne { encoding: str, name: str, models: str, tokens: u64 }
+@derive(std.Json)
+priv struct ToksTold { source: ToksSource, bytes: u64, chars: u64, lines: u64, encodings: Vec<ToksOne> }
+
+priv fn right(text: str, wide: u64) -> str { let has = std.text.str_width(text); if has < wide { "${std.text.repeat(" ", wide - has)}$text" } else { text.clone() } }
+
+priv fn open_count(name: str, kept: str, text: str) -> u64 fails { Failed } {
+    // Kimi publishes its own in tiktoken's form.
+    if name == "kimi-k2" {
+        let ranks = ranks_of(kept)
+        let all: u64 = 0
+        for p in kimi_pieces(text) { all += merged(ranks, std.bytes.of_str(p)) }
+        return all
+    }
+    let m = try { toks_model(kept)? } catch { Failed { why } => fail Failed { why: "$name: $why" } }
+    toks_count(m, text)
+}
+
+/// `agent toks`.
+pub fn toks_run(a: ToksAsked) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !a.fetch.is_empty() { fetch_vocabs(a.fetch)? }
+    if a.words.is_empty() { return 0 }
+    // A word that names a file is that file, as omp takes it.
+    let path: str = if a.words.len() == 1 && (std.sys.Fs.exists(a.words[0]) ?? false) { a.words[0].clone() } else { "" }
+    let text: str = if path.is_empty() { std.text.join(a.words, " ") } else { std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read $path as text" } }
+    let told = ToksTold { source: ToksSource { kind: if path.is_empty() { "text" } else { "file" }, path: path.clone() }, bytes: text.len(), chars: std.text.char_count(text), lines: std.text.lines(text).len(), encodings: [] }
+    let g = glyphs(text)
+    for v in VOCABS {
+        let file = vocab_file(v.0)
+        let kept = std.sys.Fs.read_text(file) ?? continue
+        told.encodings.push(ToksOne { encoding: v.1.clone(), name: v.0.clone(), models: v.2.clone(), tokens: count_with(ranks_of(kept), text, g, v.0 == "o200k_base") })
+    }
+    for v in toks_named() {
+        let kept = std.sys.Fs.read_text(vocab_file(v.0)) ?? continue
+        told.encodings.push(ToksOne { encoding: v.1.clone(), name: v.0.clone(), models: v.2.clone(), tokens: open_count(v.0, kept, text)? })
+    }
+    if !a.vocab.is_empty() {
+        let kept = std.sys.Fs.read_text(a.vocab) ?? fail Failed { why: "cannot read ${a.vocab}" }
+        let name: str = std.path.file_name(a.vocab) ?? a.vocab.clone()
+        told.encodings.push(ToksOne { encoding: name.clone(), name: name.clone(), models: "--vocab", tokens: if name.ends_with(".tiktoken") || name.ends_with(".model") { count_with(ranks_of(kept), text, g, false) } else { open_count(a.vocab, kept, text)? } })
+    }
+    if told.encodings.is_empty() { fail Failed { why: "no vocabulary is here yet; `agent toks --fetch all` asks about each that can be downloaded, and --vocab names one you have. $UNCOUNTED" } }
+    if a.json {
+        std.sys.Stdio.write_out("${std.json.encode(told)}\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out("input  ${if path.is_empty() { "text" } else { path.clone() }}\nsize   ${told.bytes}B · ${told.chars} chars · ${told.lines} line${if told.lines == 1 { "" } else { "s" }}\n\nencoding          models                           tokens  chars/tok  vs o200k\n")?
+    let base = told.encodings[0].tokens
+    for k in 0..told.encodings.len() {
+        let e = told.encodings[k].clone()
+        let each = if e.tokens == 0 { 0.0 } else { told.chars.to_f64() / e.tokens.to_f64() }
+        let tenths = if base == 0 { 0 } else { (if e.tokens > base { e.tokens - base } else { base - e.tokens } * 1000 + base / 2) / base }
+        let more: str = if k == 0 || told.encodings[0].name != "o200k_base" { "—" } else { "${if e.tokens >= base { "+" } else { "-" }}${tenths / 10}.${tenths % 10}%" }
+        std.sys.Stdio.write_out("${padded(e.name, 18)}${padded(e.models, 31)}${right("${e.tokens}", 6)}${right(two_places(each), 11)}${right(more, 10)}\n")?
+    }
+    std.sys.Stdio.eprintln(UNCOUNTED)
+    0
+}
+
+priv fn two_places(x: f64) -> str {
+    let hundredths = (x * 100.0 + 0.5).to_u64()
+    "${hundredths / 100}.${if hundredths % 100 < 10 { "0" } else { "" }}${hundredths % 100}"
+}

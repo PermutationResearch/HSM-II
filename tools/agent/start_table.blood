@@ -1,0 +1,244 @@
+namespace agent
+
+// Every flag that is read before the list of commands is parsed, omp's among
+// them. The reading, the `--help` of the program and of each command, and the
+// shell completions are all made from this table, so a new flag is one line
+// here. The list of commands itself is as large as the compiler derives.
+
+/// `on` names the commands, `value` what follows the flag (in brackets when it
+/// may be left out), and `act` what omp_start does with it where no code of its
+/// own does: `as:` another spelling, `set:PART.KEY=JSON;…`, `value:PART.KEY`,
+/// `list:PART.KEY`, `env:NAME` (kept in that variable for the command), or `drop`.
+pub struct StartFlag { pub on: str, pub flag: str, pub short: str = "", pub value: str = "", pub help: str, pub act: str = "" }
+
+const START_FLAGS: [StartFlag; 131] = [
+    StartFlag { on: "chat ask run render-system", flag: "--print", short: "-p", value: "", help: "Ask the last word, print the answer and leave", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--continue", short: "-c", value: "", help: "Go on with the latest chat", act: "as:--resume=last" },
+    StartFlag { on: "chat ask run render-system", flag: "--resume", short: "-r", value: "[ID]", help: "Go on with a chat; with none named, ask which", act: "as:--resume" },
+    StartFlag { on: "chat ask run render-system", flag: "--session", short: "", value: "ID", help: "The same as --resume", act: "as:--resume" },
+    StartFlag { on: "chat ask run render-system", flag: "--restore", short: "", value: "[ID]", help: "Go on with a chat and put its files back", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--advisor", short: "", value: "[MODEL]", help: "Turn the advisor on, or name its model", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--thinking", short: "", value: "LEVEL", help: "How much to think", act: "as:--think" },
+    StartFlag { on: "chat ask run render-system", flag: "--add-dir", short: "", value: "DIR", help: "Another folder the chat may work in", act: "as:--add" },
+    StartFlag { on: "chat ask run render-system", flag: "--max-cost", short: "", value: "DOLLARS", help: "Stop when this much is spent", act: "as:--budget" },
+    StartFlag { on: "chat ask run render-system", flag: "--warn-cost", short: "", value: "DOLLARS", help: "Say so when this much is spent", act: "as:--warn" },
+    StartFlag { on: "chat ask run render-system", flag: "--wait-async", short: "", value: "", help: "Wait for background jobs before leaving a piped run", act: "set:async.printWake=true" },
+    StartFlag { on: "chat ask run render-system", flag: "--prewalk", short: "", value: "", help: "Hand the work to another model at the first change", act: "set:prewalk.enabled=true" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-prewalk", short: "", value: "", help: "Keep the model, even where prewalk is set", act: "set:prewalk.enabled=false;prewalk.auto=false" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-pty", short: "", value: "", help: "Start commands without a terminal", act: "set:bash.pty=false" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-skills", short: "", value: "", help: "Load no skills", act: "set:skills.enabled=false" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-context-files", short: "", value: "", help: "Read no context files", act: "set:contextFiles.enabled=false" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-rules", short: "", value: "", help: "Load no rules", act: "set:rules.enabled=false" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-lsp", short: "", value: "", help: "Offer no language server", act: "set:lsp.enabled=false" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-title", short: "", value: "", help: "Do not title the chat", act: "set:chat.titles=\"false\"" },
+    StartFlag { on: "chat ask run render-system", flag: "--print-thoughts", short: "", value: "", help: "Show what the model thought", act: "set:chat.thoughts=true;chat.hide_thinking=false" },
+    StartFlag { on: "chat ask run render-system", flag: "--hide-thinking", short: "", value: "", help: "Hide what the model thought", act: "set:chat.thoughts=false;chat.hide_thinking=true" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-memory", short: "", value: "", help: "Keep and recall nothing", act: "set:chat.memory=false" },
+    StartFlag { on: "chat ask run render-system", flag: "--offline", short: "", value: "", help: "No web, no update notice, no other models for small work, judging, commits or advice", act: "set:chat.web=false;update.notify=\"off\";modelRoles.smol=\"\";modelRoles.judge=\"\";modelRoles.commit=\"\";modelRoles.advisor=\"\";advisor.model=\"\"" },
+    StartFlag { on: "chat ask run render-system", flag: "--prewalk-into", short: "", value: "MODEL", help: "The model prewalk hands the work to", act: "value:prewalk.into" },
+    StartFlag { on: "chat ask run render-system", flag: "--skills", short: "", value: "PATTERNS", help: "Only the skills that match", act: "list:skills.includeSkills" },
+    StartFlag { on: "chat ask run render-system", flag: "--skill", short: "", value: "PATH", help: "One more skill. May be repeated", act: "list:skills.extra" },
+    StartFlag { on: "chat ask run render-system", flag: "--only-mcp", short: "", value: "NAMES", help: "Offer only these MCP servers", act: "list:mcp.only" },
+    StartFlag { on: "chat ask run render-system", flag: "--models", short: "", value: "NAMES", help: "What /model next goes round", act: "list:chat.cycle" },
+    StartFlag { on: "chat ask run render-system", flag: "--append-system-prompt", short: "", value: "TEXT|FILE", help: "Add to the system prompt", act: "list:prompt.append" },
+    StartFlag { on: "chat ask run render-system", flag: "--system-prompt-template", short: "", value: "FILE", help: "Start the system prompt from this template", act: "value:prompt.template" },
+    StartFlag { on: "chat ask run render-system", flag: "--smol", short: "", value: "MODEL", help: "The model for small work", act: "value:modelRoles.smol" },
+    StartFlag { on: "chat ask run render-system", flag: "--slow", short: "", value: "MODEL", help: "The model for hard work", act: "value:modelRoles.slow" },
+    StartFlag { on: "chat ask run render-system", flag: "--plan", short: "", value: "MODEL", help: "The model that plans", act: "value:modelRoles.plan" },
+    StartFlag { on: "chat ask run render-system", flag: "--preset", short: "", value: "NAME", help: "A preset of modelPresets", act: "value:modelPreset.modelPreset" },
+    StartFlag { on: "chat ask run render-system", flag: "--config", short: "", value: "FILE", help: "Settings for this run alone. May be repeated", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--provider", short: "", value: "NAME", help: "The provider of --model", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--model", short: "", value: "MODEL", help: "The model to use", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--session-id", short: "", value: "ID", help: "Open the chat of this id, or start it", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--session-dir", short: "", value: "DIR", help: "Where chats are kept", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--api-key", short: "", value: "KEY", help: "A key for this run's provider alone", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--cwd", short: "", value: "DIR", help: "The folder to work in", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--max-time", short: "", value: "TIME", help: "Stop after 600, 10m or 1h", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--approval-mode", short: "", value: "MODE", help: "always-ask, write or yolo", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--mode", short: "", value: "MODE", help: "text, json, rpc, rpc-ui or acp", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--tools", short: "", value: "NAMES", help: "Offer only these tools", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--output-schema", short: "", value: "SCHEMA", help: "The shape the answer must have", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--output-schema-mode", short: "", value: "MODE", help: "strict or permissive", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--plan-yolo-into", short: "", value: "MODEL", help: "The model --plan-yolo hands the plan to", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--system-prompt", short: "", value: "TEXT|FILE", help: "The system prompt", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--service-tier", short: "", value: "TIER", help: "The provider's service tier", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--prompt-cache-key", short: "", value: "KEY", help: "The provider's cache key", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--profile", short: "", value: "NAME", help: "A settings profile", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--export", short: "", value: "CHAT", help: "Write a chat as a page", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--goal", short: "", value: "TEXT", help: "Start in goal mode", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--provider-session-id", short: "", value: "ID", help: "The id the provider knows the session by", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--plugin-dir", short: "", value: "DIR", help: "A pack for this run. May be repeated", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--agent-name", short: "", value: "NAME", help: "Which pack rules apply", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-judge", short: "", value: "", help: "We ask no judge: changes nothing", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-spotlight", short: "", value: "", help: "We ask no search ranking: changes nothing", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--allow-home", short: "", value: "", help: "Chat in the home folder itself", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--plan-yolo", short: "", value: "", help: "Plan with the files locked, then hand the plan on", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-tools", short: "", value: "", help: "Offer no tools", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-ui", short: "", value: "", help: "Ask nothing of a screen or a host", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--from-claude", short: "", value: "", help: "Import a chat of Claude Code", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--from-codex", short: "", value: "", help: "Import a chat of Codex", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--from-agy", short: "", value: "", help: "Import a chat of Antigravity", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--no-session", short: "", value: "", help: "Keep nothing of this chat", act: "" },
+    StartFlag { on: "chat ask run render-system", flag: "--auto-approve", short: "", value: "", help: "Approve everything", act: "as:--approve=never" },
+    StartFlag { on: "chat ask run render-system", flag: "--yolo", short: "", value: "", help: "Approve everything", act: "as:--approve=never" },
+    StartFlag { on: "render-system", flag: "--no-project", short: "", value: "", help: "Leave the project's context files out", act: "" },
+    StartFlag { on: "chat", flag: "--rpc", short: "", value: "", help: "omp's RPC protocol on stdin and stdout", act: "" },
+    StartFlag { on: "chat", flag: "--rpc-ui", short: "", value: "", help: "The same, with the host drawing the dialogs", act: "" },
+    StartFlag { on: "chat shortcut", flag: "--alias", short: "", value: "NAME", help: "Make a shell alias for this start", act: "" },
+    StartFlag { on: "shortcut", flag: "--profile", short: "", value: "NAME", help: "The profile the alias starts with", act: "" },
+    StartFlag { on: "config models usage dry-balance", flag: "--config", short: "", value: "FILE", help: "Settings for this run alone. May be repeated", act: "" },
+    StartFlag { on: "models usage", flag: "--extension", short: "-e", value: "FILE", help: "An extension that registers a provider. May be repeated", act: "" },
+    StartFlag { on: "models usage", flag: "--no-extensions", short: "", value: "", help: "Load only the extensions named with -e", act: "" },
+    StartFlag { on: "models", flag: "--kind", short: "", value: "KIND", help: "chat or all", act: "" },
+    StartFlag { on: "dry-balance", flag: "--bench", short: "", value: "", help: "Send one short request on each key; it may be billed", act: "" },
+    StartFlag { on: "dry-balance", flag: "--concurrency", short: "", value: "N", help: "How many of those at once", act: "" },
+    StartFlag { on: "git", flag: "--dir", short: "-C", value: "DIR", help: "The folder of the repository", act: "" },
+    StartFlag { on: "ssh", flag: "--host", short: "", value: "ADDRESS", help: "The machine to reach", act: "" },
+    StartFlag { on: "ssh", flag: "--user", short: "", value: "NAME", help: "Who to sign in as", act: "" },
+    StartFlag { on: "ssh", flag: "--port", short: "", value: "N", help: "Its port", act: "" },
+    StartFlag { on: "ssh", flag: "--key", short: "", value: "FILE", help: "The key to sign in with", act: "" },
+    StartFlag { on: "ssh", flag: "--desc", short: "", value: "TEXT", help: "What the host is for", act: "" },
+    StartFlag { on: "ssh", flag: "--scope", short: "", value: "SCOPE", help: "user; a project may name no hosts", act: "" },
+    StartFlag { on: "ssh", flag: "--json", short: "", value: "", help: "Print JSON", act: "" },
+    StartFlag { on: "ssh", flag: "--compat", short: "", value: "", help: "For a Windows host: changes nothing", act: "" },
+    StartFlag { on: "run", flag: "--approve", short: "", value: "MODE", help: "What another maker's program may change: never, changes or always", act: "" },
+    StartFlag { on: "toks", flag: "--json", short: "", value: "", help: "Print JSON", act: "" },
+    StartFlag { on: "toks", flag: "--fetch", short: "", value: "NAME", help: "Download a vocabulary after a yes: o200k_base, cl100k_base, qwen3, deepseek-v3, kimi-k2, glm5, minimax or all", act: "" },
+    StartFlag { on: "toks", flag: "--vocab", short: "", value: "FILE", help: "Count with a tokenizer.json or .tiktoken file of yours too", act: "" },
+    StartFlag { on: "setup", flag: "--check", short: "-c", value: "", help: "Only say whether it is there", act: "" },
+    StartFlag { on: "setup", flag: "--json", short: "", value: "", help: "As JSON", act: "" },
+    StartFlag { on: "gallery", flag: "--surface", short: "", value: "NAME", help: "tool, composer or segment; all without it", act: "" },
+    StartFlag { on: "gallery", flag: "--composer", short: "", value: "NAME", help: "One composer shape alone", act: "" },
+    StartFlag { on: "gallery", flag: "--segment", short: "", value: "NAME", help: "One segment of the status line alone", act: "" },
+    StartFlag { on: "gallery", flag: "--tool", short: "-t", value: "NAME", help: "One tool alone", act: "" },
+    StartFlag { on: "gallery", flag: "--state", short: "-s", value: "STATE", help: "streaming, progress, success or error", act: "" },
+    StartFlag { on: "gallery", flag: "--width", short: "-w", value: "N", help: "Columns to cut to", act: "" },
+    StartFlag { on: "gallery", flag: "--expanded", short: "-e", value: "", help: "The long form of each card", act: "" },
+    StartFlag { on: "gallery", flag: "--plain", short: "", value: "", help: "Without colours", act: "" },
+    StartFlag { on: "gallery", flag: "--screenshot", short: "", value: "", help: "A picture of it, taken by VHS", act: "" },
+    StartFlag { on: "gallery", flag: "--out", short: "-o", value: "FILE", help: "Where the picture goes", act: "" },
+    StartFlag { on: "gallery", flag: "--font", short: "", value: "NAME", help: "Its font", act: "" },
+    StartFlag { on: "gallery", flag: "--font-size", short: "", value: "N", help: "Its size in points", act: "" },
+    StartFlag { on: "bench", flag: "--runs", short: "", value: "N", help: "The same as --times", act: "as:--times" },
+    StartFlag { on: "bench", flag: "--prefill-bytes", short: "", value: "N", help: "The same as --bytes", act: "as:--bytes" },
+    StartFlag { on: "bench", flag: "--cache-prefix-file", short: "", value: "FILE", help: "The same as --prefix", act: "as:--prefix" },
+    StartFlag { on: "bench", flag: "--cache-prefix-bytes", short: "", value: "N", help: "The same as --bytes", act: "as:--bytes" },
+    StartFlag { on: "sessions", flag: "--cwd", short: "", value: "DIR", help: "The folder to go on in", act: "" },
+    StartFlag { on: "sessions", flag: "--out", short: "-o", value: "DIR", help: "The folder to write into", act: "" },
+    StartFlag { on: "sessions", flag: "--speed", short: "-s", value: "N", help: "play: how many times as fast", act: "" },
+    StartFlag { on: "sessions", flag: "--idle-limit", short: "-i", value: "SECONDS", help: "play: the longest quiet stretch", act: "" },
+    StartFlag { on: "sessions", flag: "--plain", short: "", value: "", help: "Show plain text: ours does already", act: "drop" },
+    StartFlag { on: "sessions", flag: "--gist", short: "", value: "", help: "Share as a secret gist: ours does already", act: "drop" },
+    StartFlag { on: "seek", flag: "--no-spotlight", short: "", value: "", help: "We ask no search ranking: changes nothing", act: "drop" },
+    StartFlag { on: "seek", flag: "--offline", short: "", value: "", help: "Ask no judge and no search ranking", act: "env:AGENT_FIND_NO_JUDGE" },
+    StartFlag { on: "seek", flag: "--no-judge", short: "", value: "", help: "Ask no model; nothing is judged then", act: "env:AGENT_FIND_NO_JUDGE" },
+    StartFlag { on: "seek", flag: "--hidden", short: "", value: "", help: "Search files and folders whose names begin with a dot too", act: "env:AGENT_FIND_HIDDEN" },
+    StartFlag { on: "seek", flag: "--quiet", short: "-q", value: "", help: "Do not say what is being done", act: "env:AGENT_FIND_QUIET" },
+    StartFlag { on: "stats", flag: "--predictions", short: "", value: "", help: "How often a predicted next message was the one sent", act: "env:AGENT_STATS_PREDICTIONS" },
+    StartFlag { on: "stats", flag: "--as-json", short: "-j", value: "", help: "The same as --json", act: "env:AGENT_STATS_JSON" },
+    StartFlag { on: "size-bench", flag: "--probe-par", short: "", value: "N", help: "How many requests of one model at once; 12 if not said", act: "env:AGENT_PROBE_PAR" },
+    StartFlag { on: "chat", flag: "--task-depth", value: "N", help: "Count as a helper this many levels down (a program's own sessions)" },
+    StartFlag { on: "chat", flag: "--parent-task-prefix", value: "NAME", help: "Begin the names of its helpers with this" },
+    StartFlag { on: "chat", flag: "--no-bind-process-state", help: "Every session is a process of its own: changes nothing" },
+    StartFlag { on: "shell", flag: "--timeout", short: "-t", value: "MS", help: "Stop each command after this long" },
+    StartFlag { on: "search", flag: "--model", value: "MODEL", help: "The model of the provider that answers with one" },
+    StartFlag { on: "say", flag: "--model", value: "PROVIDER/MODEL", help: "The model that speaks" },
+]
+
+/// The flag of `command` that a word names, by its long or short name.
+pub fn start_flag(command: str, name: str) -> Option<StartFlag> {
+    for f in START_FLAGS {
+        if (f.flag == name || !f.short.is_empty() && f.short == name) && std.text.split(f.on, " ").contains(command) { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// The words of a command without its flags of the table, and those flags with
+/// their values, by their long names. Anything after `--` is a word.
+pub fn start_split(command: str, words: [str]) -> (Vec<str>, Vec<(str, str)>) fails { Failed } {
+    let rest: Vec<str> = []
+    let got: Vec<(str, str)> = []
+    let k: u64 = 0
+    while k < words.len() {
+        let word = words[k].clone()
+        k += 1
+        if word == "--" { rest.push(word); while k < words.len() { rest.push(words[k].clone()); k += 1 }; break }
+        let cut = if word.starts_with("--") { std.text.find(word, "=") ?? word.len() } else { word.len() }
+        let f = match start_flag(command, word[0..cut]) { .Some(x) => x.clone(), .None => { rest.push(word); continue } }
+        let value: str = if cut < word.len() { word[cut + 1..word.len()].clone() } else { "" }
+        if cut == word.len() && !f.value.is_empty() && !f.value.starts_with("[") {
+            if k >= words.len() { fail Failed { why: "${f.flag} takes a value" } }
+            value = words[k].clone()
+            k += 1
+        }
+        got.push((f.flag.clone(), value))
+    }
+    (rest, got)
+}
+
+/// Takes out of `words` the flags of `command` that are kept in variables, for
+/// commands whose own list of flags is left as it is.
+pub fn start_variables(command: str, words: [str]) -> (Vec<str>, Vec<(str, str)>) fails { Failed } {
+    let rest: Vec<str> = []
+    let env: Vec<(str, str)> = []
+    let k: u64 = 0
+    while k < words.len() {
+        let word = words[k].clone()
+        k += 1
+        if word == "--" { rest.push(word); while k < words.len() { rest.push(words[k].clone()); k += 1 }; break }
+        let cut = std.text.find(word, "=") ?? word.len()
+        let f = match start_flag(command, word[0..cut]) { .Some(x) if x.act.starts_with("env:") => x.clone(), _ => { rest.push(word); continue } }
+        let value: str = if cut < word.len() { word[cut + 1..word.len()].clone() } else if f.value.is_empty() { "1" } else {
+            if k >= words.len() { fail Failed { why: "${f.flag} takes a value" } }
+            k += 1
+            words[k - 1].clone()
+        }
+        env.push((f.act[4..f.act.len()].clone(), value))
+    }
+    (rest, env)
+}
+
+/// The words of an alias of a command of ours, with omp's flags spelled our way
+/// and those that change nothing left out.
+pub fn start_respelled(command: str, words: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in words {
+        let cut = std.text.find(word, "=") ?? word.len()
+        match start_flag(command, word[0..cut]) {
+            .Some(f) => if f.act.starts_with("as:") { out.push("${f.act[3..f.act.len()]}${word[cut..word.len()]}") } else if f.act != "drop" { out.push(word.clone()) },
+            .None => out.push(word.clone()),
+        }
+    }
+    out
+}
+
+/// What a command says of itself where the list of commands has no place for it.
+priv fn start_about(command: str) -> str {
+    match command {
+        "git" => "Look at a repository's changes and commit them: git [REVISION]",
+        "toks" => "Count the tokens of a file or a text: toks INPUT",
+        "gallery" => "Show how tool calls are drawn",
+        "spot" => "Rank a file's lines with Stencil Spotlight",
+        _ => "",
+    }
+}
+
+/// Puts the table's flags into what the parser knows of each command, where the
+/// command's own list has no flag of that name.
+pub fn start_flags_in(move s: cli.Spec) -> cli.Spec {
+    for f in START_FLAGS {
+        for command in std.text.split(f.on, " ") {
+            let cmd = match s.find_child(cli.ROOT_CMD, command) { .Some(c) => c, .None => cli.sub(mut s, cli.ROOT_CMD, command.clone(), start_about(command)) }
+            if s.find_option(cmd, f.flag) is .Some(_) { continue }
+            let long: str = f.flag[2..f.flag.len()].clone()
+            let short: str = if f.short.is_empty() || s.find_option(cmd, f.short) is .Some(_) { "" } else { f.short[1..f.short.len()].clone() }
+            let field = "table_$long"
+            if f.value.is_empty() {
+                let _ = cli.arg(mut s, cmd, field, .Flag, cli.Attrs { role: .Flag { short, long }, help: f.help.clone() })
+            } else {
+                let _ = cli.arg(mut s, cmd, field, .Maybe, cli.Attrs { role: .Option { short, long, value_name: std.text.trim_matches(std.text.trim_matches(f.value, "["), "]").clone() }, help: f.help.clone() })
+            }
+        }
+    }
+    s
+}

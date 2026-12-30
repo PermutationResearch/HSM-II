@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Prepares declared suite dependencies. Plans are reviewable; execution never
 // falls back to an unfrozen install, suppresses install scripts, or retries.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statfsSync, statSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,6 +36,7 @@ function preparation(root, selected) {
   const requiredArtifacts = [];
   const add = (label, runner, args, cwd = ".", phase = "setup") =>
     commands.push({ phase, label, runner, args, cwd });
+  let parallelBrowserProbe;
   const installPackage = (directory) => {
     const manifest = posix.join(directory, "package.json");
     if (!tracked.has(manifest))
@@ -66,6 +67,7 @@ function preparation(root, selected) {
       process.env.CI_CHROMIUM_CACHED !== "true" &&
       process.env.PLAYWRIGHT_BROWSERS_PATH?.startsWith("/")
     ) {
+      parallelBrowserProbe = directory;
       add(
         "npm ci and locked Chromium prefetch",
         "node",
@@ -95,6 +97,18 @@ function preparation(root, selected) {
         ...requirements.flatMap((path) => ["-r", path]),
         ...packages,
       ]);
+  } else if (suite.id === "rust:workspace") {
+    // Compile the same locked targets in the existing build window. The test
+    // phase still owns all harness arguments, including ignored tests.
+    const separator = suite.args.indexOf("--");
+    if (separator < 0) throw new Error("workspace Cargo test command lacks its harness separator");
+    add(
+      "compile Rust workspace tests",
+      suite.runner,
+      [...suite.args.slice(0, separator), "--no-run"],
+      suite.cwd,
+      "build",
+    );
   } else {
     for (const directory of suite.installDirectories) installPackage(directory);
     if (suite.id === "node:console-orphans")
@@ -124,12 +138,14 @@ function preparation(root, selected) {
     }
     const { browserPackage } = suite;
     if (browserPackage) {
-      add(
-        "verify or install Chromium for browser tests",
-        "node",
-        [join(scriptDirectory, "ci-ensure-chromium.mjs")],
-        browserPackage,
-      );
+      if (browserPackage !== parallelBrowserProbe) {
+        add(
+          "verify or install Chromium for browser tests",
+          "node",
+          [join(scriptDirectory, "ci-ensure-chromium.mjs")],
+          browserPackage,
+        );
+      }
       add(
         "publish installed Chromium executable",
         "node",
@@ -208,7 +224,73 @@ console.log("verified Chromium executable: " + executable);
   };
 }
 
-function main(argv) {
+// Keep npm's tarballs and Playwright's compressed downloads off the disk
+// unpacking node_modules and Chromium. Both installed trees stay in place for
+// the normal cache/save steps. Small containers and warm npm caches opt out.
+function marketScratch() {
+  if (env.npm_config_cache || env.NPM_CONFIG_CACHE) return;
+  if (env.CI_MARKET_SCRATCH_ROOT)
+    return mkdtempSync(join(resolve(env.CI_MARKET_SCRATCH_ROOT), "market-"));
+  if (env.GITHUB_ACTIONS !== "true" || process.platform !== "linux") return;
+  try {
+    const { bsize, bavail } = statfsSync("/dev/shm");
+    if (bsize * bavail >= 1024 ** 3) return mkdtempSync("/dev/shm/market-");
+  } catch (error) {
+    console.error(`ci-prepare-suite: shared memory unavailable (${error.code})`);
+  }
+}
+
+async function installMarketDependencies(root, commands) {
+  const scratch = marketScratch();
+  try {
+    if (scratch) console.error("ci-prepare-suite: using temporary Market Desk download cache");
+    return await runMarketInstalls(root, commands, scratch);
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+// The Market Desk install has no lifecycle dependency on the sibling JSON
+// renderer. Start both within the setup clock, then join before browser probes.
+async function runMarketInstalls(root, commands, scratch) {
+  const results = await Promise.all(
+    commands.map(
+      (command) =>
+        new Promise((resolve) => {
+          console.error(`ci-prepare-suite: ${command.label}`);
+          const child = spawn(command.runner, command.args, {
+            cwd: join(root, command.cwd),
+            // Market Desk has hundreds of wallet packages to unpack while
+            // the renderer and both Chromium distributions install in parallel.
+            env: {
+              ...env,
+              ...(scratch && {
+                npm_config_cache: scratch,
+                CI_MARKET_DOWNLOAD_DIR: scratch,
+                // Reduce collection churn while npm resolves the wallet tree.
+                NODE_OPTIONS: env.NODE_OPTIONS || "--max-semi-space-size=64",
+              }),
+              // Use the same locked linked layout when Chromium is cached
+              // and the Market Desk npm install runs directly.
+              ...(command.cwd === "web/market-desk" &&
+                command.runner === "npm" && { npm_config_install_strategy: "linked" }),
+              UV_THREADPOOL_SIZE: env.UV_THREADPOOL_SIZE ?? "24",
+              npm_config_maxsockets: "64",
+            },
+            stdio: "inherit",
+          });
+          child.once("error", (error) => {
+            console.error(`ci-prepare-suite: ${command.label} could not start (${error.code})`);
+            resolve(error.code === "ENOENT" ? 127 : 126);
+          });
+          child.once("close", (code) => resolve(code ?? 1));
+        }),
+    ),
+  );
+  return results.find((status) => status !== 0) ?? 0;
+}
+
+async function main(argv) {
   let root = resolve(scriptDirectory, "..");
   let selected;
   let plan = false;
@@ -229,6 +311,16 @@ function main(argv) {
   if (plan) {
     console.log(JSON.stringify({ ...result, phase, commands }, null, 2));
     return 0;
+  }
+  if (
+    selected === "package:web/market-desk" &&
+    commands[0]?.phase === "setup" &&
+    commands[0].cwd === "web/market-desk" &&
+    commands[1]?.phase === "setup" &&
+    commands[1].cwd === "web/research/core/json-runtime"
+  ) {
+    const status = await installMarketDependencies(root, commands.splice(0, 2));
+    if (status) return status;
   }
   for (const command of commands) {
     console.error(`ci-prepare-suite: ${command.label}`);
@@ -265,7 +357,7 @@ function main(argv) {
 }
 
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   console.error(`ci-prepare-suite: ${error.message}`);
   process.exitCode = 2;

@@ -1,0 +1,1610 @@
+namespace agent
+
+/// The program that holds the person's extensions, as omp would: it loads the
+/// modules, offers them `pi`, and answers what happens. JSON lines in and out.
+/// It keeps nothing of the chat; whatever must stay it tells us.
+pub const EXT_HOST: str = r#"import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import childProcess, { execFileSync, spawn } from "node:child_process";
+import * as nodeModule from "node:module";
+import { join, basename, dirname } from "node:path";
+import * as tui from "./ext-tui.mjs";
+
+// Only we write to stdout: what a module prints goes to stderr.
+const out = process.stdout.write.bind(process.stdout);
+process.stdout.write = (chunk, ...rest) => process.stderr.write(chunk, ...rest);
+console.log = console.info = console.debug = (...words) => console.error(...words);
+const send = (message) => out(`${JSON.stringify(message)}\n`);
+const act = (name, more = {}) => send({ do: name, ...more });
+const why = (error) => String(error?.message ?? error);
+const report = (who, what, error) =>
+  act("notify", { message: `extension ${who}: ${what} failed: ${why(error)}`, type: "error" });
+process.on("uncaughtException", (error) => report("?", "a callback", error));
+process.on("unhandledRejection", (error) => report("?", "a promise", error));
+
+const BUDGET = Number(process.env.AGENT_EXTENSION_BUDGET_MS) || 30000;
+let dialogs = 0;
+/** The result of `work`, unless it takes too long. Time in a dialog is free. */
+const within = (work, ms = BUDGET) =>
+  new Promise((done, failed) => {
+    let spent = 0;
+    const timer = setInterval(() => {
+      if (!dialogs) spent += 50;
+      if (spent >= ms) {
+        clearInterval(timer);
+        failed(new Error(`no answer in ${ms / 1000} seconds`));
+      }
+    }, 50);
+    Promise.resolve(work).then(
+      (value) => (clearInterval(timer), done(value)),
+      (error) => (clearInterval(timer), failed(error)),
+    );
+  });
+
+// Schemas: a small zod and typebox, which both give JSON Schema.
+class Shape {
+  constructor(json, optional = false) {
+    this.json = json;
+    this.isOpt = optional;
+  }
+  with(more) {
+    return new Shape({ ...this.json, ...more }, this.isOpt);
+  }
+  optional() {
+    return new Shape(this.json, true);
+  }
+  nullish() {
+    return this.nullable().optional();
+  }
+  nullable() {
+    return new Shape({ anyOf: [this.json, { type: "null" }] }, this.isOpt);
+  }
+  default(value) {
+    return new Shape({ ...this.json, default: value }, true);
+  }
+  describe(description) {
+    return this.with({ description });
+  }
+  bound(n, text, list, number) {
+    const key = this.json.type === "string" ? text : this.json.type === "array" ? list : number;
+    return this.with({ [key]: n });
+  }
+  min(n) {
+    return this.bound(n, "minLength", "minItems", "minimum");
+  }
+  max(n) {
+    return this.bound(n, "maxLength", "maxItems", "maximum");
+  }
+  int() {
+    return this.with({ type: "integer" });
+  }
+  positive() {
+    return this.with({ exclusiveMinimum: 0 });
+  }
+  nonnegative() {
+    return this.with({ minimum: 0 });
+  }
+  regex(pattern) {
+    return this.with({ pattern: pattern.source });
+  }
+  url() {
+    return this.with({ format: "uri" });
+  }
+  email() {
+    return this.with({ format: "email" });
+  }
+  array() {
+    return z.array(this);
+  }
+  or(other) {
+    return z.union([this, other]);
+  }
+  strict() {
+    return this.with({ additionalProperties: false });
+  }
+  passthrough() {
+    return this;
+  }
+}
+const OPTIONAL = Symbol("optional");
+const schema = (x) => (x instanceof Shape ? x.json : (x ?? { type: "object" }));
+const objectOf = (shape, more = {}) => {
+  const properties = {};
+  const required = [];
+  for (const [key, value] of Object.entries(shape ?? {})) {
+    properties[key] = schema(value);
+    if (!(value instanceof Shape ? value.isOpt : value?.[OPTIONAL])) required.push(key);
+  }
+  return { type: "object", properties, ...(required.length ? { required } : {}), ...more };
+};
+const kindOf = (values) => ({
+  type: values.every((v) => typeof v === "number") ? "number" : "string",
+  enum: values,
+});
+const z = {
+  string: () => new Shape({ type: "string" }),
+  number: () => new Shape({ type: "number" }),
+  int: () => new Shape({ type: "integer" }),
+  boolean: () => new Shape({ type: "boolean" }),
+  any: () => new Shape({}),
+  unknown: () => new Shape({}),
+  null: () => new Shape({ type: "null" }),
+  literal: (value) => new Shape({ type: typeof value, const: value }),
+  enum: (values) => new Shape(kindOf(Array.isArray(values) ? values : Object.values(values))),
+  array: (item) => new Shape({ type: "array", items: schema(item) }),
+  tuple: (items) => new Shape({ type: "array", prefixItems: items.map(schema) }),
+  object: (shape) => new Shape(objectOf(shape)),
+  record: (key, value) =>
+    new Shape({ type: "object", additionalProperties: schema(value ?? key) }),
+  union: (list) => new Shape({ anyOf: list.map(schema) }),
+  discriminatedUnion: (_, list) => z.union(list),
+  optional: (x) => x.optional(),
+};
+z.nativeEnum = z.enum;
+z.strictObject = (shape) => z.object(shape).strict();
+z.coerce = z;
+const Type = {
+  String: (more) => ({ type: "string", ...more }),
+  Number: (more) => ({ type: "number", ...more }),
+  Integer: (more) => ({ type: "integer", ...more }),
+  Boolean: (more) => ({ type: "boolean", ...more }),
+  Null: (more) => ({ type: "null", ...more }),
+  Any: (more) => ({ ...more }),
+  Unknown: (more) => ({ ...more }),
+  Literal: (value, more) => ({ type: typeof value, const: value, ...more }),
+  Enum: (values, more) => ({ ...kindOf(Object.values(values)), ...more }),
+  Array: (items, more) => ({ type: "array", items: schema(items), ...more }),
+  Object: (shape, more) => objectOf(shape, more),
+  Record: (_, value, more) => ({ type: "object", additionalProperties: schema(value), ...more }),
+  Union: (list, more) => ({ anyOf: list.map(schema), ...more }),
+  Optional: (x) => ({ ...schema(x), [OPTIONAL]: true }),
+};
+const StringEnum = (values, more) => ({ type: "string", enum: [...values], ...more });
+// End of schemas. (client/sdk reads the block between the two marks.)
+
+class AssistantMessageEventStream {
+  queue = [];
+  waiting = [];
+  over = false;
+  constructor() {
+    this.answer = new Promise((done) => (this.settle = done));
+  }
+  push(event) {
+    if (this.over) return;
+    if (event.type === "done" || event.type === "error") {
+      this.over = true;
+      this.settle(event.message ?? event.error);
+    }
+    const next = this.waiting.shift();
+    if (next) next({ value: event, done: false });
+    else this.queue.push(event);
+  }
+  end(message) {
+    this.over = true;
+    this.settle(message);
+    for (const next of this.waiting.splice(0)) next({ done: true });
+  }
+  result() {
+    return this.answer;
+  }
+  [Symbol.asyncIterator]() {
+    return {
+      next: () => {
+        if (this.queue.length) return Promise.resolve({ value: this.queue.shift(), done: false });
+        if (this.over) return Promise.resolve({ done: true });
+        return new Promise((done) => this.waiting.push(done));
+      },
+    };
+  }
+}
+
+// What a module may import from the host.
+const HOST = {
+  z,
+  Type,
+  StringEnum,
+  AssistantMessageEventStream,
+  getPluginSettings: async (name) => ({ ...(hello.settings?.[name] ?? {}) }),
+  ...tui,
+};
+const NAMES = [
+  "@oh-my-pi/pi-coding-agent",
+  "@oh-my-pi/pi-ai",
+  "@mariozechner/pi-coding-agent",
+  "@mariozechner/pi-ai",
+  "@oh-my-pi/pi-tui",
+  "@mariozechner/pi-tui",
+  "@earendil-works/pi-tui",
+  ...["jsx-runtime", "jsx-dev-runtime", "text/width", "text/markdown", "theme/runtime", "theme/theme", "theme/schema", "theme/contract", "theme/loader", "term/keymap"].map(
+    (path) => `@oh-my-pi/pi-tui/${path}`,
+  ),
+  "@sinclair/typebox",
+  "typebox",
+];
+globalThis.__agentHost = HOST;
+if (process.versions.bun) {
+  globalThis.Bun.plugin({
+    name: "agent-host",
+    setup(build) {
+      for (const name of NAMES) build.module(name, () => ({ exports: HOST, loader: "object" }));
+    },
+  });
+} else {
+  const code = `const agentHost = globalThis.__agentHost; export const { ${Object.keys(HOST)} } = agentHost; export default agentHost;`;
+  const url = `data:text/javascript,${encodeURIComponent(code)}`;
+  const hooks = `export async function resolve(name, context, next) {
+    if (${JSON.stringify(NAMES)}.includes(name)) return { url: ${JSON.stringify(url)}, shortCircuit: true };
+    return next(name, context);
+  }`;
+  const { register } = await import("node:module");
+  register(`data:text/javascript,${encodeURIComponent(hooks)}`);
+}
+
+let hello = {};
+const read = (name, otherwise) => {
+  try {
+    return JSON.parse(readFileSync(join(hello.desk, name), "utf8"));
+  } catch {
+    return otherwise;
+  }
+};
+const linesOf = (name) => {
+  try {
+    return readFileSync(join(hello.desk, name), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+};
+const state = () => read("ext-state.json", {});
+
+const tools = new Map();
+const commands = new Map();
+const shortcuts = new Map();
+const flags = new Map();
+const providers = new Map();
+const renderers = new Map();
+const presenters = [];
+const textRenderers = [];
+const backends = new Map();
+const handlers = new Map();
+const events = new Map();
+const linkSchemes = new Map();
+let told = false;
+const RESERVED = new Set("http https file mailto ftp ws wss data javascript tel ssh local skill agent artifact memory pr issue mcp history rule omp".split(" "));
+const registry = () => ({
+  tools: [...tools.values()].map(({ def }) => ({
+    name: def.name,
+    description: def.description ?? "",
+    parameters: schema(def.parameters),
+    quiet: Boolean(def.hidden || def.defaultInactive),
+  })),
+  commands: [...commands].map(([name, c]) => ({ name, about: c.description ?? "" })),
+  shortcuts: [...shortcuts.keys()],
+  flags: [...flags.keys()],
+  handlers: [...handlers.keys(), ...(presenters.length ? ["transcript_presenter"] : []), ...(textRenderers.length ? ["assistant_text"] : [])],
+  linkSchemes: [...linkSchemes.keys()],
+  todo: [...backends.keys()],
+  providers: [...providers].map(([name, c]) => ({
+    name,
+    url: c.baseUrl ?? "https://command-provider.invalid/",
+    api: c.api ?? "openai-completions",
+    key: (c.apiKey && process.env[c.apiKey]) || c.apiKey || "",
+    stream: Boolean(c.streamSimple),
+    models: (c.models ?? []).map((m) => ({ id: m.id, context: m.contextWindow ?? 0 })),
+  })),
+});
+const changed = () => {
+  if (!told || changed.due) return;
+  changed.due = true;
+  queueMicrotask(() => {
+    changed.due = false;
+    send({ registry: registry() });
+  });
+};
+
+// Messages that are waited for.
+const asks = new Map();
+let asked = 0;
+const ask = async (kind, more, signal) => {
+  if (!state().hasUI) return undefined;
+  const id = ++asked;
+  dialogs++;
+  try {
+    return await new Promise((done) => {
+      asks.set(id, done);
+      signal?.addEventListener("abort", () => done(undefined));
+      send({ ask: id, kind, ...more });
+    });
+  } finally {
+    asks.delete(id);
+    dialogs--;
+  }
+};
+const notThere = (what) => () => {
+  throw new Error(`${what} is not there in this agent`);
+};
+const text = (content) =>
+  typeof content === "string"
+    ? content
+    : (content ?? []).map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n");
+
+// What a module's view is given to draw with.
+const measure = () => {
+  const s = state();
+  tui.screenSize.columns = s.columns || 80;
+  tui.screenSize.rows = s.rows || 24;
+  tui.screenSize.color = Boolean(s.screen) && !process.env.NO_COLOR;
+};
+const screen = (refresh) => ({
+  requestRender: () => refresh(),
+  size: () => ({ columns: tui.screenSize.columns, rows: tui.screenSize.rows }),
+  suspend: (run) => suspend(run),
+  get terminal() {
+    return tui.screenSize;
+  },
+});
+// Lending the terminal: the chat lets go of the keyboard and the screen, and
+// what `run` starts with "inherit" gets them.
+let lent;
+let letGo;
+let frameAsked;
+const INHERITING = ["spawn", "spawnSync", "execSync", "execFileSync", "execFile", "fork"];
+const onTheTerminal = async (run) => {
+  let tty;
+  try {
+    tty = openSync("/dev/tty", "r+");
+  } catch {
+    return run();
+  }
+  const stty = (...args) => execFileSync("stty", args, { stdio: [tty, "pipe", "ignore"] }).toString().trim();
+  let before;
+  try {
+    before = stty("-g");
+    stty("sane");
+  } catch {}
+  const own = Object.fromEntries(INHERITING.map((name) => [name, childProcess[name]]));
+  const given = (options) => {
+    if (!options?.stdio) return options;
+    const each = Array.isArray(options.stdio) ? options.stdio : Array(3).fill(options.stdio);
+    return { ...options, stdio: each.map((x) => (x === "inherit" ? tty : x)) };
+  };
+  for (const name of INHERITING)
+    childProcess[name] = (...args) => own[name](...args.map((a) => (a && typeof a === "object" && !Array.isArray(a) ? given(a) : a)));
+  nodeModule.syncBuiltinESMExports?.();
+  // Bun has its own way to start a program.
+  const bun = globalThis.Bun;
+  const ours = bun && { spawn: bun.spawn, spawnSync: bun.spawnSync };
+  for (const name of Object.keys(ours ?? {}))
+    bun[name] = (first, second) => {
+      const options = Array.isArray(first) ? { ...second, cmd: first } : { ...first };
+      for (const stream of ["stdin", "stdout", "stderr"]) if (options[stream] === "inherit") options[stream] = tty;
+      if (options.stdio) options.stdio = options.stdio.map((x) => (x === "inherit" ? tty : x));
+      return ours[name].call(bun, options);
+    };
+  // Ctrl-C is for the program now, not for us.
+  const heed = () => {};
+  process.on("SIGINT", heed);
+  try {
+    return await run();
+  } finally {
+    process.off("SIGINT", heed);
+    Object.assign(childProcess, own);
+    if (ours) Object.assign(bun, ours);
+    nodeModule.syncBuiltinESMExports?.();
+    try {
+      if (before) stty(before);
+    } catch {}
+    closeSync(tty);
+  }
+};
+const suspend = async (run) => {
+  if (!state().screen) return run();
+  while (lent) await lent;
+  let free;
+  lent = new Promise((done) => (free = done));
+  try {
+    await new Promise((done) => {
+      letGo = done;
+      // A view that waits for a key hears only of its own frame.
+      if (asks.has(frameAsked)) send({ frame: frameAsked, suspend: true, group: process.pid });
+      else act("suspend", { group: process.pid });
+    });
+    try {
+      return await onTheTerminal(run);
+    } finally {
+      act("resume");
+    }
+  } finally {
+    lent = undefined;
+    free();
+  }
+};
+
+/** An overlay: the view painted over the last of the talk. */
+const placed = (options) => {
+  const o = (typeof options.overlayOptions === "function" ? options.overlayOptions() : options.overlayOptions) ?? {};
+  const { columns, rows } = tui.screenSize;
+  const of = (x, all) => (typeof x === "string" && x.endsWith("%") ? Math.floor((all * parseFloat(x)) / 100) : (x ?? all));
+  const height = Math.max(rows - 2, 3);
+  const width = Math.max(Math.min(of(o.width, columns), columns), 1);
+  return { anchor: o.anchor ?? "center", width, height, most: Math.min(of(o.maxHeight, height), height), columns };
+};
+const overTalk = (mine, place) => {
+  const { anchor, width, height, columns } = place;
+  const said = branch()
+    .filter((e) => e.type === "message")
+    .flatMap((e) => tui.wrap(`${e.message.role === "user" ? "› " : ""}${text(e.message.content)}`, columns))
+    .slice(-height);
+  const talk = [...said, ...Array(height - said.length).fill("")];
+  const shown = mine.slice(0, place.most);
+  const top = anchor.startsWith("top") ? 0 : anchor.startsWith("bottom") ? height - shown.length : Math.floor((height - shown.length) / 2);
+  const left = anchor.includes("left") ? 0 : anchor.includes("right") ? columns - width : Math.floor((columns - width) / 2);
+  place.top = top;
+  place.left = left;
+  shown.forEach((row, i) => {
+    const behind = tui.padToWidth(tui.truncate(tui.stripAnsi(talk[top + i]), left, ""), left);
+    talk[top + i] = `${tui.theme.fg("muted", behind)}${tui.padToWidth(tui.truncate(row, width), width)}\x1b[0m`;
+  });
+  return talk;
+};
+const drawn = (component, view, width = tui.screenSize.columns) => {
+  try {
+    return tui.paint(component, width, view).slice(0, Math.max(tui.screenSize.rows - 2, 3));
+  } catch (error) {
+    report("a view", "drawing it", error);
+    return [tui.theme.fg("error", `this view cannot be drawn: ${why(error)}`)];
+  }
+};
+
+/** `ctx.ui.custom`: draw it, hand it each key, until it calls `done`. */
+const custom = async (factory, options = {}) => {
+  if (!state().screen || !state().hasUI) return undefined;
+  options.signal?.throwIfAborted();
+  measure();
+  const id = ++asked;
+  const view = tui.newView();
+  let over = false,
+    result,
+    component,
+    cleanup;
+  const overlay = options.overlay && !options.fullscreen;
+  let place;
+  const lines = () => {
+    if (!overlay) return drawn(component, view);
+    place = placed(options);
+    return overTalk(drawn(component, view, place.width), place);
+  };
+  const refresh = () => {
+    if (component && asks.has(id)) send({ frame: id, lines: lines(), over });
+  };
+  const done = (value) => {
+    over = true;
+    result = value;
+    refresh();
+  };
+  const abort = () => done(undefined);
+  options.signal?.addEventListener("abort", abort);
+  tui.onChange(refresh);
+  dialogs++;
+  try {
+    const [made, teardown] = tui.scope(() => factory(screen(refresh), tui.theme, tui.keybindings, done));
+    cleanup = teardown;
+    component = await made;
+    options.onHandle?.({
+      get closed() {
+        return over;
+      },
+      close: abort,
+      isFocused: () => !over,
+    });
+    while (!over) {
+      const raw = await new Promise((got) => {
+        asks.set(id, got);
+        frameAsked = id;
+        send({
+          ask: id,
+          kind: "custom",
+          lines: lines(),
+          alt: Boolean(options.fullscreen || overlay),
+          mouse: options.mouse && options.mouse !== "off" ? options.mouse : "",
+        });
+      });
+      asks.delete(id);
+      if (raw === undefined) break;
+      for (let key of tui.split(raw)) {
+        if (over) break;
+        const mouse = overlay && /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(key);
+        if (mouse) key = `\x1b[<${mouse[1]};${mouse[2] - place.left};${mouse[3] - place.top}${mouse[4]}`;
+        if (component?.render) {
+          view.focusables = [{ key: (k) => (component.handleInput?.(k), true) }];
+          component.handleInput?.(key);
+        } else tui.press(view, key);
+      }
+      while (lent) await lent;
+    }
+  } finally {
+    tui.onChange(() => {});
+    options.signal?.removeEventListener("abort", abort);
+    asks.delete(id);
+    dialogs--;
+    component?.dispose?.();
+    cleanup?.();
+  }
+  options.signal?.throwIfAborted();
+  return result;
+};
+
+const widgets = new Map();
+const widget = (key, content) => {
+  widgets.get(key)?.dispose?.();
+  widgets.delete(key);
+  if (content === undefined) return act("widget", { key, lines: [] });
+  measure();
+  if (Array.isArray(content)) return act("widget", { key, lines: content.slice(0, 10).map(String) });
+  const show = () => act("widget", { key, lines: drawn(widgets.get(key)).slice(0, 10).map(tui.stripAnsi) });
+  const made = typeof content === "function" ? content(screen(() => widgets.has(key) && show()), tui.theme) : content;
+  widgets.set(key, made);
+  show();
+};
+
+// The line editor of the chat, and what modules hook into it.
+const hooks = { keys: [], input: [], marks: [], vim: [], submit: undefined };
+let draft; // What is typed, while the chat waits to hear what we make of it.
+let vimNow = { mode: null, pending: "", selectedLines: 0 };
+const hooked = () =>
+  act("composer", { on: Boolean(hooks.submit) || [hooks.keys, hooks.input, hooks.marks, hooks.vim].some((l) => l.length) });
+const adds = (list) => (fn) => {
+  list.push(fn);
+  hooked();
+  return () => {
+    const at = list.indexOf(fn);
+    if (at >= 0) list.splice(at, 1);
+    hooked();
+  };
+};
+const typed = () => draft ?? read("composer.json", { text: "" });
+const setEditorText = (value) => {
+  const next = String(value ?? "");
+  if (draft) Object.assign(draft, { text: next, at: next.length, changed: true });
+  else act("editor_set", { text: next });
+};
+const pasteToEditor = (value) => {
+  if (!draft) return act("editor_set", { paste: String(value) });
+  draft.text = draft.text.slice(0, draft.at) + value + draft.text.slice(draft.at);
+  draft.at += String(value).length;
+  draft.changed = true;
+};
+const composer = {
+  addKeyHandler: adds(hooks.keys),
+  addDecorator: adds(hooks.marks),
+  setSubmitTransform: (fn) => {
+    hooks.submit = fn;
+    hooked();
+  },
+  setShape: (id) => act("shape", { id: id ?? "" }),
+  vimState: () => vimNow,
+  onVimChange: adds(hooks.vim),
+};
+const safely = (what, fn) => {
+  try {
+    return fn();
+  } catch (error) {
+    report("composer", what, error);
+    return undefined;
+  }
+};
+// Shapes of extensions, and one row of chrome or of text each of them draws.
+const BUILT_IN_SHAPES = ["box", "band", "claude", "pi", "borderless", "rule", "field", "rail"];
+const shapes = new Map();
+const bare = (text) => text.replace(/\x1b\[[0-9;]*m/g, "");
+const cellsOf = (text) =>
+  [...bare(text)].reduce((n, c) => n + (/\p{M}/u.test(c) ? 0 : /[\u1100-\u115f\u2e80-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60\u{1f300}-\u{1faff}]/u.test(c) ? 2 : 1), 0);
+const shapeDrawn = ({ id, rows, width, status }) => {
+  const shape = shapes.get(id);
+  if (!shape) return {};
+  const paddingX = shape.paddingX ?? 0;
+  const side = shape.sideWidth?.(paddingX) ?? 0;
+  const gutter = shape.gutter ?? "";
+  const cx = {
+    width,
+    paddingX,
+    theme: tui.theme,
+    box: { horizontal: "─", vertical: "│", topLeft: "╭", topRight: "╮", bottomLeft: "╰", bottomRight: "╯" },
+    border: (text) => tui.theme.fg("border", text),
+    accent: (text) => tui.theme.fg("accent", text),
+    surface: (text) => tui.theme.bg("userMessageBg", text),
+    status: shape.statusAttachment && status ? { content: status, width: cellsOf(status) } : undefined,
+  };
+  const out = [];
+  const top = shape.top?.(cx);
+  if (top !== undefined) out.push(top);
+  let above = out.length;
+  rows.forEach((text, at) => {
+    const lead = at === 0 ? gutter : " ".repeat(cellsOf(gutter));
+    const room = width - 2 * side - cellsOf(gutter);
+    const made = shape.row({
+      ...cx,
+      text,
+      pad: " ".repeat(Math.max(0, room - cellsOf(text))),
+      gutter: lead,
+      first: at === 0,
+      last: at === rows.length - 1,
+      overflow: 0,
+    });
+    const list = Array.isArray(made) ? made : made.rows;
+    if (at === 0) above += Array.isArray(made) ? 0 : made.textRow;
+    out.push(...list);
+  });
+  const bottom = shape.bottom?.(cx);
+  if (bottom !== undefined) out.push(bottom);
+  if (shape.bottomBar && shape.bottomBar !== "none" && status) out.push(...(shape.bottomBarGap ? [""] : []), status);
+  const holds = Boolean(shape.statusAttachment) || (shape.bottomBar && shape.bottomBar !== "none");
+  return { rows: out.map(String), above, left: side + cellsOf(gutter), status: Boolean(holds) };
+};
+const composing = (message) => {
+  if (message.what === "shape") {
+    return safely("a composer shape", () => shapeDrawn(JSON.parse(message.text))) ?? {};
+  }
+  const start = Buffer.from(message.text).subarray(0, message.at).toString().length;
+  draft = { text: message.text, at: start };
+  const made = { taken: false, key: message.key };
+  try {
+    if (message.what === "key") {
+      for (const fn of hooks.input) {
+        const said = safely("a terminal input handler", () => fn(made.key));
+        if (said?.data !== undefined) made.key = said.data;
+        if (said?.consume) made.taken = true;
+      }
+      const key = { id: tui.keyId(made.key), kind: "press", raw: made.key };
+      for (const fn of hooks.keys) if (!made.taken && safely("a key handler", () => fn(key)) === true) made.taken = true;
+    } else if (message.what === "submit" && hooks.submit) {
+      const out = safely("the submit transform", () => hooks.submit(draft.text));
+      if (out === undefined) made.cancel = true;
+      else if (out !== draft.text) setEditorText(out);
+    } else if (message.what === "vim") {
+      vimNow = { mode: message.key || null, pending: "", selectedLines: 0 };
+      for (const fn of hooks.vim) safely("a Vim listener", () => fn(vimNow));
+    }
+    const bytes = (at) => Buffer.byteLength(draft.text.slice(0, at));
+    made.marks = hooks.marks
+      .flatMap((fn) => safely("a decorator", () => fn(draft.text)) ?? [])
+      .map((m) => ({ from: bytes(m.from), to: bytes(m.to), on: /\x1b\[([0-9;]*)m/.exec(tui.theme.style(m.s, "x"))?.[1] ?? "" }))
+      .filter((m) => m.on && m.to > m.from);
+    if (draft.changed) Object.assign(made, { text: draft.text, at: bytes(draft.at) });
+    return made;
+  } finally {
+    draft = undefined;
+  }
+};
+
+const ui = {
+  // The presenters are asked again; if a block changed, the talk is drawn anew.
+  refreshTranscript: (ids = []) => {
+    let changed = false;
+    for (const id of ids) {
+      const was = shownBlocks.get(id);
+      if (was && JSON.stringify(present(was.block)) !== was.answer) changed = true;
+    }
+    if (changed) act("later", { what: "redraw" });
+  },
+  // The talk is drawn anew, and every renderer asked again.
+  rerenderMessage: () => {
+    if (textRenderers.length) act("later", { what: "rerender" });
+  },
+  composer,
+  setEditorText,
+  getEditorText: () => typed().text,
+  pasteToEditor,
+  supportsEditor: true,
+  getLinkClicksAvailable: () => Boolean(state().screen && state().linksOn),
+  onTerminalInput: adds(hooks.input),
+  setTheme: (name) => tui.setTheme(typeof name === "string" ? name : name?.name),
+  getTheme: (name) => tui.getThemeByName(name),
+  getAllThemes: () => tui.getAvailableThemes().map((name) => ({ name })),
+  notify: (message, type = "info") => act("notify", { message: String(message), type }),
+  confirm: async (title, message, options) =>
+    (await ask("confirm", { title: [title, message].filter(Boolean).join("\n") }, options?.signal)) ===
+    "yes",
+  select: async (title, options, more) => {
+    const labels = options.map((o) => (typeof o === "string" ? o : o.label));
+    const said = await ask("select", { title, options: labels }, more?.signal);
+    return labels.includes(said) ? said : undefined;
+  },
+  input: async (title, placeholder, options) =>
+    (await ask("input", { title: [title, placeholder].filter(Boolean).join(" · ") }, options?.signal)) ||
+    undefined,
+  editor: async (title, prefill) =>
+    (await ask("editor", { title, prefill: prefill ?? "" })) || undefined,
+  setStatus: (key, value) => act("status", { key, value: value ?? "" }),
+  setWidget: widget,
+  setFooter: (factory) => widget("footer", factory),
+  setHeader: (factory) => widget("header", factory),
+  setTitle: (title) => act("title", { title: String(title) }),
+  setWorkingMessage: () => {},
+  custom,
+  theme: tui.theme,
+};
+
+const timers = new Set();
+const later = (start, who) => (fn, ms, ...args) => {
+  const guarded = () => {
+    try {
+      Promise.resolve(fn(...args)).catch((error) => report(who, "a timer", error));
+    } catch (error) {
+      report(who, "a timer", error);
+    }
+  };
+  const timer = start(guarded, ms);
+  timer.unref?.();
+  timers.add(timer);
+  return timer;
+};
+
+const saved = [];
+const branch = () => {
+  const entries = [];
+  const add = (type, more) => entries.push({ type, id: `e${entries.length + 1}`, ...more });
+  for (const turn of linesOf("turns.jsonl")) {
+    add("message", { message: { role: "user", content: [{ type: "text", text: turn.asked }] } });
+    add("message", { message: { role: "assistant", content: [{ type: "text", text: turn.said }] } });
+  }
+  for (const entry of saved) add("custom", entry);
+  return entries.map((e, i) => ({ ...e, parentId: entries[i - 1]?.id ?? null }));
+};
+const sessionManager = {
+  getSessionId: () => state().sessionId,
+  getSessionName: () => state().sessionName || undefined,
+  getSessionFile: () => join(hello.desk, "talk.jsonl"),
+  getCwd: () => state().cwd,
+  getEntries: branch,
+  getBranch: branch,
+  getLeafId: () => branch().at(-1)?.id ?? null,
+  getEntry: (id) => branch().find((e) => e.id === id),
+};
+const modelNow = () => {
+  const s = state();
+  return { id: s.model, name: s.model, provider: s.provider, contextWindow: s.contextWindow };
+};
+const modelList = () => [
+  modelNow(),
+  ...[...providers].flatMap(([provider, c]) =>
+    (c.models ?? []).map((m) => ({ ...m, provider })),
+  ),
+];
+const findModel = (spec) =>
+  modelList().find((m) => m.id === spec || `${m.provider}/${m.id}` === spec);
+const models = { list: modelList, current: modelNow, resolve: findModel };
+
+const approvals = new Map();
+const reviews = new Map();
+// A live voice on a WebRTC connection the module has. The chat does the rest,
+// and writes what there is to tell into a file beside it.
+let speaking;
+const eventsFile = () => join(hello.desk, "live-events.jsonl");
+const startLive = ({ sdpOffer, voice, instructions, onPhase, onTranscript, onEnd } = {}) =>
+  new Promise((resolve, reject) => {
+    const tell = (fn, value) => {
+      try {
+        fn?.(value);
+      } catch (error) {
+        report("startLive", "a callback", error);
+      }
+    };
+    const refuse = (why) => {
+      tell(onEnd, new Error(why));
+      reject(new Error(why));
+    };
+    if (!sdpOffer) return refuse("there is no sdpOffer");
+    if (speaking) return refuse("a live session is active already");
+    const id = Date.now() * 1000 + ++asked;
+    let seen = 0;
+    let answered = false;
+    let over;
+    const ended = new Promise((done) => (over = done));
+    const stop = async () => {
+      if (speaking === id) act("live_stop", { id });
+      await ended;
+    };
+    const look = () => {
+      let all;
+      try {
+        all = readFileSync(eventsFile(), "utf8");
+      } catch {
+        return;
+      }
+      const lines = all.split("\n").slice(0, -1);
+      for (const line of lines.slice(seen)) {
+        const m = JSON.parse(line);
+        if (m.id !== id) continue;
+        if (m.sdpAnswer !== undefined) {
+          answered = true;
+          resolve({ sdpAnswer: m.sdpAnswer, stop });
+        } else if (m.phase !== undefined) tell(onPhase, m.phase);
+        else if (m.transcript !== undefined) tell(onTranscript, m.transcript);
+        else if (m.end !== undefined) {
+          clearInterval(timer);
+          speaking = undefined;
+          over();
+          const error = m.end === null ? undefined : new Error(m.end);
+          tell(onEnd, error);
+          if (!answered) reject(error ?? new Error("the call ended before it began"));
+        }
+      }
+      seen = lines.length;
+    };
+    speaking = id;
+    const timer = setInterval(look, 50);
+    act("live_start", { id, sdpOffer, voice, instructions });
+  });
+
+// `ctx.sessionModes`: the chat does the change once the module hands back.
+const sessionModes = {
+  getState: () => ({ ...state().modes, goalObjective: state().goal || undefined }),
+  set: async (request) => {
+    const { mode, action } = request ?? {};
+    const refuse = (code, message) => ({ ok: false, code, message, state: sessionModes.getState() });
+    if (!state().modeControl) return refuse("disabled", "extensionHandlers.modeControl is off");
+    if ((mode === "plan" && !state().planOn) || (mode === "goal" && !state().goalOn))
+      return refuse("disabled", `${mode}.enabled is off`);
+    const goalOnly = mode === "goal" && (action === "pause" || action === "resume");
+    const known =
+      ["plan", "vibe", "goal", "loop"].includes(mode) &&
+      (action === "enter" || action === (mode === "goal" ? "drop" : "exit") || goalOnly);
+    const lacks = action === "enter" && mode === "goal" && !request.objective;
+    const condition = request?.condition;
+    if (
+      condition !== undefined &&
+      !(typeof condition?.command === "string" && condition.command && typeof condition.until === "boolean")
+    )
+      return refuse("invalid_request", "Loop condition needs a non-empty `command` and a boolean `until`.");
+    if (!known || lacks)
+      return refuse("invalid_request", "not a transition this program can make");
+    const now = state();
+    if (goalOnly && now.modes.goal === "inactive") return refuse("conflict", "there is no goal");
+    // Plan mode and a goal keep each other out.
+    const other = mode === "goal" ? "plan" : mode === "plan" ? "goal" : "";
+    if (other && (action === "enter" || action === "resume") && now.modes[other] !== "inactive")
+      return refuse("conflict", `${other} mode is on`);
+    const next = action === "pause" ? "paused" : action === "enter" || goalOnly ? "active" : "inactive";
+    const anew = mode === "goal" || (mode === "loop" && condition !== undefined);
+    const changed = now.modes[mode] !== next || (anew && action === "enter");
+    if (changed) {
+      now.modes[mode] = next;
+      writeFileSync(join(hello.desk, "ext-state.json"), JSON.stringify(now));
+      act("later", { what: "mode", text: JSON.stringify(request) });
+    }
+    return { ok: true, changed };
+  },
+};
+
+const context = (who, signal) => ({
+  ui,
+  get sessionModes() {
+    return state().screen ? sessionModes : undefined;
+  },
+  get startLive() {
+    return state().screen ? startLive : undefined;
+  },
+  get mode() {
+    return state().screen ? "tui" : "print";
+  },
+  get hasUI() {
+    return Boolean(state().hasUI);
+  },
+  get cwd() {
+    return state().cwd;
+  },
+  get model() {
+    return modelNow();
+  },
+  models,
+  modelRegistry: { getAll: modelList, getAvailable: modelList, find: (p, id) => findModel(`${p}/${id}`) },
+  sessionManager,
+  signal,
+  agent: hello.agent ?? { kind: "main", id: "main", name: "main", depth: 0 },
+  getContextUsage: () => {
+    const s = state();
+    return {
+      tokens: s.contextTokens,
+      contextWindow: s.contextWindow,
+      percent: s.contextWindow ? (100 * s.contextTokens) / s.contextWindow : 0,
+    };
+  },
+  getSystemPrompt: () => state().systemPrompt,
+  isProjectTrusted: () => true,
+  isIdle: () => Boolean(state().idle),
+  hasPendingMessages: () => Boolean(state().pending),
+  waitForIdle: async () => {},
+  abort: () => act("later", { what: "abort" }),
+  shutdown: () => act("later", { what: "shutdown" }),
+  reload: async () => act("later", { what: "typed", text: "/restart" }),
+  newSession: async () => act("later", { what: "typed", text: "/new" }),
+  switchSession: async (path) => {
+    const parts = String(path).split("/").filter(Boolean);
+    const name = parts.at(-1)?.endsWith(".jsonl") ? parts.at(-2) : parts.at(-1);
+    act("later", { what: "typed", text: `/resume ${name}` });
+    return { cancelled: false };
+  },
+  // Entries come in pairs, a question and its answer.
+  branch: async (entryId) => {
+    const question = Math.ceil(Number(String(entryId).slice(1)) / 2);
+    act("later", { what: "typed", text: `/back ${question}` });
+    return { cancelled: false };
+  },
+  navigateTree: async (entryId) => {
+    const question = Math.ceil(Number(String(entryId).slice(1)) / 2);
+    act("later", { what: "typed", text: `/tree ${question}` });
+    return { cancelled: false };
+  },
+  compact: async (given) => {
+    const how = typeof given === "string" ? given : (given?.customInstructions ?? "");
+    act("later", { what: "command", text: `/compact ${how}`.trim() });
+  },
+  resolveToolApproval: (id, answer) => {
+    if (!approvals.has(id) || !["once", "session", "deny"].includes(answer)) return false;
+    approvals.delete(id);
+    act("approval", { id, answer });
+    return true;
+  },
+  getPendingToolApprovals: () => [...approvals.values()],
+  getPendingPlanReview: () => [...reviews.values()].at(-1),
+  resolvePlanReview: (reviewId, choice, input) => {
+    const review = reviews.get(reviewId);
+    if (!review || !review.options.some((o) => o.id === choice)) return false;
+    if (choice === "refine" && !input?.feedback) return false;
+    reviews.delete(reviewId);
+    act("plan", { id: reviewId, choice, feedback: input?.feedback ?? "" });
+    return true;
+  },
+  openPlanReview: async () => {
+    if (state().planning !== true) return false;
+    act("later", { what: "typed", text: "/plan-review" });
+    return true;
+  },
+  setInterval: later(setInterval, who),
+  setTimeout: later(setTimeout, who),
+  clearTimer: (timer) => {
+    clearTimeout(timer);
+    timers.delete(timer);
+  },
+});
+
+const exec = (command, args = [], options = {}) =>
+  new Promise((done) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd ?? state().cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      signal: options.signal,
+      timeout: options.timeout,
+    });
+    let stdout = "",
+      stderr = "";
+    child.stdout.on("data", (x) => (stdout += x));
+    child.stderr.on("data", (x) => (stderr += x));
+    child.on("error", (error) => done({ stdout, stderr: stderr + why(error), code: 1, killed: false }));
+    child.on("close", (code, sig) => done({ stdout, stderr, code: code ?? 1, killed: Boolean(sig) }));
+  });
+
+const deliver = (message, options = {}) => {
+  const m =
+    typeof message === "object" && message ? message : { customType: "note", content: String(message) };
+  let shown = "";
+  if (m.display) {
+    shown = text(m.content);
+    const render = renderers.get(m.customType);
+    if (render) {
+      try {
+        measure();
+        const made = render(m, { expanded: false }, tui.theme);
+        if (made !== undefined) shown = tui.paint(made, tui.screenSize.columns).join("\n");
+      } catch (error) {
+        report(m.customType, "its message renderer", error);
+      }
+    }
+  }
+  act("message", {
+    content: m.excludeFromContext ? "" : text(m.content),
+    shown,
+    turn: Boolean(options.triggerTurn),
+    steer: options.deliverAs !== "nextTurn",
+  });
+};
+
+let loading = true;
+const api = (who) => {
+  const running = (what) => {
+    if (loading) throw new Error(`${what} cannot be called while extensions load`);
+  };
+  const all = () => state().allTools ?? [];
+  return {
+    zod: z,
+    z,
+    typebox: { Type },
+    pi: HOST,
+    logger: { error: console.error, warn: console.error, info: console.error, debug: () => {} },
+    events: {
+      on: (name, fn) => events.set(name, [...(events.get(name) ?? []), fn]),
+      emit: (name, data) => {
+        for (const fn of events.get(name) ?? []) {
+          try {
+            Promise.resolve(fn(data)).catch((error) => report(who, name, error));
+          } catch (error) {
+            report(who, name, error);
+          }
+        }
+      },
+    },
+    setLabel: () => {},
+    on: (name, fn) => {
+      handlers.set(name, [...(handlers.get(name) ?? []), { fn, who }]);
+      changed();
+    },
+    registerTool: (def) => {
+      if (!def?.name || typeof def.execute !== "function")
+        throw new Error("a tool needs a name and execute");
+      tools.set(def.name, { def, who });
+      changed();
+    },
+    registerAssistantTextRenderer: (render) => {
+      if (typeof render !== "function") throw new Error("an assistant text renderer is a function");
+      textRenderers.push({ render, who, failed: false });
+      changed();
+    },
+    registerTranscriptPresenter: (present) => {
+      if (typeof present !== "function") throw new Error("a transcript presenter is a function");
+      const entry = { present, who, failed: false };
+      presenters.push(entry);
+      changed();
+      return () => {
+        const at = presenters.indexOf(entry);
+        if (at >= 0) presenters.splice(at, 1);
+        changed();
+      };
+    },
+    registerCommand: (name, def) => {
+      commands.set(name, { ...def, who });
+      changed();
+    },
+    registerLinkScheme: (name) => {
+      const scheme = String(name).toLowerCase();
+      if (!/^[a-z][a-z0-9+.-]+$/.test(scheme) || RESERVED.has(scheme)) throw new Error(`the scheme ${name} cannot be claimed`);
+      if (!linkSchemes.has(scheme)) linkSchemes.set(scheme, who);
+      changed();
+    },
+    registerShortcut: (chord, def) => {
+      shortcuts.set(chord.toLowerCase().replaceAll("+", "-"), { ...def, who });
+      changed();
+    },
+    registerFlag: (name, def = {}) => {
+      const given = hello.flags?.[name];
+      const value =
+        given === undefined ? def.default : def.type === "boolean" ? given !== "false" : given;
+      flags.set(name, value);
+    },
+    getFlag: (name) => flags.get(name),
+    registerComposerShape: (shape) => {
+      if (shape?.id && !BUILT_IN_SHAPES.includes(shape.id)) shapes.set(shape.id, shape);
+    },
+    registerProvider: (name, config) => {
+      providers.set(name, config);
+      changed();
+    },
+    unregisterProvider: (name) => {
+      providers.delete(name);
+      changed();
+    },
+    registerTodoBackend: (backend) => {
+      if (typeof backend?.replace !== "function" || !/^[\w.-]+$/.test(backend.id) || backend.id === "native")
+        throw new Error("a todo backend needs an id and replace");
+      if (!backends.has(backend.id)) backends.set(backend.id, { ...backend, who });
+      changed();
+    },
+    registerMessageRenderer: (type, render) => renderers.set(type, render),
+    sendMessage: (message, options) => {
+      running("sendMessage");
+      deliver(message, options);
+    },
+    sendUserMessage: (content, options) => {
+      running("sendUserMessage");
+      act("say_user", { content: text(content), steer: options?.deliverAs !== "nextTurn" });
+    },
+    appendEntry: (customType, data) => {
+      running("appendEntry");
+      saved.push({ customType, data });
+      act("entry", { entry: JSON.stringify({ customType, data }) });
+    },
+    exec,
+    getActiveTools: () => {
+      running("getActiveTools");
+      return active();
+    },
+    getAllTools: () => {
+      running("getAllTools");
+      return all();
+    },
+    setActiveTools: async (names) => {
+      running("setActiveTools");
+      chosen = [...names];
+      act("active", { names: JSON.stringify(chosen) });
+    },
+    getCommands: () => [
+      ...(state().commands ?? []),
+      ...[...commands].map(([name, c]) => ({ name, description: c.description ?? "", source: "extension" })),
+    ],
+    getSessionName: () => state().sessionName || undefined,
+    setSessionName: async (name) => act("later", { what: "name", text: String(name) }),
+    setModel: async (model) => {
+      const spec = typeof model === "string" ? model : model.provider && providers.has(model.provider) ? `${model.provider}/${model.id}` : model.id;
+      act("later", { what: "command", text: `/model ${spec}` });
+      return true;
+    },
+    getThinkingLevel: () => state().thinking || undefined,
+    setThinkingLevel: (level) => act("later", { what: "command", text: `/think ${level}` }),
+  };
+};
+let chosen;
+const active = () =>
+  chosen ?? read("ext-active.json", null) ?? (state().allTools ?? []).map((t) => t.name);
+
+// Which files a source stands for.
+const INDEX = ["index.ts", "index.tsx", "index.js", "index.jsx", "index.mjs", "index.cjs"];
+const manifest = (dir) => {
+  try {
+    const p = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    const list = (p.omp ?? p.pi)?.extensions;
+    return list?.length ? list.map((e) => join(dir, e)).filter(existsSync) : null;
+  } catch {
+    return null;
+  }
+};
+const entryOf = (dir) => manifest(dir) ?? INDEX.map((n) => join(dir, n)).filter(existsSync).slice(0, 1);
+const expand = (path) => {
+  if (!statSync(path).isDirectory()) return [path];
+  const own = entryOf(path);
+  if (own.length) return own;
+  return readdirSync(path)
+    .filter((name) => !name.startsWith("."))
+    .sort()
+    .flatMap((name) => {
+      const at = join(path, name);
+      if (statSync(at).isDirectory()) return entryOf(at);
+      return /(?<!\.d)\.[tj]sx?$/.test(name) ? [at] : [];
+    });
+};
+
+// What an extension is called: its file, or its folder for an index.
+const calledAs = (path) => {
+  const file = basename(path).replace(/[.][tj]sx?$/, "");
+  return file === "index" ? basename(dirname(path)) : file;
+};
+
+const load = async () => {
+  const off = new Set(hello.off ?? []);
+  const seen = new Set();
+  const loaded = [];
+  const failed = [];
+  measure();
+  Object.assign(process.env, hello.env ?? {});
+  for (const given of hello.sources) {
+    const kind = /^(tool|command):/.exec(given)?.[1] ?? "";
+    const source = kind ? given.slice(kind.length + 1) : given;
+    let paths = [];
+    try {
+      paths = kind ? [source] : expand(source).filter((path) => !off.has(calledAs(path)));
+    } catch (error) {
+      report(source, "finding it", error);
+      failed.push(source);
+    }
+    for (const path of paths) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      send({ alive: path });
+      try {
+        if (/\.[tj]sx$/.test(path) && !process.versions.bun) throw new Error("JSX needs bun: Node cannot read it");
+        const module = await within(import(pathToFileURL(path).href));
+        const factory = typeof module === "function" ? module : module.default;
+        if (typeof factory !== "function") throw new Error("it has no default function");
+        if (kind === "tool") await customTools(factory, path);
+        else if (kind === "command") await customCommand(factory, path);
+        else await within(factory(api(path)));
+        loaded.push(path);
+      } catch (error) {
+        report(path, "loading it", error);
+        failed.push(path);
+      }
+    }
+  }
+  for (const [name, config] of providers) {
+    if (!config.fetchDynamicModels) continue;
+    send({ alive: name });
+    try {
+      const key = (config.apiKey && process.env[config.apiKey]) || config.apiKey;
+      const rows = await within(config.fetchDynamicModels(key), 15000);
+      const known = new Set((rows ?? []).map((m) => m.id));
+      if (rows) config.models = [...rows, ...(config.models ?? []).filter((m) => !known.has(m.id))];
+    } catch (error) {
+      report(name, "fetching its models", error);
+    }
+  }
+  saved.push(...linesOf("ext-entries.jsonl"));
+  loading = false;
+  told = true;
+  return { ...registry(), loaded, failed };
+};
+
+// What a custom tool or command module is given.
+const hostFor = (path) => ({
+  ...api(path),
+  get cwd() {
+    return state().cwd;
+  },
+  get hasUI() {
+    return Boolean(state().hasUI);
+  },
+  ui,
+});
+
+/** A custom tool module: its factory gives a tool or several. */
+const customTools = async (factory, path) => {
+  const made = await within(factory(hostFor(path)));
+  for (const t of [made].flat()) {
+    if (!t?.name || typeof t.execute !== "function") throw new Error("a tool needs a name and execute");
+    if (tools.has(t.name)) throw new Error(`there is a tool ${t.name} already`);
+    // Their words come in another order than those of an extension's tool.
+    const def = { ...t, execute: (id, params, signal, update, ctx) => t.execute(id, params, update, ctx, signal) };
+    tools.set(t.name, { def, who: path });
+    if (t.onSession)
+      for (const [event, reason] of [["session_start", "start"], ["session_shutdown", "shutdown"]])
+        handlers.set(event, [...(handlers.get(event) ?? []), { fn: (e, ctx) => t.onSession({ reason }, ctx), who: path }]);
+  }
+};
+
+/** A command module: what its `execute` gives back is asked of the model. */
+const customCommand = async (factory, path) => {
+  const made = await within(factory(hostFor(path)));
+  for (const c of [made].flat()) {
+    if (!c?.name || typeof c.execute !== "function") throw new Error("a command needs a name and execute");
+    const handler = async (args, ctx) => {
+      const said = await c.execute(String(args).split(/\s+/).filter(Boolean), ctx);
+      if (typeof said === "string" && said) act("say_user", { content: said, steer: true });
+    };
+    commands.set(c.name, { description: c.description, handler, who: path });
+  }
+};
+
+// Conversation messages, as omp has them and as the model's server does.
+const toOmp = (m) => {
+  if (m.role === "tool")
+    return { role: "toolResult", toolCallId: m.tool_call_id, content: [{ type: "text", text: text(m.content) }] };
+  if (m.role !== "assistant") return { role: m.role, content: m.content };
+  return {
+    role: "assistant",
+    content: [
+      ...(m.content ? [{ type: "text", text: text(m.content) }] : []),
+      ...(m.tool_calls ?? []).map((c) => ({
+        type: "toolCall",
+        id: c.id,
+        name: c.function.name,
+        arguments: JSON.parse(c.function.arguments || "{}"),
+      })),
+    ],
+  };
+};
+const fromOmp = (m) => {
+  if (m.role === "toolResult") return { role: "tool", tool_call_id: m.toolCallId, content: text(m.content) };
+  if (m.role === "assistant") {
+    const list = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content }];
+    const calls = list
+      .filter((c) => c.type === "toolCall")
+      .map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.arguments) } }));
+    return {
+      role: "assistant",
+      content: list.filter((c) => c.type === "text").map((c) => c.text).join(""),
+      ...(calls.length ? { tool_calls: calls } : {}),
+    };
+  }
+  const role = m.role === "system" ? "system" : "user";
+  return { role, content: typeof m.content === "string" ? m.content : text(m.content) };
+};
+
+// How the answers of several handlers of one event go together.
+const joined = (list) => [...new Set(list.map((c) => c.trim()).filter(Boolean))].join("\n\n");
+const dispatch = async (name, event, ctxSignal) => {
+  const result = {};
+  const extra = [];
+  const messages = [];
+  let original;
+  if (name === "context") {
+    original = new Map();
+    event.messages = event.messages.map((raw) => {
+      const made = toOmp(JSON.parse(raw));
+      original.set(made, [raw, JSON.stringify(made)]);
+      return made;
+    });
+  }
+  if (name === "agent_end") event.messages = event.messages.map((raw) => toOmp(JSON.parse(raw)));
+  if (name === "before_agent_start") event.systemPrompt = [event.systemPrompt];
+  for (const { fn, who } of handlers.get(name) ?? []) {
+    // A link goes to the one that claimed its scheme, which may take its time.
+    if (name === "link_activate" && linkSchemes.get(event.scheme) !== who) continue;
+    send({ alive: name });
+    let r;
+    try {
+      const signal = event.signal ?? ctxSignal;
+      r = await within(fn({ type: name, ...event, signal }, context(who, signal)), name === "session_shutdown" ? 2000 : name === "link_activate" ? 600000 : name === "tool_call" ? (hello.toolCallMs ?? BUDGET) : BUDGET);
+    } catch (error) {
+      report(who, `its ${name} handler`, error);
+      // A guard that breaks must not let the call through.
+      if (name === "tool_call") return { block: true, reason: `the extension ${who} failed: ${why(error)}` };
+      continue;
+    }
+    if (!r) continue;
+    if (r.additionalContext) extra.push(String(r.additionalContext));
+    if (name === "tool_call") {
+      if (r.block) return { block: true, reason: r.reason ?? "Blocked by an extension" };
+      if (r.input) result.input = event.input = r.input;
+    } else if (name === "tool_result") {
+      if (r.content) result.content = text((event.content = r.content));
+      if (r.details !== undefined) event.details = r.details;
+      if (r.isError !== undefined) result.isError = event.isError = r.isError;
+    } else if (name === "input") {
+      if (r.handled) return { handled: true };
+      if (r.text !== undefined) result.text = event.text = r.text;
+    } else if (name === "before_agent_start") {
+      if (r.systemPrompt !== undefined) {
+        event.systemPrompt = [r.systemPrompt].flat();
+        result.systemPrompt = event.systemPrompt.join("\n\n");
+      }
+      if (r.message) messages.push(text(r.message.content));
+    } else if (name === "context") {
+      if (r.messages) event.messages = r.messages;
+    } else if (name === "assistant_message") {
+      if (r.content) {
+        event.message.content = r.content;
+        result.content = text(r.content);
+      }
+    } else if (name === "cache_warming_decision") {
+      if (r.action) result.action = r.action;
+    } else if (name === "session_stop") {
+      if (r.decision === "block") {
+        result.block = true;
+        result.reason = r.reason ?? "An extension says this is not finished";
+      } else if (r.continue) result.more = true;
+    } else if (name === "before_provider_request") {
+      result.payload = event.payload = r;
+    } else if (name === "session.compacting") {
+      if (r.context) result.context = [...(result.context ?? []), ...[r.context].flat()];
+      if (r.prompt) result.prompt = r.prompt;
+    } else if (name === "user_bash") {
+      if (r.result) return { result: r.result };
+    } else if (name === "before_subagent_spawn") {
+      if (r.block) return { block: true, reason: r.reason ?? "Blocked by an extension" };
+      if (r.model) result.model = [r.model].flat()[0];
+    } else if (r.cancel) return { cancel: true };
+    else if (r.compaction?.summary) result.summary = r.compaction.summary;
+    else if (r.summary?.summary) result.summary = r.summary.summary;
+  }
+  if (name === "context") {
+    result.messages = event.messages.map((m) => {
+      const [raw, before] = original.get(m) ?? [];
+      return before === JSON.stringify(m) ? raw : JSON.stringify(fromOmp(m));
+    });
+  }
+  if (extra.length) result.additionalContext = joined(extra);
+  if (messages.length) result.message = joined(messages);
+  return result;
+};
+
+const running = new Map();
+const details = new Map();
+const tool = async ({ name, callId, params }, signal) => {
+  const { def, who } = tools.get(name) ?? {};
+  if (!def) return { text: `the extension that had ${name} is gone`, isError: true };
+  const withDefaults = { ...params };
+  for (const [key, p] of Object.entries(schema(def.parameters).properties ?? {}))
+    if (withDefaults[key] === undefined && p.default !== undefined) withDefaults[key] = p.default;
+  const update = (partial) => {
+    send({ alive: name });
+    void dispatch("tool_execution_update", { toolCallId: callId, toolName: name, partialResult: partial });
+  };
+  const ctx = context(who, signal);
+  const extra = [];
+  ctx.addAdditionalContext = (c) => extra.push(c);
+  const rendered = (how, ...words) => {
+    if (!def[how]) return;
+    try {
+      measure();
+      const made = def[how](...words);
+      const lines = made === undefined ? [] : tui.paint(made, tui.screenSize.columns);
+      if (lines.length) act("message", { content: "", shown: lines.join("\n") });
+    } catch (error) {
+      report(who, `its ${how}`, error);
+    }
+  };
+  rendered("renderCall", withDefaults, { expanded: false, isPartial: false }, tui.theme);
+  try {
+    const r = await def.execute(callId, withDefaults, signal, update, ctx);
+    rendered("renderResult", r, { expanded: false, isPartial: false }, tui.theme, withDefaults);
+    details.set(callId, r?.details);
+    return { text: text(r?.content), isError: Boolean(r?.isError), additionalContext: joined(extra) };
+  } catch (error) {
+    return { text: why(error), isError: true, additionalContext: joined(extra) };
+  }
+};
+const command = async ({ name, args, chord }, signal) => {
+  const c = chord ? shortcuts.get(chord) : commands.get(name);
+  if (!c) return { missing: true };
+  try {
+    await c.handler(...(chord ? [context(c.who, signal)] : [args, context(c.who, signal)]));
+  } catch (error) {
+    report(c.who, chord ?? `/${name}`, error);
+  }
+  return {};
+};
+const todo = async ({ backend: id, phases }) => {
+  const backend = backends.get(id);
+  if (!backend) return { error: `no extension has the todo backend ${id}` };
+  const ctx = context(backend.who);
+  try {
+    if (backend.apply) {
+      const r = await within(backend.apply(phases, ctx), 10000);
+      if (r?.block)
+        return { block: `Todo backend "${id}" did not accept this change: ${String(r.reason).replace(/\s+/g, " ")}` };
+    }
+    await within(backend.replace(phases, ctx));
+  } catch (error) {
+    report(backend.who, "its todo backend", error);
+    if (backend.apply) return { block: `Todo backend "${id}" failed: ${why(error)}` };
+  }
+  return {};
+};
+const stream = async ({ id, provider, model, context: given }, signal) => {
+  const config = providers.get(provider);
+  const messages = given.messages.map((raw) => JSON.parse(raw));
+  const system = messages[0]?.role === "system" ? messages.shift().content : "";
+  const stream = config.streamSimple(
+    { id: model, provider, api: config.api, baseUrl: config.baseUrl },
+    {
+      systemPrompt: [system],
+      messages: messages.map(toOmp),
+      tools: given.tools.map((t) => t.function),
+    },
+    { signal, cwd: state().cwd, sessionId: state().sessionId, apiKey: config.apiKey },
+  );
+  let said = "",
+    thought = "",
+    last;
+  const calls = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      said += event.delta;
+      send({ delta: id, text: event.delta });
+    } else if (event.type === "thinking_delta") {
+      thought += event.delta;
+      send({ delta: id, thought: event.delta });
+    } else if (event.type === "toolcall_end") calls.push(event.toolCall);
+    else if (event.type === "done") last = event.message;
+    else if (event.type === "error") return { error: event.error?.errorMessage ?? "the provider failed" };
+  }
+  for (const part of last?.content ?? []) {
+    if (part.type === "text" && !said) send({ delta: id, text: (said = part.text) });
+    if (part.type === "toolCall" && !calls.some((c) => c.id === part.id)) calls.push(part);
+  }
+  return {
+    said,
+    thought,
+    calls: calls.map((c) => ({ id: c.id, name: c.name, arguments: JSON.stringify(c.arguments ?? {}) })),
+    input: last?.usage?.input ?? 0,
+    output: last?.usage?.output ?? 0,
+    cached: last?.usage?.cacheRead ?? 0,
+  };
+};
+
+// The first presenter that answers for a block says how it is drawn.
+const spanned = (x) =>
+  String(Array.isArray(x) ? x.map((s) => s?.text ?? s ?? "").join("") : (x?.text ?? x ?? ""));
+// The blocks asked about, and what was answered, for `refreshTranscript`.
+const shownBlocks = new Map();
+
+// What a reply's block of text is drawn as; the stored reply keeps what was written.
+const rendered = ({ text, contentIndex, timestamp, streaming }) => {
+  for (const entry of textRenderers) {
+    try {
+      const message = { role: "assistant", timestamp, content: [{ type: "text", text }] };
+      const got = entry.render({ message, contentIndex, text, streaming });
+      if (typeof got === "string") text = got;
+    } catch (error) {
+      if (!entry.failed) report(entry.who, "its assistant text renderer", error);
+      entry.failed = true;
+    }
+  }
+  return { text };
+};
+
+const present = (block) => {
+  const got = presented(block);
+  shownBlocks.set(block.id, { block, answer: JSON.stringify(got) });
+  return got;
+};
+const presented = (block) => {
+  for (const entry of presenters) {
+    try {
+      const got = entry.present(block);
+      if (got === undefined) continue;
+      if (got === "full" || got === "compact" || got === "hidden") return { mode: got };
+      if (got?.compact)
+        return { mode: "compact", label: spanned(got.compact.label), rows: (got.compact.rows ?? []).map(spanned) };
+      throw new Error("a transcript presenter answered something it cannot");
+    } catch (error) {
+      if (!entry.failed) ui.notify(`transcript_presenter: ${error.message}`, "error");
+      entry.failed = true;
+      return { mode: "full" };
+    }
+  }
+  return {};
+};
+
+const work = async (message, signal) => {
+  switch (message.type) {
+    case "load":
+      if (message.again) return (hello = { ...hello, desk: message.desk }), {};
+      hello = message;
+      // The person's theme, or what the terminal says of its background.
+      tui.setTheme(hello.theme === "light" || (!hello.theme && /;(7|15)$/.test(process.env.COLORFGBG ?? "")) ? "light" : "dark");
+      return load();
+    case "event": {
+      const event = message.event ?? {};
+      if (message.name === "tool_result") {
+        event.details = details.get(event.toolCallId);
+        event.content = [{ type: "text", text: event.content }];
+      }
+      if (message.name === "tool_approval_requested") {
+        event.signal = signal;
+        approvals.set(event.approvalId, event);
+      }
+      if (message.name === "tool_approval_resolved") approvals.delete(event.approvalId);
+      if (message.name === "plan_review_requested") reviews.set(event.reviewId, event);
+      if (message.name === "plan_review_resolved") reviews.delete(event.reviewId);
+      if (message.name === "session_shutdown") for (const t of timers) clearTimeout(t);
+      return dispatch(message.name, event, signal);
+    }
+    case "tool":
+      return tool(message, signal);
+    case "command":
+      return command(message, signal);
+    case "todo":
+      return todo(message);
+    case "composer":
+      return composing(message);
+    case "present":
+      return present(message.block);
+    case "assistant_text":
+      return rendered(message);
+    case "stream":
+      return stream(message, signal);
+  }
+};
+
+createInterface({ input: process.stdin })
+  .on("line", async (line) => {
+    const message = JSON.parse(line);
+    if (message.type === "reply") return asks.get(message.ask)?.(message.value ?? undefined);
+    if (message.type === "suspended") return letGo?.();
+    if (message.type === "abort") return running.get(message.id)?.abort();
+    const stop = new AbortController();
+    running.set(message.id, stop);
+    let result;
+    try {
+      result = await work(message, stop.signal);
+    } catch (error) {
+      result = { error: why(error) };
+    }
+    running.delete(message.id);
+    send({ done: message.id, result: result ?? {} });
+  })
+  .on("close", () => process.exit(0));
+"#

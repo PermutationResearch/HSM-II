@@ -1,0 +1,80 @@
+namespace agent
+
+// `eval.tools.enabled`: a cell defines a tool (`@tool` in Python, `tool(fn)` in
+// JavaScript) and a helper calls it. The call runs in the cell's own kernel. The
+// kernel writes what the tool takes into a folder of its scratch and answers
+// the calls put there; the helper has them as tools of a server of the Model
+// Context Protocol, `cell`, which carries the calls over.
+
+/// The server between a helper and the folders of the kernels. The files of a
+/// kernel are written from inside the sandbox, so a link is not followed.
+priv const CELL_RELAY: str = r#"import sys,json,os,time,stat
+SPECS={s['name']:s for s in json.loads(sys.argv[1])}
+def ask(spec,args):
+    if not stat.S_ISDIR(os.lstat(spec['dir']).st_mode): raise OSError('the folder of the kernel is gone')
+    base=os.path.join(spec['dir'],'%d-%d'%(os.getpid(),time.monotonic_ns()))
+    fd=os.open(base+'.tmp',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'w') as f: json.dump({'name':spec['name'],'args':args},f)
+    os.rename(base+'.tmp',base+'.call')
+    until=time.monotonic()+600
+    while time.monotonic()<until:
+        try: fd=os.open(base+'.reply',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        except FileNotFoundError:
+            time.sleep(0.05); continue
+        with os.fdopen(fd,'rb') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise OSError('the answer is not a file')
+            said=json.loads(f.read(1<<20))
+        os.remove(base+'.reply')
+        return said
+    raise OSError('the cell did not answer; its kernel may have ended')
+for line in sys.stdin:
+    m=json.loads(line); i=m.get('id'); method=m.get('method')
+    if i is None: continue
+    if method=='initialize': result={'protocolVersion':'2025-06-18','capabilities':{'tools':{}},'serverInfo':{'name':'cell','version':'1'}}
+    elif method=='tools/list': result={'tools':[{k:s[k] for k in ('name','description','inputSchema')} for s in SPECS.values()]}
+    elif method=='tools/call':
+        try: said=ask(SPECS[m['params']['name']],m['params'].get('arguments') or {})
+        except (OSError,ValueError,KeyError) as e: said={'ok':False,'text':str(e)}
+        result={'content':[{'type':'text','text':said['text']}],'isError':not said['ok']}
+    else: result={}
+    print(json.dumps({'jsonrpc':'2.0','id':i,'result':result}),flush=True)
+"#
+
+@derive(std.Json)
+priv struct CellSpec { name: str, description: str = "", inputSchema: std.json.Value = .Null, dir: str = "" }
+
+/// What the named tools take, as the kernels wrote it; "" for no names.
+pub fn Shop.cell_specs(s: Shop, names: [str]) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if names.is_empty() { return "" }
+    if !knob_on(s.root, "eval", "tools.enabled", false) { fail Failed { why: "eval.tools.enabled is off" } }
+    let specs: Vec<CellSpec> = []
+    for name in names {
+        let found: Vec<CellSpec> = []
+        for language in ["py", "js"] {
+            let dir = std.path.join(s.scratch, "cell-tools-$language")
+            let path = std.path.join(dir, "$name.json")
+            let at = try std.sys.Fs.stat(path)
+            let .Ok(st) = at else { continue }
+            if !(st.kind is .File) || name.contains("/") { continue }
+            let spec = std.json.decode<CellSpec>(std.sys.Fs.read_text(path) ?? "") ?? continue
+            spec.name = name.clone()
+            spec.dir = dir.clone()
+            found.push(spec)
+        }
+        if found.is_empty() { fail Failed { why: "no cell has defined a tool called $name" } }
+        if found.len() > 1 { fail Failed { why: "both Python and JavaScript define a tool called $name" } }
+        specs.push(found[0].clone())
+    }
+    std.json.encode(specs)
+}
+
+/// The servers of a helper, with `cell` among them when it was given tools.
+pub fn cell_servers(desk: str, servers: str, specs: str) -> str needs { std.sys.Fs } fails { Failed } {
+    if specs.is_empty() { return servers.clone() }
+    let all = dig(std.json.Value.parse(std.sys.Fs.read_text(servers) ?? "") ?? std.json.Value.Null, ["mcpServers"])
+    let kept: Vec<str> = [ "${std.json.encode(n)}:${dig(all, [n.clone()]).encode()}" for n in names_in(all) if n != "cell" ]
+    kept.push("\"cell\":{\"command\":\"python3\",\"args\":[\"-I\",\"-c\",${std.json.encode(CELL_RELAY)},${std.json.encode(specs)}]}")
+    let path = std.path.join(desk, "mcp.json")
+    try { std.sys.Fs.write_atomic(path, "{\"mcpServers\":{${std.text.join(kept, ",")}}}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    path
+}

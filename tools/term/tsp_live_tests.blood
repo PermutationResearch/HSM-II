@@ -1,0 +1,76 @@
+namespace bterm
+
+test "TSP hello and acknowledgements are JSON replies" {
+    let .Some(hello) = bt_tsp_hello("{\"v\":[1,2]}", 88u64) else { assert false; return }
+    assert bt_tsp_hello("{\"v\":[2]}", 88u64) is .None
+    assert hello.kind == "r" && hello.body.contains("\"cols\":88")
+    assert bt_tsp_ack("box", 2).body.contains("\"s\":2")
+    assert bt_tsp_action("box", "ok", "press").body.contains("press")
+}
+
+test "listening flows accept updates and actions" {
+    assert bt_tsp_accepts("q", false)
+    assert !bt_tsp_accepts("u", false)
+    assert bt_tsp_accepts("u", true)
+    assert bt_tsp_update_ok("{\"ops\":[[\"replace\",\"main\"]]}")
+    assert !bt_tsp_update_ok("{\"ops\":[]}")
+}
+
+test "opted in flow acknowledges ordered replacements and commits only the last frame" {
+    let term = vt.Terminal.new(8u64, 40u64)
+    term.sink.tsp_listen(true)
+    term.feed_str("\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1]}\x1b\\")
+    term.feed_str("\x1b_tsp;o;{\"id\":\"report\",\"mode\":\"flow\",\"listen\":true}\x1b\\")
+    assert term.sink.tsp_interactive()
+    term.feed_str(bt_tsp_frame(BT_TSP_CARD))
+    let update = "\x1b_tsp;u;{\"sf\":\"report\",\"s\":2,\"ops\":[[\"replace\",\"main\",{\"id\":\"msg\",\"k\":\"text\",\"p\":{\"text\":\"Done\"}}]]}\x1b\\"
+    term.feed_str(update)
+    term.feed_str(update)
+    term.feed_str(BT_TSP_CLOSE)
+    assert !term.sink.tsp_interactive()
+    assert term.sink.tsp_pending.len() == 3u64
+    assert term.row_text(0u64) == "Done"
+    assert term.row_text(1u64) == ""
+    term.sink.tsp_listen(false)
+    assert term.sink.tsp_pending.is_empty()
+}
+
+test "TSP frames apply ordered tree edits atomically and preserve previous content on invalid operations" {
+    let t = vt.Terminal.new(8u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\",\"mode\":\"flow\",\"listen\":true}\x1b\\")
+    t.feed_str(bt_tsp_frame("{\"id\":\"main\",\"k\":\"col\"}"))
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":2,\"ops\":[[\"add\",\"status\",\"main\",null,$BT_TSP_CARD],[\"text\",\"result\",\"append\",\"!\"]]}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":3,\"ops\":[[\"text\",\"result\",\"replace\",\"broken\"],[\"del\",\"missing\"]]}\x1b\\")
+    assert t.sink.tsp_pending.len() == 2u64
+    t.feed_str(BT_TSP_CLOSE)
+    assert t.row_text(0u64) == "Build"
+    assert t.row_text(1u64) == "Passed!"
+}
+
+test "TSP moves subtrees and splices text only on UTF-16 boundaries" {
+    let t = vt.Terminal.new(8u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\",\"mode\":\"flow\"}\x1b\\")
+    t.feed_str(bt_tsp_frame("{\"id\":\"main\",\"k\":\"col\",\"c\":[$BT_TSP_CARD,{\"id\":\"note\",\"k\":\"text\",\"p\":{\"text\":\"A😀Z\"}}]}"))
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":2,\"ops\":[[\"splice\",\"note\",2,1,\"no\"]]}\x1b\\")
+    assert t.sink.tsp_pending.len() == 1u64
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":2,\"ops\":[[\"move\",\"status\",\"main\",null],[\"splice\",\"note\",1,2,\" to \"]]}\x1b\\")
+    t.feed_str(BT_TSP_CLOSE)
+    assert t.row_text(0u64) == "A to Z"
+    assert t.row_text(1u64) == "Build"
+    assert t.row_text(2u64) == "Passed"
+}
+
+test "Send Selection recognizes an empty omp dock before any terminal text" {
+    let term = vt.Terminal.new(8u64, 40u64)
+    term.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
+    assert !bt_agent_prompt(term) && !bt_agent_ready(term)
+    term.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"\",\"cursor\":0,\"chat\":false}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    assert bt_view_text(term).is_empty()
+    assert bt_agent_prompt(term) && bt_agent_ready(term)
+    term.feed_str("\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}\x1b\\")
+    assert !bt_agent_prompt(term) && !bt_agent_ready(term)
+    term.feed_str("legacy prompt")
+    assert !bt_agent_prompt(term) && bt_agent_ready(term)
+}

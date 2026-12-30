@@ -1,0 +1,81 @@
+namespace agent
+
+// Search through the search APIs of DeepSeek and Moonshot, and through the
+// search that OpenAI and Google run for a model of theirs.
+
+/// The key a chat uses, for an engine that was named.
+pub fn start_search_key(engine: str) -> str needs { std.sys.Env } {
+    match engine {
+        "deepseek" => env_key(["DEEPSEEK_API_KEY"]),
+        "moonshot" => env_key(["MOONSHOT_API_KEY"]),
+        "openai" => env_key(["OPENAI_API_KEY"]),
+        "gemini" => env_key(["GEMINI_API_KEY"]),
+        _ => "",
+    }
+}
+
+pub fn Shop.start_deepseek_search(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
+    let (base, near) = a.at("deepseek", "https://api.deepseek.com/v1")
+    let body = "{\"query\":${std.json.encode(a.query)},\"count\":${if a.n > 50 { 50 } else { a.n }}}"
+    let (_, text) = s.fetch("$base/tools/search", "$AS_JSON${head("Authorization", "Bearer $key")?}", body, near, a.seconds)?
+    for h in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["results"])) {
+        let url = text_at(h, "url")
+        if url.is_empty() { continue }
+        // The longer of its two texts, which is the one written for models.
+        let about = text_at(h, "summary")
+        if about.is_empty() { about = text_at(h, "snippet") }
+        f.hits.push(WebHit { title: text_at(h, "title"), url, about })
+    }
+}
+
+pub fn Shop.start_moonshot_search(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
+    let (base, near) = a.at("moonshot", "https://api.moonshot.ai/v1")
+    let body = "{\"text_query\":${std.json.encode(a.query)},\"limit\":${if a.n > 20 { 20 } else { a.n }}}"
+    let (_, text) = s.fetch("$base/tools/search", "$AS_JSON${head("Authorization", "Bearer $key")?}", body, near, a.seconds)?
+    for h in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["search_results"])) {
+        let url = text_at(h, "url")
+        if !url.is_empty() { f.hits.push(WebHit { title: text_at(h, "title"), url, about: text_at(h, "snippet") }) }
+    }
+}
+
+pub fn Shop.start_openai_search(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
+    let (base, near) = a.at("openai", "https://api.openai.com/v1")
+    let model = a.set.word("", "web", "model", "gpt-6-luna")
+    let live = (a.set.part("providers", "openaiExternalWebAccess") ?? std.json.Value.Null).as_bool() ?? true
+    let tool = "{\"type\":\"web_search\"${if live { "" } else { ",\"external_web_access\":false" }}}"
+    let body = "{\"model\":${std.json.encode(model)},\"input\":${std.json.encode(a.query)},\"tools\":[$tool]${tool_web_sampling(a.tune, "max_output_tokens", 0)}}"
+    let (_, text) = s.fetch("$base/responses", "$AS_JSON${head("Authorization", "Bearer $key")?}", body, near, a.seconds)?
+    let searched = false
+    for item in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["output"])) {
+        if text_at(item, "type") == "web_search_call" { searched = true }
+        for part in parts_of(dig(item, ["content"])) {
+            f.said.push(text_at(part, "text"))
+            for c in parts_of(dig(part, ["annotations"])) {
+                let url = text_at(c, "url")
+                if url.is_empty() || [h.url.clone() for h in f.hits].contains(url) { continue }
+                f.hits.push(WebHit { title: text_at(c, "title"), url, about: "" })
+            }
+        }
+    }
+    // Without a search the words are only what the model remembers.
+    if !searched { fail Failed { why: "it answered without searching" } }
+}
+
+pub fn Shop.start_gemini_search(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
+    let (base, near) = a.at("gemini", "https://generativelanguage.googleapis.com/v1beta")
+    let model = a.set.word("", "web", "model", "gemini-2.5-flash")
+    let body = "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":${std.json.encode(a.query)}}]}],\"tools\":[{\"google_search\":{}}]}"
+    let (_, text) = s.fetch("$base/models/$model:generateContent", "$AS_JSON${head("x-goog-api-key", key)?}", body, near, a.seconds)?
+    let grounded = false
+    for c in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["candidates"])) {
+        for part in parts_of(dig(c, ["content", "parts"])) { f.said.push(text_at(part, "text")) }
+        for g in parts_of(dig(c, ["groundingMetadata", "groundingChunks"])) {
+            let url = text_at(dig(g, ["web"]), "uri")
+            if url.is_empty() { continue }
+            grounded = true
+            f.hits.push(WebHit { title: text_at(dig(g, ["web"]), "title"), url, about: "" })
+        }
+        break
+    }
+    if !grounded { fail Failed { why: "it answered without searching" } }
+}

@@ -1,0 +1,52 @@
+/// Screen sharing extras: list displays, grab the pointer, and zoom the picture.
+namespace look
+
+priv struct ScreenView { display: u64 = 0, zoom: i64 = 100, grab: bool = false, x: i64 = 0, y: i64 = 0 }
+
+priv fn screen_displays(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(text) {
+        let t = line.trim()
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn screen_zoom(view: ScreenView, step: i64) -> ScreenView {
+    let next = view
+    next.zoom = std.num.clamp(view.zoom + step, 25, 400)
+    next
+}
+
+priv fn screen_map(view: ScreenView, col: u64, row: u64, cells: (u64, u64), pixels: (u64, u64)) -> (u64, u64) {
+    let zx = std.num.max(view.zoom, 1).to_u64()
+    // SGR coordinates start at 1. Aim at the center of each cell.
+    let x = (col * 2).saturating_sub(1) * pixels.0 * 100 / std.num.max(cells.0 * 2, 1) / zx + view.x.to_u64()
+    let y = (row * 2).saturating_sub(1) * pixels.1 * 100 / std.num.max(cells.1 * 2, 1) / zx + view.y.to_u64()
+    (std.num.min(x, pixels.0.saturating_sub(1)), std.num.min(y, pixels.1.saturating_sub(1)))
+}
+
+priv fn screen_grab_key(view: ScreenView) -> ScreenView {
+    let next = view
+    next.grab = !view.grab
+    next
+}
+
+priv fn list_displays(host: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    if host.starts_with("-") { fail Failed { why: "expected a host name" } }
+    let command = "if command -v system_profiler >/dev/null; then system_profiler SPDisplaysDataType; else xrandr --listmonitors; fi"
+    let text = if std.sys.Env.var("LOOK_DISPLAYS") is .Some(own) { ran([own.clone(), host.clone()]) }
+        else if host.is_empty() { ran(["/bin/sh", "-c", command]) }
+        else { ran(["ssh", "-o", "BatchMode=yes", "--", host.clone(), command]) }
+    let displays = screen_displays(text ?? "")
+    if displays.is_empty() { fail Failed { why: "could not list displays" } }
+    for display in displays { std.sys.Stdio.write_out("${plain(display)}\n")? }
+    0u8
+}
+
+priv fn screen_region(view: ScreenView, pixels: (u64, u64)) -> str {
+    if view.zoom == 100 { return "" }
+    let w = std.num.max(1, pixels.0 * 100 / view.zoom.to_u64())
+    let h = std.num.max(1, pixels.1 * 100 / view.zoom.to_u64())
+    "x=${(pixels.0 - w) / 2},y=${(pixels.1 - h) / 2},w=$w,h=$h,"
+}

@@ -1,0 +1,71 @@
+namespace agent
+
+// `archive.enabled`: `archive` in eval cells, to read what was asked before:
+// prompts, projects, past chats and their recaps. It changes nothing.
+
+/// With `archive.enabled`, keeps what a recap said beside its chat, for its
+/// owner alone and with secrets hidden. It goes when the chat is deleted, or
+/// when `gc` archives it.
+pub fn start_keep_recap(desk: str, root: str, said: str) needs { Machine } {
+    if !knob_on(root, "archive", "enabled", false) { return }
+    let file = std.path.join(desk, "recaps.txt")
+    let had = std.sys.Fs.read_text(file) ?? ""
+    let line = std.text.replace(hidden(veil_of(root).hide(said)), "\n", " ")
+    let _ = try write_secret(file, std.bytes.of_str("$had$line\n"))
+}
+
+pub fn Shop.start_archived(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
+    knob_on(s.root, "archive", "enabled", false) && s.may_use("eval")
+}
+
+/// What `eval` says of `archive`.
+pub const START_ARCHIVE_ABOUT: str = "\n`archive` in a cell reads past chats: `archive.prompts(query='', limit=20)`, `archive.projects()`, `archive.sessions(query='', limit=20)`, `archive.recaps(limit=20)` (in js, one object of the same names). Each gives one JSON object a line, newest first."
+
+/// The names of the chats, newest first.
+priv fn start_past() -> Vec<str> needs { Machine } {
+    let names: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(desk_of("")) ?? [] if e.name.starts_with("chat-")]
+    names.sort()
+    let out: Vec<str> = []
+    let k = names.len()
+    while k > 0 { k -= 1; out.push(names[k].clone()) }
+    out
+}
+
+pub fn Shop.start_archive(s: Shop, what: str, input: str) -> str needs { Machine } fails { Failed } {
+    if !s.start_archived() { fail Failed { why: "archive is off: set archive.enabled" } }
+    let asked = std.json.Value.parse(input) ?? std.json.Value.Null
+    let query = std.text.lower(text_at(asked, "query"))
+    let most = dig(asked, ["limit"]).as_u64() ?? 20
+    let out: Vec<str> = []
+    let roots: Vec<str> = []
+    for name in start_past() {
+        if out.len() >= most && what != "projects" { break }
+        let desk = desk_of(name)
+        let .Ok(kept) = try kept_of(name) else { continue }
+        match what {
+            "prompts" => {
+                let had = exchanges(name)
+                let k = had.len()
+                while k > 0 && out.len() < most {
+                    k -= 1
+                    if std.text.lower(had[k].asked).contains(query) { out.push("{\"session\":${std.json.encode(name)},\"prompt\":${std.json.encode(clip(had[k].asked, 2_000))}}") }
+                }
+            },
+            "projects" => if !roots.contains(kept.root) && out.len() < most {
+                roots.push(kept.root.clone())
+                out.push("{\"root\":${std.json.encode(kept.root)},\"latest\":${std.json.encode(name)}}")
+            },
+            "sessions" => {
+                let had = exchanges(name)
+                let first: str = if had.is_empty() { "" } else { clip(had[0].asked, 200) }
+                let one: str = "{\"session\":${std.json.encode(name)},\"root\":${std.json.encode(kept.root)},\"model\":${std.json.encode(kept.model)},\"turns\":${had.len()},\"first\":${std.json.encode(first)}}"
+                if std.text.lower(one).contains(query) { out.push(one) }
+            },
+            "recaps" => for line in std.text.lines(file_text(std.path.join(desk, "recaps.txt")) ?? "") {
+                if out.len() < most && !line.is_empty() { out.push("{\"session\":${std.json.encode(name)},\"recap\":${std.json.encode(line)}}") }
+            },
+            _ => fail Failed { why: "archive has prompts, projects, sessions and recaps" },
+        }
+    }
+    std.text.join(out, "\n")
+}

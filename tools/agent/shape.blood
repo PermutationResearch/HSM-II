@@ -1,0 +1,309 @@
+namespace agent
+
+// `ast_grep` and `ast_edit`, as omp's. Where `ast-grep` is installed it does
+// the matching, by the syntax tree; else code is matched piece by piece:
+// words, brackets and signs, whatever the spaces and line breaks.
+
+pub const TOOL_AST_GREP: str = r#",{"name":"ast_grep","description":"Find code by its shape. In `pat`, $NAME stands for one piece of the syntax and $$$NAME for any run of them; the same name stands for the same code; $_ and $$$ for anything. 50 matches a page.","inputSchema":{"type":"object","required":["pat"],"properties":{"pat":{"type":"string"},"path":{"type":"string","description":"File, folder or glob; several with `;` between them"},"lang":{"type":"string"},"skip":{"type":"integer"}}}}"#
+pub const TOOL_AST_EDIT: str = r#",{"name":"ast_edit","description":"Rewrite code by its shape: each op replaces what `pat` fits with `out`, in which $NAME and $$$NAME are what they stood for; an empty `out` deletes it. Nothing changes until you call `resolve`.","inputSchema":{"type":"object","required":["ops","paths"],"properties":{"ops":{"type":"array","items":{"type":"object","required":["pat","out"],"properties":{"pat":{"type":"string"},"out":{"type":"string"}}}},"paths":{"type":"array","items":{"type":"string"}}}}},{"name":"resolve","description":"Apply the rewrite that `ast_edit` proposed.","inputSchema":{"type":"object","required":["reason"],"properties":{"reason":{"type":"string","description":"One sentence: why"}}}},{"name":"reject","description":"Drop the rewrite that `ast_edit` proposed.","inputSchema":{"type":"object","required":["reason"],"properties":{"reason":{"type":"string"}}}}"#
+
+priv const TOOL_AST_PAGE: u64 = 50
+priv const TOOL_AST_PARSE: str = "without ast-grep installed, code is matched piece by piece, not by its syntax tree"
+
+@derive(std.Json)
+priv struct ToolAstGrep { pat: str, path: str = "", lang: str = "", skip: u64 = 0 }
+@derive(std.Json)
+priv struct ToolAstOp { pat: str, out: str = "" }
+@derive(std.Json)
+priv struct ToolAstEdit { ops: Vec<ToolAstOp>, paths: Vec<str> }
+
+/// Where a pattern fits: the bytes of one file, and what goes there instead.
+priv struct ToolHit { file: str, from: u64, to: u64, new: str = "", meta: str = "" }
+
+/// A word, a text in quotes, or one sign, and where it stands.
+priv struct Piece { from: u64, to: u64 }
+
+/// Splits code into pieces, without spaces and comments. It knows no language:
+/// `//` and `#` start a comment only where that is so in most.
+priv fn pieces(text: str, hash: bool) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let k: u64 = 0
+    while k < text.len() {
+        let b = text.byte(k)
+        if b <= 32 { k += 1; continue }
+        if hash && b == 35 || !hash && b == 47 && k + 1 < text.len() && text.byte(k + 1) == 47 { k = place(text, "\n", k) ?? text.len(); continue }
+        if !hash && b == 47 && k + 1 < text.len() && text.byte(k + 1) == 42 { k = (place(text, "*/", k + 2) ?? text.len()) + 2; continue }
+        let from = k
+        if b == 36 { while k < text.len() && text.byte(k) == 36 { k += 1 } }
+        if k < text.len() && letter(text.byte(k)) { while k < text.len() && letter(text.byte(k)) { k += 1 } } else if b == 34 || b == 39 || b == 96 {
+            // One quote alone, as in a Rust lifetime, is a sign.
+            let to = k + 1
+            while to < text.len() && text.byte(to) != b && (b == 96 || text.byte(to) != 10) { to += if text.byte(to) == 92 { 2 } else { 1 } }
+            k = if to < text.len() && text.byte(to) == b { to + 1 } else { k + 1 }
+        } else if k == from { k += 1 }
+        k = std.num.min(k, text.len())
+        while !std.text.is_char_boundary(text, k) { k += 1 }
+        out.push(Piece { from, to: k })
+    }
+    out
+}
+
+priv fn closer(b: u8) -> u8 { match b { 40u8 => 41u8, 91u8 => 93u8, 123u8 => 125u8, _ => 0u8 } }
+
+/// The piece after a bracket and all that is in it, or after a single piece.
+priv fn past_one(text: str, all: [Piece], k: u64) -> Option<u64> {
+    let first = text.byte(all[k].from)
+    if first == 41 || first == 93 || first == 125 { return .None }
+    if closer(first) == 0 { return .Some(k + 1) }
+    let deep: u64 = 0
+    for n in k..all.len() {
+        let b = text.byte(all[n].from)
+        if closer(b) != 0 { deep += 1 }
+        if b == 41 || b == 93 || b == 125 { deep -= 1; if deep == 0 { return .Some(n + 1) } }
+    }
+    .None
+}
+
+/// Whether the pattern fits from a piece on, and where that ends.
+priv fn fits_shape(text: str, all: [Piece], at: u64, pattern: str, want: [Piece], n: u64, mut got: std.Map<str, str>) -> Option<u64> {
+    if n == want.len() { return .Some(at) }
+    let w = pattern[want[n].from..want[n].to].clone()
+    if w.starts_with("$$$$$$") {
+        let k = at
+        while true {
+            let tried = got.clone()
+            if fits_shape(text, all, k, pattern, want, n + 1, mut tried) is .Some(end) {
+                got = tried
+                if w.len() > 3 { let _ = got.put(w, if k > at { text[all[at].from..all[k - 1].to].clone() } else { "" }) }
+                return .Some(end)
+            }
+            if k >= all.len() { return .None }
+            k = past_one(text, all, k) ?? return .None
+        }
+    }
+    if at >= all.len() { return .None }
+    if w.starts_with("$$") && w.len() > 1 {
+        let end = past_one(text, all, at) ?? return .None
+        let have = text[all[at].from..all[end - 1].to].clone()
+        if w[1..w.len()] != "_" {
+            if got.get_cloned(w) is .Some(before) && before != have { return .None }
+            let _ = got.put(w.clone(), have)
+        }
+        return fits_shape(text, all, end, pattern, want, n + 1, mut got)
+    }
+    if text[all[at].from..all[at].to] != w { return .None }
+    fits_shape(text, all, at + 1, pattern, want, n + 1, mut got)
+}
+
+priv fn filled_in(to: str, got: std.Map<str, str>) -> str {
+    let names = got.keys()
+    // The longest first, as $A is also the start of $AB and $$$A.
+    names.sort_by_key() { x => 1_000 - x.len() }
+    let out: str = ""
+    let k: u64 = 0
+    while k < to.len() {
+        let hit = false
+        for n in names {
+            if k + n.len() <= to.len() && std.text.is_char_boundary(to, k + n.len()) && to[k..k + n.len()] == n { out.push(got.get_cloned(n) ?? ""); k += n.len(); hit = true; break }
+        }
+        if hit { continue }
+        let end = k + 1
+        while !std.text.is_char_boundary(to, end) { end += 1 }
+        out.push(to[k..end])
+        k = end
+    }
+    out
+}
+
+/// The installed `ast-grep`, if any.
+priv fn Shop.tool_ast_program(s: Shop) -> str needs { Machine } fails { Failed } {
+    let ran = s.run(["/bin/bash", "-c", "command -v ast-grep || { sg --version 2>/dev/null | grep -q ast-grep && command -v sg; }"], 10)?
+    if ran.code == 0 { std.text.trim(ran.text).clone() } else { "" }
+}
+
+/// Where `pat` fits in the files, with `out` filled in for each.
+priv fn Shop.tool_ast_hits(s: Shop, program: str, pat: str, out: Option<str>, files: [str], lang: str) -> Vec<ToolHit> needs { Machine } fails { Failed } {
+    let hits: Vec<ToolHit> = []
+    if program.is_empty() {
+        let want = pieces(pat, false)
+        if want.is_empty() { fail Failed { why: "the pattern is empty" } }
+        if pat.starts_with("$$$$$$") { fail Failed { why: "$TOOL_AST_PARSE: a pattern starts with something that is always there" } }
+        for f in files {
+            let text = s.text_of(f) ?? continue
+            if text.contains("\u{FFFD}") || text.len() > 2_000_000 { continue }
+            let all = pieces(text, f.ends_with(".py") || f.ends_with(".rb") || f.ends_with(".sh"))
+            let k: u64 = 0
+            while k < all.len() {
+                let got: std.Map<str, str> = std.Map.new()
+                let end = fits_shape(text, all, k, pat, want, 0, mut got) ?? { k += 1; continue }
+                let names: Vec<str> = ["${std.text.replace(n, "$", "")}=${clip(got.get_cloned(n) ?? "", 80)}" for n in got.keys()]
+                names.sort_by_key() { x => x.clone() }
+                let meta = std.text.join(names, ", ")
+                hits.push(ToolHit { file: f.clone(), from: all[k].from, to: all[end - 1].to, new: match out { .Some(to) => filled_in(to, got), .None => "" }, meta })
+                k = std.num.max(end, k + 1)
+            }
+        }
+        return hits
+    }
+    let from: u64 = 0
+    while from < files.len() {
+        let words: Vec<str> = [program.clone(), "run", "--pattern", pat.clone(), "--json=compact"]
+        if out is .Some(to) { words.push("--rewrite"); words.push(to.clone()) }
+        if !lang.is_empty() { words.push("--lang"); words.push(lang.clone()) }
+        words.push("--")
+        let to = std.num.min(from + 500, files.len())
+        for f in files[from..to] { words.push(f.clone()) }
+        from = to
+        let ran = s.run(words, 60)?
+        let found = std.json.Value.parse(ran.text) ?? fail Failed { why: "ast-grep: ${clip(std.text.trim(ran.text), 500)}" }
+        for m in parts_of(found) {
+            let names: Vec<str> = []
+            for group in ["single", "multi"] {
+                if dig(m, ["metaVariables", group.clone()]) is .Object { keys, values } {
+                    for k in 0..keys.len() {
+                        let one = if group == "single" { text_at(values[k], "text") } else { std.text.join([text_at(x, "text") for x in parts_of(values[k])], " ") }
+                        if !keys[k].starts_with("secondary") { names.push("${keys[k]}=${clip(one, 80)}") }
+                    }
+                }
+            }
+            names.sort_by_key() { x => x.clone() }
+            let at = if out is .Some(_) { dig(m, ["replacementOffsets"]) } else { dig(m, ["range", "byteOffset"]) }
+            hits.push(ToolHit { file: text_at(m, "file"), from: dig(at, ["start"]).as_u64() ?? 0, to: dig(at, ["end"]).as_u64() ?? 0, new: text_at(m, "replacement"), meta: std.text.join(names, ", ") })
+        }
+    }
+    hits
+}
+
+priv fn Shop.tool_ast_files(s: Shop, paths: [str]) -> Vec<str> needs { Machine } fails { Failed } {
+    let out: Vec<str> = []
+    for p in paths {
+        for f in s.tool_files(p)? { if !out.contains(f) { out.push(f.clone()) } }
+    }
+    out
+}
+
+priv fn tool_line_of(text: str, at: u64) -> u64 {
+    let n: u64 = 1
+    for k in 0..std.num.min(at, text.len()) { if text.byte(k) == 10 { n += 1 } }
+    n
+}
+
+pub fn Shop.tool_ast_grep(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<ToolAstGrep>("ast_grep", input)?
+    let pat = std.text.trim(a.pat)
+    if pat.is_empty() { fail Failed { why: "ast_grep needs `pat`" } }
+    let files = s.tool_ast_files([a.path.clone()])?
+    // A `;` list of names and patterns: a name that is nowhere was mistyped.
+    for part in std.text.split(a.path, ";") {
+        let one = std.text.trim(part)
+        if one.is_empty() || one.contains("*") || one.contains("?") || one.contains("{") || one.contains("[") { continue }
+        if s.run(["/bin/test", "-e", one.clone()], 10)?.code != 0 { fail Failed { why: "Path not found: $one" } }
+    }
+    let program = s.tool_ast_program()?
+    let hits = s.tool_ast_hits(program, pat, .None, files, a.lang)?
+    if hits.is_empty() { return "No matches found${if program.is_empty() { " ($TOOL_AST_PARSE)" } else { "" }}" }
+    let hashed = s.edit_mode() == "hashline"
+    let out: str = ""
+    let open: str = ""
+    let text: str = ""
+    let to = std.num.min(a.skip + TOOL_AST_PAGE, hits.len())
+    for k in std.num.min(a.skip, hits.len())..to {
+        let h = hits[k].clone()
+        if h.file != open {
+            open = h.file.clone()
+            text = s.text_of(open)?
+            out.push(if hashed { "[$open#${file_tag(text)}]\n" } else { "# $open\n" })
+        }
+        let first = tool_line_of(text, h.from)
+        let last = tool_line_of(text, if h.to > h.from { h.to - 1 } else { h.from })
+        let lines = std.text.lines(text)
+        for n in first..last + 1 {
+            let mark = if n == first { "*" } else { " " }
+            out.push("$mark$n${if hashed { ":" } else { "|" }}${narrow(lines[n - 1], 512)}\n")
+        }
+        if hashed { s.saw(open, text, first, last) }
+        if !h.meta.is_empty() { out.push("meta: ${h.meta}\n") }
+    }
+    if to < hits.len() { out.push("Result limit reached; narrow path or use skip to page through results.") }
+    out
+}
+
+priv fn Shop.tool_proposal(s: Shop) -> str { std.path.join(s.scratch, ".ast-proposal") }
+
+/// The files as the ops would leave them, and a line for each change.
+priv fn Shop.tool_ast_made(s: Shop, a: ToolAstEdit) -> (Vec<(str, str)>, str, u64) needs { Machine } fails { Failed } {
+    let files = s.tool_ast_files(a.paths)?
+    let program = s.tool_ast_program()?
+    let made: Vec<(str, str)> = []
+    let shown: str = ""
+    let n: u64 = 0
+    let hashed = s.edit_mode() == "hashline"
+    for f in files {
+        let before = s.text_of(f) ?? continue
+        let text = before.clone()
+        let lines: str = ""
+        // Each op works on what the ones before it left.
+        for op in a.ops {
+            let hits: Vec<ToolHit> = []
+            if text == before {
+                hits = s.tool_ast_hits(program, op.pat, .Some(op.out.clone()), [f.clone()], "")?
+            } else {
+                hits = s.tool_ast_over(program, op, f, text)?
+            }
+            if hits.is_empty() { continue }
+            let next: str = ""
+            let at: u64 = 0
+            for h in hits {
+                if h.from < at { continue }
+                n += 1
+                let line = tool_line_of(text, h.from)
+                let above: Option<u64> = try std.text.rfind(text[0..h.from], "\n")
+                let col = h.from - (match above { .Some(p) => p + 1, .None => 0 }) + 1
+                let was = std.text.lines(text[h.from..h.to])
+                let now = std.text.lines(h.new)
+                lines.push("-$line${if hashed { ":" } else { ":$col " }}${clip(if was.is_empty() { "" } else { was[0].clone() }, 120)}\n+$line${if hashed { ":" } else { ":$col " }}${clip(if now.is_empty() { "" } else { now[0].clone() }, 120)}\n")
+                next.push("${text[at..h.from]}${h.new}")
+                at = h.to
+            }
+            next.push(text[at..text.len()])
+            text = next
+        }
+        if text == before { continue }
+        shown.push(if hashed { "[$f#${file_tag(before)}]\n$lines" } else { "# $f\n$lines" })
+        made.push((f.clone(), text))
+    }
+    (made, shown, n)
+}
+
+/// A later op over what an earlier one made of a file, which is not on disk.
+priv fn Shop.tool_ast_over(s: Shop, program: str, op: ToolAstOp, file: str, text: str) -> Vec<ToolHit> needs { Machine } fails { Failed } {
+    let copy = std.path.join(s.scratch, "ast-${std.path.file_name(file) ?? "file"}")
+    try { std.sys.Fs.write_atomic(copy, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $copy: ${kind.message()}" } }
+    s.tool_ast_hits(program, op.pat, .Some(op.out.clone()), [copy.clone()], "")?
+}
+
+pub fn Shop.tool_ast_edit(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<ToolAstEdit>("ast_edit", input)?
+    if a.ops.is_empty() || a.paths.is_empty() { fail Failed { why: "ast_edit needs `ops` and `paths`" } }
+    for k in 0..a.ops.len() {
+        if std.text.trim(a.ops[k].pat).is_empty() { fail Failed { why: "each op needs a `pat`" } }
+        for j in 0..k { if a.ops[j].pat == a.ops[k].pat { fail Failed { why: "two ops have the same pat: ${a.ops[k].pat}" } } }
+    }
+    let (made, shown, n) = s.tool_ast_made(a)?
+    if made.is_empty() { return "No replacements made" }
+    try { std.sys.Fs.write_atomic(s.tool_proposal(), std.json.encode(a))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot keep the proposal: ${kind.message()}" } }
+    "Staged as a proposal — files NOT modified yet. Call `resolve` with a one-sentence reason to apply, or `reject` to drop it.\n$shown$n replacements in ${made.len()} files"
+}
+
+/// `resolve` applies the proposal, `reject` drops it.
+pub fn Shop.tool_ast_resolve(s: Shop, apply: bool) -> str needs { Machine } fails { Failed } {
+    let kept = std.sys.Fs.read_text(s.tool_proposal()) ?? fail Failed { why: "nothing is waiting to be resolved" }
+    let _ = try std.sys.Fs.remove(s.tool_proposal())
+    if !apply { return "the proposal is dropped; nothing changed" }
+    let a = std.json.decode<ToolAstEdit>(kept) ?? fail Failed { why: "the proposal cannot be read" }
+    let (made, _, n) = s.tool_ast_made(a)?
+    if made.is_empty() { fail Failed { why: "the files changed since the preview: nothing fits any more" } }
+    let faults: str = ""
+    for x in made { s.put(x.0, x.1)?; faults.push(s.faults(x.0)) }
+    "$n changed in ${made.len()} files$faults"
+}

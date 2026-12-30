@@ -33,7 +33,7 @@ test "code, bold and headings" {
 }
 
 test "a code block keeps its lines as they are" {
-    assert painted(12, "```js x\nlet a  = 1 + 2 + 3\n  - b\n```\nend") == "  \u{1b}[36mlet a  = 1 + 2 + 3\u{1b}[39m\n  \u{1b}[36m  - b\u{1b}[39m\n  end\n"
+    assert painted(12, "```js x\nlet a  = 1 + 2 + 3\n  - b\n```\nend") == "  \u{1b}[34mlet\u{1b}[39m a  = \u{1b}[36m1\u{1b}[39m + \u{1b}[36m2\u{1b}[39m + \u{1b}[36m3\u{1b}[39m\n    - b\n  end\n"
 }
 
 test "a style that is never closed ends with its line" {
@@ -55,4 +55,12 @@ test "a table has its columns under each other, unless it does not fit" {
     let table = "a:\n\n| Name | n |\n|---|:--|\n| `漢字` x | 1 |\n| b | 22 |\n\nend"
     assert painted(60, table) == "  a:\n\n\u{1b}[1m  Name    n\u{1b}[22m\n  漢字 x  1\n  b       22\n\n  end\n"
     assert painted(9, "| Name | n |\n|---|---|\n| b | 22 |") == "  | Name | n |\n  |---|---|\n  | b | 22 |\n"
+}
+
+test "code has its colours, and a theme changes them" {
+    assert coloured("let a = \"x\" // no", "js") == "\u{1b}[34mlet\u{1b}[39m a = \u{1b}[32m\"x\"\u{1b}[39m \u{1b}[2m// no\u{1b}[22m"
+    assert coloured("fn a<'b>(n: 12)", "rust") == "\u{1b}[34mfn\u{1b}[39m a<'b>(n: \u{1b}[36m12\u{1b}[39m)"
+    assert coloured("+a", "diff") == "\u{1b}[32m+a\u{1b}[39m"
+    assert bare(coloured("é = 'ü\\'' # é", "python")) == "é = 'ü\\'' # é"
+    assert in_theme("\u{1b}[31ma\u{1b}[32mb", [("\u{1b}[31m", "\u{1b}[32m"), ("\u{1b}[32m", "\u{1b}[33m")]) == "\u{1b}[32ma\u{1b}[33mb"
 }

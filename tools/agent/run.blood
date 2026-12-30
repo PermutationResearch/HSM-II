@@ -12,6 +12,21 @@ pub struct Job {
     pub url: str
     /// Options for `e2b run`, if the check runs there.
     pub e2b: str
+    /// Another model that must agree, as ENGINE or ENGINE:MODEL, or empty.
+    pub second: str
+    pub helpers: u64
+    /// A file of MCP servers, or empty.
+    pub servers: str
+    pub think: str = ""
+    /// Folders to take along that Git ignores, and what to run before all else.
+    pub with: Vec<str> = []
+    pub prepare: str = ""
+    pub tidy: str = ""
+    /// Extensions given with `-e`, their flags, and whether to go on when one
+    /// does not load.
+    pub extensions: Vec<str> = []
+    pub flags: Vec<str> = []
+    pub allow_unloaded: bool = false
     /// This program's own path.
     pub me: str
 }
@@ -24,9 +39,20 @@ priv struct Opened { path: str = "" }
 @derive(std.Json)
 priv struct NewReply { checkout: Opened = Opened {} }
 
+/// The one installed beside this program first: another on the PATH may be of
+/// another version.
+pub fn checkout_bin() -> str needs { Machine } {
+    if std.sys.Env.var("CHECKOUT_BIN") is .Some(p) { return p }
+    let set = knob_word("", "ovnfs", "path", "")
+    if !set.is_empty() { return set }
+    let me = std.sys.Process.self_path() ?? ""
+    let beside = std.path.join(std.path.parent(me) ?? "", "checkout")
+    if !me.is_empty() && (std.sys.Fs.exists(beside) ?? false) { beside } else { "checkout" }
+}
+
 /// Runs the checkout program and gives back what it prints.
 pub fn checkout(words: [str]) -> str needs { Machine } fails { Failed } {
-    let cmd = std.sys.command(std.sys.Env.var("CHECKOUT_BIN") ?? "checkout")
+    let cmd = std.sys.command(checkout_bin())
     for w in words { std.sys.arg(mut cmd, w) }
     try { std.sys.Process.run(cmd)?.stdout } catch {
         std.sys.Nonzero { output } => fail Failed { why: std.text.trim(output.stderr) },
@@ -34,26 +60,46 @@ pub fn checkout(words: [str]) -> str needs { Machine } fails { Failed } {
     }
 }
 
-priv fn rules_for(root: str, check: str, e2b: str) -> str needs { Machine } {
-    let project = std.sys.Fs.read_text(std.path.join(root, "AGENTS.md")) ?? ""
-    let extra = if project.is_empty() { "" } else { "\n\nThe project's own rules, from AGENTS.md:\n\n${clip(project, 40_000)}" }
-    let far = if e2b.is_empty() { "" } else { " It runs on a new Linux machine that gets a copy of your files (`e2b run $e2b`), so it may not work here." }
+/// What holds for every run in a checkout.
+pub fn working_rules(root: str, last: str = "") -> str needs { Machine } {
+    let k = knows_of(root)
+    let extra = k.guides()
+    let skills = k.skills()
+    if !skills.is_empty() { extra.push("\n\nInstructions for some kinds of work; read the file, or for a bare name use the `skill` tool, when one fits:\n") }
+    for x in start_listed(skills, root) { extra.push("\n- ${x.path}: ${x.about}") }
     "You are a coding agent. Finish the task you are given without asking questions; nobody is there to answer.
 
 You work in a private copy of the project, $root. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the copy or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; do the rest and say what was refused.
 
-Find code with code_search and code_grep. Read a file before you change it. Fix the cause, not only the case that was reported: read the documentation and the callers, and look for the same mistake nearby. Make the smallest change that does that, in the style of the code around it. Never weaken, skip or delete a test to make a check pass. Do not commit.
+Find code with code_search and code_grep. Read a file before you change it. Fix the cause, not only the case that was reported: read the documentation and the callers, and look for the same mistake nearby. Make the smallest change that does that, in the style of the code around it. Never weaken, skip or delete a test to make a check pass. Do not commit.$last$extra"
+}
+
+priv fn rules_for(root: str, check: str, e2b: str) -> str needs { Machine } {
+    let far = if e2b.is_empty() { "" } else { " It runs on a new Linux machine that gets a copy of your files (`e2b run $e2b`), so it may not work here." }
+    working_rules(root, "
 
 You are done when this command succeeds:
 
     $check
 
-It is run as soon as you stop, and you are shown its output if it fails.$far So there is no need to run it yourself. But it may not cover the task: before you stop, try your change with a short script on the case in the task and on the cases next to it (empty, repeated, at the limits, in another order), and compare each result with what the documentation or the task promises. End with one or two sentences on what you changed and anything left undone.$extra"
+It is run as soon as you stop, and you are shown its output if it fails.$far So there is no need to run it yourself. But it may not cover the task: before you stop, try your change with a short script on the case in the task and on the cases next to it (empty, repeated, at the limits, in another order), and compare each result with what the documentation or the task promises. End with one or two sentences on what you changed and anything left undone.")
+}
+
+/// Runs what brings the files into the project's form. Failing is like failing
+/// the check.
+pub fn Shop.in_form(s: Shop, command: str, seconds: u64) -> Ran needs { Machine } fails { Failed } {
+    let ran = s.run(["/bin/bash", "-c", command.clone()], seconds)?
+    append(s.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"tidy\":${std.json.encode(command)},\"exit\":${ran.code},\"output\":${std.json.encode(clip(ran.text, 4_000))}}\n")?
+    ran
 }
 
 /// Runs the check, on the record. It gets a minute even when time is up.
 priv fn Shop.check(s: Shop, name: str, j: Saved, until: i64) -> Ran needs { Machine } fails { Failed } {
     let seconds = std.num.max((until - std.sys.Clock.wall().ns) / 1_000_000_000, 60).to_u64()
+    if !j.tidy.is_empty() {
+        let tidied = s.in_form(j.tidy, seconds)?
+        if tidied.code != 0 { return Ran { text: "This runs before the check and failed: ${j.tidy}\n${tidied.text}", ..tidied.clone() } }
+    }
     let ran = if j.e2b.is_empty() { s.run(["/bin/bash", "-c", j.check.clone()], seconds)? } else { s.run_far(name, j.e2b, j.check, seconds)? }
     append(s.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"check\":${std.json.encode(j.check)},\"exit\":${ran.code},\"output\":${std.json.encode(clip(ran.text, 4_000))}}\n")?
     ran
@@ -62,6 +108,11 @@ priv fn Shop.check(s: Shop, name: str, j: Saved, until: i64) -> Ran needs { Mach
 /// What it takes to go on with a run later.
 @derive(std.Json)
 pub struct Saved {
+    /// Where the run was started from, whose extensions it loads.
+    pub origin: str = ""
+    pub extensions: Vec<str> = []
+    pub flags: Vec<str> = []
+    pub allow_unloaded: bool = false
     pub task: str
     pub check: str
     pub root: str
@@ -70,34 +121,118 @@ pub struct Saved {
     pub model: str
     pub url: str
     pub e2b: str = ""
+    pub second: str = ""
+    pub helpers: u64 = 0
+    pub think: str = ""
+    /// What runs before each check and may change files, such as a formatter.
+    pub tidy: str = ""
     /// The conversation so far, or empty.
     pub talk: str = ""
 }
 
 /// Our own folder for the run `name`, out of the agent's reach.
-priv fn desk_of(name: str) -> str needs { Machine } {
+pub fn desk_of(name: str) -> str needs { std.sys.Env } {
     let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
     std.path.join(std.sys.Env.var("AGENT_STATE") ?? std.path.join(state, "agent"), name)
 }
 
-/// Runs a task in a checkout of its own.
-pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    if !j.e2b.is_empty() { far_options(j.e2b)? }
+pub fn fresh_name(kind: str) -> str needs { Machine } {
     let stamp = std.text.replace(std.text.replace(std.text.replace(std.time.format_rfc3339(std.sys.Clock.wall())[0..19].clone(), "-", ""), ":", ""), "T", "-")
-    let name = "agent-$stamp-${Posix.pid()}"
-    let words: Vec<str> = ["--json", "new", j.dir.clone(), "--name", name.clone()]
-    if !j.rev.is_empty() { words.push("--rev"); words.push(j.rev.clone()) }
-    let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+    "$kind-$stamp-${Posix.pid()}"
+}
+
+/// ENGINE or ENGINE:MODEL.
+priv fn second_of(words: str) -> (Engine, str) fails { Failed } {
+    let at = std.text.find(words, ":") ?? words.len()
+    (engine_of(words[0..at])?, if at < words.len() { words[at + 1..words.len()].clone() } else { "" })
+}
+
+/// Another model reads the change. It can alter nothing, and does not see what
+/// the first one said for itself.
+priv fn second_look(j: Saved, change: str, budget: f64, seconds: u64, me: str) -> (Judgement, f64) needs { Machine } fails { Failed } {
+    if change.is_empty() { fail Failed { why: "nothing was changed" } }
+    let (engine, model) = second_of(j.second)?
+    let b = aside("second", j.root, engine, model, j.url, me)?
+    let went = try b.judge(change, j.task, budget, seconds)
+    b.end()
+    went?
+}
+
+pub fn read_servers(path: str) -> str needs { Machine } fails { Failed } {
+    std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read the MCP servers in $path" }
+}
+
+/// The MCP servers of a run or chat, if it has any. They are kept here, where
+/// the agent cannot name another program to be started.
+pub fn servers_in(desk: str) -> str needs { Machine } {
+    let path = std.path.join(desk, "mcp.json")
+    if std.sys.Fs.exists(path) ?? false { path } else { "" }
+}
+
+pub struct Place { pub name: str, pub desk: str, pub root: str }
+
+/// A new checkout of `dir`, and a folder of our own beside it.
+pub fn open_run(kind: str, dir: str, rev: str, with: [str]) -> Place needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let name = fresh_name(kind)
+    let top = host(["git", "rev-parse", "--show-toplevel"], dir) ?? std.sys.Fs.resolve(dir)?
+    let there: Vec<str> = []
+    for w in with { if std.sys.Fs.exists(std.path.join(top, w)) ?? false { there.push(w.clone()) } else { std.sys.Stdio.eprintln("note: ${plain(w)} is not there, so it is not taken along") } }
+    let root = own_copy(dir, name, rev, there)?
     let desk = desk_of(name)
     std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
     std.sys.Fs.create_dir_mode(desk, 448)?
-    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: made.checkout.path.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone() }
-    work(name, saved, false, j.limits, j.me)?
+    Place { name, desk, root }
+}
+
+/// How much to think, which goes to other programs as a word of theirs.
+pub fn think_word(word: str) -> str fails { Failed } {
+    for k in 0..word.len() { if word.byte(k) < 97 || word.byte(k) > 122 { fail Failed { why: "--think is a word such as low or high" } } }
+    word.clone()
+}
+
+/// Runs what a new checkout needs before the work, with the limits of the run.
+/// What it leaves behind must be ignored by Git, or it would be part of the
+/// change.
+pub fn prepare(name: str, root: str, network: Network, command: str, minutes: u64) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let desk = desk_of(name)
+    let scratch = std.path.join(desk, "tmp")
+    if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
+    let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), owner: Posix.pid() }
+    std.sys.Stdio.eprintln("prepare: ${plain(command)}")
+    // A checkout that is gone on with holds changes already.
+    let before = touched(name, "")?
+    let ran = shop.run(["/bin/bash", "-c", command.clone()], minutes * 60)?
+    if ran.code != 0 || !ran.note.is_empty() { fail Failed { why: "preparing failed (exit ${ran.code}${if ran.note.is_empty() { "" } else { ", ${ran.note}" }}):\n${clip(std.text.trim(ran.text), 8_000)}\ndiscard: checkout rm $name --force" } }
+    let left = [f.clone() for f in touched(name, "")? if !before.contains(f)]
+    if !left.is_empty() { fail Failed { why: "preparing changed files that Git does not ignore, which would be part of the change: ${clip(std.text.join(left, ", "), 600)}\ndiscard: checkout rm $name --force" } }
+}
+
+/// Whoever deletes folders of a checkout between two visits, such as packages or
+/// build output, names in `AGENT_AGAIN` what makes them again.
+pub fn prepare_again(name: str, root: str, network: Network, minutes: u64) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let command = std.sys.Env.var("AGENT_AGAIN") ?? ""
+    if !command.is_empty() { prepare(name, root, network, command, minutes)? }
+}
+
+/// Runs a task in a checkout of its own.
+pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    if !j.e2b.is_empty() { far_options(j.e2b)? }
+    if !j.second.is_empty() { let _ = second_of(j.second)? }
+    let servers = if j.servers.is_empty() { "" } else { read_servers(j.servers)? }
+    let at = open_run("agent", j.dir, j.rev, j.with)?
+    if !servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(at.desk, "mcp.json"), servers)? }
+    let origin = std.sys.Fs.resolve(if j.dir.is_empty() { "." } else { j.dir })?
+    let saved = Saved { origin, extensions: ext_paths(j.extensions), flags: j.flags.clone(), allow_unloaded: j.allow_unloaded, task: j.task.clone(), check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers, think: think_word(j.think)?, tidy: j.tidy.clone() }
+    if !j.prepare.is_empty() {
+        std.sys.Stdio.eprintln("checkout: ${at.root}")
+        prepare(at.name, at.root, j.network, j.prepare, j.limits.minutes)?
+    }
+    work(at.name, saved, false, j.limits, j.me)?
 }
 
 /// Goes on with a run that stopped, with fresh limits and, if named, another
 /// engine or model.
-pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str, say: str = "", think: str = "", allow_unloaded: bool = false) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
     let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "run.json")) ?? fail Failed { why: "there is no run $name to go on with" }
     let saved = std.json.decode<Saved>(text) ?? fail Failed { why: "the record of $name is not understood" }
@@ -109,8 +244,13 @@ pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limit
         saved.model = ""
     }
     if !model.is_empty() { saved.model = model.clone() }
+    if allow_unloaded { saved.allow_unloaded = true }
     if !url.is_empty() { saved.url = url.clone() }
-    work(name, saved, true, limits, me)?
+    if !think.is_empty() { saved.think = think_word(think)? }
+    prepare_again(name, saved.root, saved.network, limits.minutes)?
+    let code = work(name, saved, true, limits, me, std.text.trim(say))?
+    if code == 0 && !std.text.trim(say).is_empty() { more_to_post(name)? }
+    code
 }
 
 priv fn keep(desk: str, saved: Saved) needs { Machine } fails { std.sys.IoError } {
@@ -122,13 +262,13 @@ priv fn keep(desk: str, saved: Saved) needs { Machine } fails { std.sys.IoError 
 /// when the person may have gone to do something else.
 priv fn tell(state: str, said: str, call: bool = false) needs { Machine, std.sys.Stdio } {
     if !std.sys.Stdio.is_tty(2) { return }
-    let _ = try std.sys.Stdio.write_err_bytes(if std.sys.Env.var("TERN_PANE") is .None && (std.sys.Env.var("TERM_PROGRAM") ?? "") != "BloodTerminal" { title_line(state, said, call) } else { status_line(state, said) })
+    let _ = try std.sys.Stdio.write_err_bytes(state_marks(state, said, call, !(std.sys.Env.var("TERN_PANE") is .None) || (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"))
 }
 
-priv fn title_line(state: str, said: str, call: bool) -> str {
-    let mark = match state { "working" => "●", "done" => "✓", "error" => "✗", _ => "" }
+pub fn title_line(state: str, said: str, call: bool, prefix: str = "") -> str {
+    let mark = match state { "working" => "●", "blocked" => "!", "done" => "✓", "error" => "✗", _ => "" }
     let words = one_line(plain(said), 60)
-    let title = "\u{1b}]2;${if mark.is_empty() { "" } else { "$mark $words" }}\u{1b}\\"
+    let title = "\u{1b}]2;${if mark.is_empty() { "" } else { "$prefix$mark $words" }}\u{1b}\\"
     if !call { return title }
     let head = if state == "done" { "Agent is done" } else { "Agent has stopped" }
     "$title\u{1b}]99;i=agent:d=0:e=1:o=unfocused;${coded(head)}\u{1b}\\\u{1b}]99;i=agent:d=1:e=1:p=body:o=unfocused;${coded(words)}\u{1b}\\"
@@ -136,30 +276,59 @@ priv fn title_line(state: str, said: str, call: bool) -> str {
 
 priv fn coded(text: str) -> str { std.enc.base64_str(text, .Standard) }
 
-priv fn status_line(state: str, said: str) -> str {
+pub fn status_line(state: str, said: str) -> str {
     if state == "clear" { return "\u{1b}]7501;state=clear\u{1b}\\" }
     "\u{1b}]7501;state=$state:title=${coded("Agent")}:msg=${coded(clip(said, 200))}\u{1b}\\"
 }
 
 /// Works until the check passes, or the money, the time or the progress runs
 /// out. Leaves a diff to review.
-priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    provide { Addons.Held(host) } { worked(name, given, again, limits, me, say)? }
+}
+
+priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let j = given.clone()
     let until = std.sys.Clock.wall().ns + limits.minutes.to_i64() * 60_000_000_000
     let desk = desk_of(name)
     let scratch = std.path.join(desk, "tmp")
     std.sys.Stdio.eprintln("checkout: ${j.root}")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl") }
-    let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check, j.e2b), desk: desk.clone(), me: me.clone() }
+    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), servers: servers_in(desk), owner: Posix.pid(), helpers: Helpers { most: j.helpers, engine: j.engine, model: j.model.clone(), url: j.url.clone(), share: limits.budget / 4.0, me: me.clone(), think: j.think.clone(), deeper: deeper_than(j.root) } }
+    // What helpers cost before a resume is not part of these limits.
+    let billed = shop.helped()
+    shop.helpers.share += billed
+    if !shop.servers.is_empty() {
+        // Said now, and not only to the model.
+        let far = shop.outside()?
+        std.sys.Stdio.eprintln("mcp:      ${far.summary()}")
+        far.close()
+    }
+    let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check, j.e2b), desk: desk.clone(), me: me.clone(), think: j.think.clone(), how: ways_at(j.root) }
+    if mind.think == "auto" { mind.think = mind.judged_effort(j.task); shop.helpers.think = mind.think.clone() }
     keep(desk, j)?
+    // Its modules guard what this run does, as they would a chat.
+    // A run that goes on by itself must not lose a guard unnoticed.
+    let loaded = try ext_load(desk, j.root, j.extensions, j.flags, false, j.origin)
+    for line in ext_said(desk) { std.sys.Stdio.eprintln(plain(line)) }
+    let gone = match loaded { .Ok(_) => ext_missing(desk), .Err(e) => e.why.clone() }
+    if !gone.is_empty() && !j.allow_unloaded { fail Failed { why: "not started, since what did not load may guard tool calls: $gone\nmend it, or go on without: agent resume $name --allow-unloaded" } }
+    if !gone.is_empty() { std.sys.Stdio.eprintln("! going on without: ${plain(gone)}") }
+    if Addons.on() { let _ = ext_emit(desk, "session_start", "{}")? }
+    defer { let _ = try ext_leave(desk) }
+    for line in ext_said(desk) { std.sys.Stdio.eprintln(plain(line)) }
 
     tell("working", j.task)
     // The model starts from what is wrong now, not from having to find it out.
     let first = shop.check(name, j, until)?
-    let passed = again && first.code == 0
+    let passed = again && first.code == 0 && say.is_empty()
     let before = if again { "\n\nAn earlier attempt at this was stopped. What it changed is still in the files; see it with `git diff`." } else { "" }
-    let prompt = if first.code == 0 {
+    let prompt = if !say.is_empty() {
+        // An engine that lost the conversation knows nothing of the task.
+        "${if j.talk.is_empty() { "${j.task}$before\n\n" } else { "" }}About what you did, this was said since:\n\n$say\n\nDo what it asks. The check ${if first.code == 0 { "passes now, and must" } else { "fails now, and must" }} pass when you are done."
+    } else if first.code == 0 {
         if !again { std.sys.Stdio.eprintln("note: the check passes already, so it cannot show that the task is done") }
         "${j.task}\n\nThe check passes already, so it does not show the problem. Reproduce the problem with a short script before you change anything. The check must still pass when you are done."
     } else {
@@ -169,12 +338,21 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     let last: str = ""
     let why: str = ""
     let round: u64 = 0
-    while !passed {
+    let settled = passed
+    // A check that passed from the start says nothing about a run that changed nothing.
+    let idle = false
+    // What the second model holds against it, and which change it saw.
+    let doubts: str = ""
+    let judged: str = ""
+    let asked: u64 = 0
+    while !settled {
         round += 1
         let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
         if left <= 0 { why = "out of time"; break }
-        if spent >= limits.budget { why = "the budget of $$${std.text.fmt_f64_fixed(limits.budget, 2)} is spent"; break }
-        let went = try mind.turn(shop, prompt, j.talk, limits.budget - spent, left.to_u64())
+        // The helpers may spend what is kept for them, and only that.
+        let room = limits.budget - spent - (shop.helped() - billed) - shop.reserved()
+        if room <= 0.0 { why = "the budget of $$${std.text.fmt_f64_fixed(limits.budget, 2)} is spent"; break }
+        let went = try mind.any_turn(shop, prompt, j.talk, room, left.to_u64())
         let turn = match went { .Ok(t) => t, .Err(e) => Turn { said: "", talk: "", cost: 0.0, trouble: e.why.clone() } }
         spent += turn.cost
         if !turn.talk.is_empty() { j.talk = turn.talk.clone(); keep(desk, j)? }
@@ -183,7 +361,39 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
         // Its own word is not evidence.
         let ran = shop.check(name, j, until)?
         passed = ran.code == 0
-        if passed { why = turn.trouble.clone(); break }
+        if passed && !again && first.code == 0 && checkout(["diff", name.clone(), "--patch"])?.is_empty() {
+            passed = false
+            let twice = idle
+            idle = true
+            if !turn.trouble.is_empty() { why = turn.trouble.clone(); break }
+            if twice { why = "it changed nothing"; break }
+            prompt = "You have changed nothing, and the check passed before you began, so the task is not done. Use the tools to reproduce the problem, then change the files."
+            continue
+        }
+        idle = false
+        if passed {
+            why = turn.trouble.clone()
+            if j.second.is_empty() { break }
+            let change = checkout(["diff", name.clone(), "--patch"])?
+            // It was told what is wrong and left it so. A person must decide.
+            if asked > 0 && change == judged { break }
+            judged = change
+            asked += 1
+            let more = limits.budget - spent - (shop.helped() - billed)
+            let time = (until - std.sys.Clock.wall().ns) / 1_000_000_000
+            if more <= 0.0 || time <= 0 { doubts = "there was no money or time left to ask it"; break }
+            let went = try second_look(j, judged, more, time.to_u64(), me)
+            match went {
+                .Ok(o) => { spent += o.1; doubts = if o.0.correct { "" } else { o.0.shown() } },
+                .Err(e) => doubts = e.why.clone(),
+            }
+            append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"second\":${std.json.encode(j.second)},\"doubts\":${std.json.encode(doubts)}}\n")?
+            if doubts.is_empty() || went is .Err(_) || asked == 2 || !why.is_empty() { break }
+            tell("working", "mending what the second model found: ${j.task}")
+            std.sys.Stdio.eprintln("${j.second} does not agree yet:\n\n$doubts")
+            prompt = "The check passes. Another programmer reviewed your change:\n\n$doubts\nTest each point before you believe it. Mend what is right. Leave what is wrong as it is, and say why."
+            continue
+        }
         tell("working", "round $round did not pass the check yet: ${j.task}")
         std.sys.Stdio.eprintln("check failed (exit ${ran.code}), round $round:\n${clip(std.text.trim(ran.text), 2_000)}")
         if !turn.trouble.is_empty() { why = turn.trouble.clone(); break }
@@ -193,18 +403,42 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
         prompt = "The check still fails.\n\n    ${j.check}\n\n[exit ${ran.code}]\n${shop.shown(ran.text, 8_000)?}\n\nFind the cause and go on."
     }
 
+    // With a schema the run ends with an answer that fits it.
+    let shape: Shaping = shaping_asked()? ?? Shaping {}
+    let code: u8 = 0
+    if passed && !shape.shape.is_empty() {
+        let prompt = "Say what you did and found.${shape_rule(shape.shape)}"
+        while true {
+            let turn = mind.any_turn(shop, prompt, j.talk, limits.budget - spent, limits.minutes * 60)?
+            spent += turn.cost
+            let (again, ended) = shape.judge(turn.said)?
+            match again { .Some(a) => prompt = a.clone(), .None => { code = ended; break } }
+        }
+    }
     let _ = try shop.forget()
+    shop.end_jobs()
+    for x in shop.end_crew() { std.sys.Stdio.eprintln("not merged: $x, see `checkout diff $x`") }
     let _ = try std.sys.Fs.remove_tree(scratch)
-    std.sys.Stdio.write_out(checkout(["diff", name.clone(), "--patch"])?)?
+    // With a schema only the answer goes to standard output.
+    let patch = checkout(["diff", name.clone(), "--patch"])?
+    if !shape.shape.is_empty() { std.sys.Stdio.eprintln(patch) } else { std.sys.Stdio.write_out(patch)? }
     std.sys.Stdio.eprintln("")
     if !why.is_empty() { std.sys.Stdio.eprintln("agent stopped: $why") }
+    spent += shop.helped() - billed
     if spent > 0.0 { std.sys.Stdio.eprintln("cost:    $$${std.text.fmt_f64_fixed(spent, 3)}") }
     std.sys.Stdio.eprintln("log:     ${shop.log}")
     if passed {
         std.sys.Stdio.eprintln("check passed: ${j.check}\napply:   checkout apply $name")
+    } else if idle {
+        std.sys.Stdio.eprintln("nothing was changed, so the check shows nothing: ${j.check}\nresume:  code-agent resume $name")
     } else {
         std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  code-agent resume $name")
     }
     std.sys.Stdio.eprintln("discard: checkout rm $name --force")
-    if passed { tell("done", "Ready to review: ${j.task}", true); 0 } else { tell("error", "Not done, ${if why.is_empty() { "the check fails" } else { why }}: ${j.task}", true); 1 }
+    if passed && !doubts.is_empty() {
+        std.sys.Stdio.eprintln("\nThe check passed, but ${j.second} did not agree:\n\n$doubts")
+        tell("error", "The second model did not agree: ${j.task}", true)
+        return 1
+    }
+    if passed { tell("done", "Ready to review: ${j.task}", true); code } else { tell("error", "Not done, ${if why.is_empty() { "the check fails" } else { why }}: ${j.task}", true); 1 }
 }

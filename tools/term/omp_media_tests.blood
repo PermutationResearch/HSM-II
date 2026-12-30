@@ -1,0 +1,40 @@
+namespace bterm
+
+test "TSP tools carry pixels into native image rows and keep base64 out of text" {
+    let src = image.Image { w: 2, h: 1, pixels: [20, 50, 90, 255, 55, 80, 0, 255] }
+    let png = image.png_encode(src)?
+    let data = std.enc.base64_str(png.view_of(), .Standard)
+    let t = vt.Terminal.new(24u64, 96u64)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"\",\"cursor\":0,\"chat\":true,\"busy\":true,\"events\":[{\"id\":\"plot\",\"kind\":\"tool\",\"title\":\"Eval\",\"state\":\"done\",\"text\":\"Plot\",\"images\":[\"$data\"],\"image_rows\":6,\"image_cols\":10}]}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    assert t.sink.tsp_has_images("omp.editor", "input")
+    let .Some(chat) = bt_omp_chat(t, "model\tstudio/small", 1000.0, 600.0) else { assert false; return }
+    assert chat.rows.len() == 3 && chat.rows[1].text == "Plot" && chat.rows[2].height == 130.0 && chat.rows[1].last
+    let .Some(pic) = chat.rows[2].picture else { assert false; return }
+    assert pic.data == data && pic.max_width == 85.0 && chat.rows[2].text == "Image"
+    let .Some(decoded) = bt_media_decode(pic.data) else { assert false; return }
+    assert decoded.w == 2 && decoded.h == 1 && decoded.pixels == src.pixels
+    let shown = chat
+    let cached = BtOmpPicture { data: data.clone(), w: 1024, h: 512, image: ui.ImageId { raw: 2u32 } }
+    bt_media_bind(mut shown, [cached])
+    let .Some(bound) = shown.rows[2].picture else { assert false; return }
+    let size = bt_media_size(bound, shown.rows[2].height)
+    assert size.w == 85.0 && size.h == 42.5 && bound.image.raw == 2u32
+}
+
+test "invalid or remote tool image data is never resolved" {
+    assert bt_media_decode("https://invalid.example/image.png") is .None
+    assert bt_media_decode("file:///private/example.png") is .None
+    assert bt_media_decode("iVBORw0KGgo=") is .None
+}
+
+test "image reuse keeps the new row width and never imports an ID from a closed surface" {
+    let cache: Vec<BtOmpPicture> = [BtOmpPicture { data: "same", w: 612, h: 408, image: ui.ImageId { raw: 7u32 }, max_width: 560.0 }]
+    let row = BtOmpPicture { data: "same", max_width: 255.0 }
+    assert bt_media_reuse(mut row, cache)
+    assert row.image.raw == 7u32 && row.w == 612 && row.h == 408 && row.max_width == 255.0
+    cache.clear()
+    let fresh = BtOmpPicture { data: "same", max_width: 255.0 }
+    assert !bt_media_reuse(mut fresh, cache)
+    assert fresh.image.is_none()
+}

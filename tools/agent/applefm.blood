@@ -1,0 +1,222 @@
+namespace agent
+
+// `apple/on-device`: Apple's model, through Foundation Models. A small program
+// of ours in Swift, compiled at first use like the C ones, takes a chat request
+// and answers in the form a chat server does, so the rest of a chat is the same.
+// The model holds about 4,000 tokens: what is longer is asked again without
+// tools and with the start of the rules only, and the answer says so.
+
+const APPLE_SWIFT: str = r#"
+import Foundation
+import FoundationModels
+
+func line(_ object: [String: Any]) {
+    let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    print(String(data: data, encoding: .utf8)!)
+    fflush(stdout)
+}
+func stop(_ why: String) -> Never {
+    print(why)
+    exit(1)
+}
+func words(_ content: Any?) -> String {
+    if let s = content as? String { return s }
+    let parts = content as? [[String: Any]] ?? []
+    return parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+}
+
+@available(macOS 26.0, *)
+func schema(_ json: [String: Any], _ name: String) -> DynamicGenerationSchema {
+    let about = json["description"] as? String
+    if let choices = json["enum"] as? [String] {
+        return DynamicGenerationSchema(name: name, description: about, anyOf: choices)
+    }
+    switch json["type"] as? String {
+    case "integer": return DynamicGenerationSchema(type: Int.self)
+    case "number": return DynamicGenerationSchema(type: Double.self)
+    case "boolean": return DynamicGenerationSchema(type: Bool.self)
+    case "array":
+        return DynamicGenerationSchema(arrayOf: schema(json["items"] as? [String: Any] ?? ["type": "string"], name + "_item"))
+    case "object":
+        let required = Set(json["required"] as? [String] ?? [])
+        let properties = (json["properties"] as? [String: Any] ?? [:]).sorted { $0.key < $1.key }.map { key, value in
+            let inner = value as? [String: Any] ?? [:]
+            return DynamicGenerationSchema.Property(name: key, description: inner["description"] as? String,
+                schema: schema(inner, name + "_" + key), isOptional: !required.contains(key))
+        }
+        return DynamicGenerationSchema(name: name, description: about, properties: properties)
+    default: return DynamicGenerationSchema(type: String.self)
+    }
+}
+
+// A call is handed back to the agent, which runs it and asks again.
+@available(macOS 26.0, *)
+struct Handed: Tool {
+    let name: String
+    let description: String
+    let parameters: GenerationSchema
+    let streaming: Bool
+    func call(arguments: GeneratedContent) async throws -> String {
+        let function: [String: Any] = ["name": name, "arguments": arguments.jsonString]
+        let call: [String: Any] = ["index": 0, "id": "apple-" + UUID().uuidString, "type": "function", "function": function]
+        let part: [String: Any] = ["role": "assistant", "content": "", "tool_calls": [call]]
+        if streaming {
+            line_("data: ", ["choices": [["index": 0, "delta": part, "finish_reason": "tool_calls"]]])
+            print("data: [DONE]")
+        } else {
+            line(["choices": [["index": 0, "message": part, "finish_reason": "tool_calls"]]])
+        }
+        fflush(stdout)
+        exit(0)
+    }
+}
+func line_(_ front: String, _ object: [String: Any]) {
+    print(front, terminator: "")
+    line(object)
+}
+
+@available(macOS 26.0, *)
+func ask(_ body: [String: Any]) async {
+    switch SystemLanguageModel.default.availability {
+    case .available: break
+    case .unavailable(.appleIntelligenceNotEnabled): stop("Apple Intelligence is off: turn it on in System Settings, Apple Intelligence & Siri")
+    case .unavailable(.deviceNotEligible): stop("this Mac cannot run Apple Intelligence")
+    case .unavailable(.modelNotReady): stop("Apple's model is still being downloaded or prepared: try again later")
+    case .unavailable(let other): stop("Apple's model is not available: \(other)")
+    }
+    let streaming = body["stream"] as? Bool ?? false
+    let messages = body["messages"] as? [[String: Any]] ?? []
+    var tools: [Handed] = []
+    for t in body["tools"] as? [[String: Any]] ?? [] {
+        let f = t["function"] as? [String: Any] ?? [:]
+        let name = f["name"] as? String ?? ""
+        let root = schema(f["parameters"] as? [String: Any] ?? ["type": "object"], name)
+        if let made = try? GenerationSchema(root: root, dependencies: []) {
+            tools.append(Handed(name: name, description: f["description"] as? String ?? "", parameters: made, streaming: streaming))
+        }
+    }
+    let rules = messages.filter { $0["role"] as? String == "system" }.map { words($0["content"]) }.joined(separator: "\n\n")
+    let talk = messages.filter { $0["role"] as? String != "system" }
+    // The turn that is going on: all since the last answer without a call. Its
+    // question and what the tools gave go to the model in words, as it otherwise
+    // forgets that it has asked and calls the same tool again.
+    let turn = (talk.lastIndex { $0["role"] as? String == "assistant" && ($0["tool_calls"] as? [Any] ?? []).isEmpty } ?? -1) + 1
+    var prompt = ""
+    var results: [String] = []
+    var calls: [String: String] = [:]
+    var made: [String] = []
+    for m in talk[turn...] {
+        let text = words(m["content"])
+        switch m["role"] as? String {
+        case "user": prompt += (prompt.isEmpty ? "" : "\n\n") + text
+        case "tool": results.append("\(calls[m["tool_call_id"] as? String ?? ""] ?? "A tool") gave:\n\(text.prefix(3000))")
+        default:
+            for c in m["tool_calls"] as? [[String: Any]] ?? [] {
+                let f = c["function"] as? [String: Any] ?? [:]
+                let call = "\(f["name"] as? String ?? "") \(f["arguments"] as? String ?? "")"
+                calls[c["id"] as? String ?? ""] = call
+                made.append(call)
+            }
+        }
+    }
+    if !results.isEmpty { prompt += "\n\n\(results.suffix(4).joined(separator: "\n\n"))\n\nAnswer from this, or call a tool for what is still missing." }
+    // The same call twice in a row brings nothing new: answer with what there is.
+    if made.count > 1, made[made.count - 1] == made[made.count - 2] { tools = [] }
+
+    var entries: [Transcript.Entry] = []
+    var names: [String: String] = [:]
+    for m in talk[..<turn] {
+        let text = words(m["content"])
+        let segments: [Transcript.Segment] = [.text(.init(content: text))]
+        switch m["role"] as? String {
+        case "user": entries.append(.prompt(.init(segments: segments)))
+        case "tool":
+            let id = m["tool_call_id"] as? String ?? ""
+            entries.append(.toolOutput(.init(id: id, toolName: names[id] ?? "", segments: segments)))
+        default:
+            if !text.isEmpty { entries.append(.response(.init(assetIDs: [], segments: segments))) }
+            var calls: [Transcript.ToolCall] = []
+            for c in m["tool_calls"] as? [[String: Any]] ?? [] {
+                let f = c["function"] as? [String: Any] ?? [:]
+                let id = c["id"] as? String ?? ""
+                names[id] = f["name"] as? String ?? ""
+                if let args = try? GeneratedContent(json: f["arguments"] as? String ?? "{}") {
+                    calls.append(.init(id: id, toolName: names[id]!, arguments: args))
+                }
+            }
+            if !calls.isEmpty { entries.append(.toolCalls(.init(calls))) }
+        }
+    }
+
+    func session(_ rules: String, _ tools: [Handed], _ history: [Transcript.Entry]) -> LanguageModelSession {
+        let definitions = tools.map { Transcript.ToolDefinition(name: $0.name, description: $0.description, parameters: $0.parameters) }
+        let head = Transcript.Entry.instructions(.init(segments: [.text(.init(content: rules))], toolDefinitions: definitions))
+        return LanguageModelSession(tools: tools, transcript: Transcript(entries: [head] + history))
+    }
+
+    var said = ""
+    func emit(_ whole: String) {
+        if whole.count <= said.count { return }
+        let delta = String(whole.dropFirst(said.count))
+        said = whole
+        if streaming { line_("data: ", ["choices": [["index": 0, "delta": ["content": delta]]]]) }
+    }
+    var note = ""
+    func answer(_ s: LanguageModelSession) async throws {
+        for try await part in s.streamResponse(to: prompt) { emit(note + part.content) }
+    }
+    do {
+        do {
+            // Apple's model now and then stops with an error of its own (-1, with
+            // no reason). While nothing is said it is asked again, at last without
+            // the tools if they have given something.
+            for k in 1...4 {
+                do {
+                    try await answer(session(rules, k == 4 && !results.isEmpty ? [] : tools, entries))
+                    break
+                } catch {
+                    if (error as NSError).code != -1 || !said.isEmpty || k == 4 { throw error }
+                }
+            }
+        } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
+            note = "(too long for Apple's model: asked without tools, earlier turns and most of the rules)\n"
+            said = ""
+            try await answer(session(String(rules.prefix(1500)), [], []))
+        }
+    } catch {
+        stop("Apple's model: \(error.localizedDescription)")
+    }
+    if streaming {
+        line_("data: ", ["choices": [["index": 0, "delta": [String: Any](), "finish_reason": "stop"]]])
+        print("data: [DONE]")
+    } else {
+        line(["choices": [["index": 0, "message": ["role": "assistant", "content": said], "finish_reason": "stop"]]])
+    }
+}
+
+guard CommandLine.arguments.count > 1,
+    let data = FileManager.default.contents(atPath: CommandLine.arguments[1]),
+    let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+else { stop("usage: apple REQUEST.json") }
+if #available(macOS 26.0, *) {
+    await ask(body)
+} else {
+    stop("Apple's on-device model needs macOS 26 or newer")
+}
+"#
+
+/// The command that answers the request in the file `data`, or why there is none.
+pub fn apple_command(data: str) -> std.sys.Command needs { Machine } fails { Failed } {
+    if !on_mac() { fail Failed { why: "Apple's on-device model is only on a Mac with Apple Intelligence" } }
+    let cmd = std.sys.command(mac_built("apple", "swift", APPLE_SWIFT, [])?)
+    std.sys.arg(mut cmd, data.clone())
+    cmd
+}
+
+/// The whole answer at once, for work that is not shown as it comes.
+pub fn apple_post(data: str) -> str needs { Machine } fails { Failed } {
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(apple_command(data)?)
+    let .Some(o) = ran else { fail Failed { why: "cannot run the Apple model's program" } }
+    if o.status is .Code { code } && code == 0 { return o.stdout.clone() }
+    fail Failed { why: "the model server: ${clip(std.text.trim(o.stdout), 600)}" }
+}

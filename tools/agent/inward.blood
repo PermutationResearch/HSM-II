@@ -1,0 +1,297 @@
+namespace agent
+
+// What `tongues.blood` does, the other way round: someone speaks to us in the
+// words of Chat, Claude or Replies and gets the answer in the same, whoever the
+// model belongs to.
+
+/// A request, in the words we keep a talk in.
+pub struct Inquiry { messages: Vec<str> = [], tools: Vec<str> = [], think: str = "", live: bool = false, limit: u64 = 0, choice: str = "", tool: str = "", settings: Vec<(str, std.json.Value)> = [] }
+
+priv fn as_text(v: std.json.Value) -> str { v.as_str() ?? (if v is .Null { "" } else { text_of(v) }) }
+
+/// A message in our words. `content` is JSON.
+priv fn put_message(mut a: Inquiry, role: str, content: str, more: str) { a.messages.push("{\"role\":\"$role\",\"content\":$content$more}") }
+
+priv fn offer_of(name: str, about: str, takes: std.json.Value) -> str {
+    let schema = if takes.is_object() { takes.encode() } else { "{\"type\":\"object\",\"properties\":{}}" }
+    "{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(name)},\"description\":${std.json.encode(about)},\"parameters\":$schema}}"
+}
+
+priv fn call_json(id: str, name: str, input: str) -> str { "{\"id\":${std.json.encode(id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(name)},\"arguments\":${std.json.encode(input)}}}" }
+priv fn text_part(text: str) -> str { "{\"type\":\"text\",\"text\":${std.json.encode(text)}}" }
+priv fn picture_part(url: str) -> str { "{\"type\":\"image_url\",\"image_url\":{\"url\":${std.json.encode(url)}}}" }
+
+/// Reads a request in one of the three. What only its own server knows, such as
+/// a tool that runs there, has no words elsewhere and is refused.
+pub fn asked_in(t: Tongue, v: std.json.Value) -> Inquiry fails { Wrong } {
+    let a = Inquiry { live: dig(v, ["stream"]).as_bool() ?? false }
+    for k in ["temperature", "top_p"] { let x = dig(v, [k.clone()]); if !(x is .Null) { a.settings.push((k.clone(), x)) } }
+    let stop = dig(v, [if t is .Claude { "stop_sequences" } else { "stop" }])
+    if !(stop is .Null) { a.settings.push(("stop", stop.clone())) }
+    let choice = dig(v, ["tool_choice"])
+    a.choice = choice.as_str() ?? text_at(choice, "type")
+    a.tool = if text_at(choice, "name").is_empty() { text_at(dig(choice, ["function"]), "name") } else { text_at(choice, "name") }
+    match t { .Claude => a.from_claude(v)?, .Replies => a.from_replies(v)?, _ => a.from_chat(v)? }
+    for m in a.messages { for p in parts_of(dig(std.json.Value.parse(m) ?? std.json.Value.Null, ["content"])) { if text_at(p, "type") == "image_url" && !text_at(dig(p, ["image_url"]), "url").starts_with("data:") { fail Wrong { status: 400, why: "send the picture itself; this model's server cannot fetch it" } } } }
+    if a.messages.is_empty() { fail Wrong { status: 400, why: "there are no messages" } }
+    a
+}
+
+priv fn no_such(kind: str) -> Wrong { Wrong { status: 400, why: "`$kind` works only with a model of the server it belongs to" } }
+
+priv fn Inquiry.from_chat(mut a: Inquiry, v: std.json.Value) fails { Wrong } {
+    for m in parts_of(dig(v, ["messages"])) {
+        // This one is ours, and nobody else's word for it counts.
+        let own = std.json.Value.parse(changed(m, "native", .None)) ?? std.json.Value.Null
+        a.messages.push(if text_at(own, "role") == "developer" { changed(own, "role", .Some("\"system\"")) } else { own.encode() })
+    }
+    for x in parts_of(dig(v, ["tools"])) { if text_at(x, "type") != "function" { fail no_such(text_at(x, "type")) }; a.tools.push(x.encode()) }
+    a.think = text_at(v, "reasoning_effort")
+    a.limit = std.num.max(number_at(v, "max_tokens"), number_at(v, "max_completion_tokens"))
+}
+
+priv fn Inquiry.from_claude(mut a: Inquiry, v: std.json.Value) fails { Wrong } {
+    let system = as_text(dig(v, ["system"]))
+    if !system.is_empty() { put_message(mut a, "system", std.json.encode(system), "") }
+    for m in parts_of(dig(v, ["messages"])) {
+        let c = dig(m, ["content"])
+        if c.as_str() is .Some(s) { put_message(mut a, text_at(m, "role"), std.json.encode(s), ""); continue }
+        let parts: Vec<str> = []
+        let calls: Vec<str> = []
+        for p in parts_of(c) {
+            match text_at(p, "type") {
+                "text" => parts.push(text_part(text_at(p, "text"))),
+                "image" => {
+                    let from = dig(p, ["source"])
+                    parts.push(picture_part(if text_at(from, "type") == "url" { text_at(from, "url") } else { "data:${text_at(from, "media_type")};base64,${text_at(from, "data")}" }))
+                },
+                "tool_use" => calls.push(call_json(text_at(p, "id"), text_at(p, "name"), dig(p, ["input"]).encode())),
+                "tool_result" => put_message(mut a, "tool", std.json.encode(as_text(dig(p, ["content"]))), ",\"tool_call_id\":${std.json.encode(text_at(p, "tool_use_id"))}"),
+                // Only the model that thought them can read them.
+                "thinking" | "redacted_thinking" | "fallback" => {},
+                kind => fail no_such(kind),
+            }
+        }
+        if parts.is_empty() && calls.is_empty() { continue }
+        put_message(mut a, text_at(m, "role"), "[${std.text.join(parts, ",")}]", if calls.is_empty() { "" } else { ",\"tool_calls\":[${std.text.join(calls, ",")}]" })
+    }
+    for x in parts_of(dig(v, ["tools"])) {
+        if !one_of(["", "custom"], text_at(x, "type")) { fail no_such(text_at(x, "type")) }
+        a.tools.push(offer_of(text_at(x, "name"), text_at(x, "description"), dig(x, ["input_schema"])))
+    }
+    a.think = text_at(dig(v, ["output_config"]), "effort")
+    a.limit = number_at(v, "max_tokens")
+}
+
+priv fn Inquiry.from_replies(mut a: Inquiry, v: std.json.Value) fails { Wrong } {
+    if !text_at(v, "previous_response_id").is_empty() { fail Wrong { status: 400, why: "nothing is kept here; send the whole talk in `input`" } }
+    let system = text_at(v, "instructions")
+    if !system.is_empty() { put_message(mut a, "system", std.json.encode(system), "") }
+    let input = dig(v, ["input"])
+    if input.as_str() is .Some(s) { put_message(mut a, "user", std.json.encode(s), "") }
+    // Calls stand alone there, and belong to one answer here.
+    let calls: Vec<str> = []
+    for m in parts_of(input) {
+        let kind = text_at(m, "type")
+        if kind == "function_call" { calls.push(call_json(text_at(m, "call_id"), text_at(m, "name"), text_at(m, "arguments"))); continue }
+        if !calls.is_empty() { put_message(mut a, "assistant", "\"\"", ",\"tool_calls\":[${std.text.join(calls, ",")}]"); calls = [] }
+        match kind {
+            "function_call_output" => put_message(mut a, "tool", std.json.encode(as_text(dig(m, ["output"]))), ",\"tool_call_id\":${std.json.encode(text_at(m, "call_id"))}"),
+            "" | "message" => {
+                let role = text_at(m, "role")
+                let c = dig(m, ["content"])
+                let parts: Vec<str> = []
+                for p in parts_of(c) { parts.push(if text_at(p, "type") == "input_image" { picture_part(text_at(p, "image_url")) } else { text_part(text_at(p, "text")) }) }
+                put_message(mut a, if role == "developer" { "system" } else { role }, if c.as_str() is .Some(s) { std.json.encode(s) } else { "[${std.text.join(parts, ",")}]" }, "")
+            },
+            "reasoning" => {},
+            _ => fail no_such(kind),
+        }
+    }
+    if !calls.is_empty() { put_message(mut a, "assistant", "\"\"", ",\"tool_calls\":[${std.text.join(calls, ",")}]") }
+    for x in parts_of(dig(v, ["tools"])) {
+        if text_at(x, "type") != "function" { fail no_such(text_at(x, "type")) }
+        a.tools.push(offer_of(text_at(x, "name"), text_at(x, "description"), dig(x, ["parameters"])))
+    }
+    a.think = text_at(dig(v, ["reasoning"]), "effort")
+    a.limit = number_at(v, "max_output_tokens")
+}
+
+/// What was asked beyond the messages, in the words of the model's server.
+pub fn Inquiry.more_for(a: Inquiry, c: Choice) -> std.json.Value {
+    let out: Vec<str> = []
+    let gemini: Vec<str> = []
+    for s in a.settings {
+        let name = s.0.clone()
+        match c.place.tongue {
+            .Gemini => gemini.push("${std.json.encode(match name { "top_p" => "topP", "stop" => "stopSequences", _ => name.clone() })}:${if name == "stop" && s.1.as_str() is .Some(x) { "[${std.json.encode(x)}]" } else { s.1.encode() }}"),
+            // Claude's newest version takes neither of the others.
+            .Claude => if name == "stop" { out.push("\"stop_sequences\":${if s.1.as_str() is .Some(x) { "[${std.json.encode(x)}]" } else { s.1.encode() }}") },
+            .Replies => if name != "stop" { out.push("${std.json.encode(name)}:${s.1.encode()}") },
+            .Chat => out.push("${std.json.encode(name)}:${s.1.encode()}"),
+        }
+    }
+    if a.limit > 0 {
+        match c.place.tongue {
+            .Gemini => gemini.push("\"maxOutputTokens\":${a.limit}"),
+            .Claude => out.push("\"max_tokens\":${a.limit}"),
+            .Replies => out.push("\"max_output_tokens\":${a.limit}"),
+            .Chat => out.push("${if c.place.name == "openai" { "\"max_completion_tokens\"" } else { "\"max_tokens\"" }}:${a.limit}"),
+        }
+    }
+    if !gemini.is_empty() { out.push("\"generationConfig\":{${std.text.join(gemini, ",")}}") }
+    if !a.choice.is_empty() && !a.tools.is_empty() {
+        let must = one_of(["any", "required"], a.choice)
+        let name = std.json.encode(a.tool)
+        out.push(match c.place.tongue {
+            .Claude => "\"tool_choice\":${if !a.tool.is_empty() { "{\"type\":\"tool\",\"name\":$name}" } else if must { "{\"type\":\"any\"}" } else { "{\"type\":${std.json.encode(a.choice)}}" }}",
+            .Gemini => "\"toolConfig\":{\"functionCallingConfig\":{\"mode\":${if a.choice == "none" { "\"NONE\"" } else if must || !a.tool.is_empty() { "\"ANY\"" } else { "\"AUTO\"" }}${if a.tool.is_empty() { "" } else { ",\"allowedFunctionNames\":[$name]" }}}}",
+            .Replies => "\"tool_choice\":${if !a.tool.is_empty() { "{\"type\":\"function\",\"name\":$name}" } else if must { "\"required\"" } else { std.json.encode(a.choice) }}",
+            .Chat => "\"tool_choice\":${if !a.tool.is_empty() { "{\"type\":\"function\",\"function\":{\"name\":$name}}" } else if must { "\"required\"" } else { std.json.encode(a.choice) }}",
+        })
+    }
+    std.json.Value.parse("{${std.text.join(out, ",")}}") ?? std.json.Value.Null
+}
+
+/// Tells an answer in the words of whoever asked, in pieces or whole.
+pub struct Voice { tongue: Tongue, model: str, id: str, open: str = "", index: u64 = 0, text: str = "", end: str = "" }
+
+/// Why an answer ended early, if that is no fault: `length` or `refusal`.
+pub fn early(why: str) -> str { if why.contains("cut off") { "length" } else if why.starts_with("the model declined") { "refusal" } else { "" } }
+
+priv fn Voice.why_claude(v: Voice, a: Answer) -> str { match v.end { "length" => "max_tokens", "refusal" => "refusal", _ => if a.calls.is_empty() { "end_turn" } else { "tool_use" } } }
+priv fn Voice.why_chat(v: Voice, a: Answer) -> str { match v.end { "length" => "\"length\"", "refusal" => "\"content_filter\"", _ => if a.calls.is_empty() { "\"stop\"" } else { "\"tool_calls\"" } } }
+
+/// Ends what is open.
+pub fn Voice.shut(mut v: Voice) -> str { v.turn_to("end") }
+
+priv fn event(kind: str, body: str) -> str { "event: $kind\ndata: {\"type\":\"$kind\"${if body.is_empty() { "" } else { ",$body" }}}\n\n" }
+priv fn Voice.chunk(v: Voice, delta: str, end: str) -> str { "data: {\"id\":\"${v.id}\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":${std.json.encode(v.model)},\"choices\":[{\"index\":0,\"delta\":{$delta},\"finish_reason\":$end}]}\n\n" }
+
+pub fn Voice.start(mut v: Voice) -> str {
+    match v.tongue {
+        .Claude => event("message_start", "\"message\":{\"id\":\"${v.id}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":${std.json.encode(v.model)},\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}"),
+        .Replies => event("response.created", "\"response\":{\"id\":\"${v.id}\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":${std.json.encode(v.model)},\"output\":[]}"),
+        _ => v.chunk("\"role\":\"assistant\",\"content\":\"\"", "null"),
+    }
+}
+
+/// Ends the part that is open, if it is not of this kind.
+priv fn Voice.turn_to(mut v: Voice, kind: str) -> str {
+    if v.open == kind { return "" }
+    let out: str = ""
+    if !v.open.is_empty() {
+        out.push(match v.tongue {
+            .Claude => event("content_block_stop", "\"index\":${v.index}"),
+            .Replies => if v.open == "text" { both(event("response.output_text.done", "\"item_id\":\"${v.id}-${v.index}\",\"output_index\":${v.index},\"content_index\":0,\"text\":${std.json.encode(v.text)}"), event("response.output_item.done", "\"output_index\":${v.index},\"item\":${v.message_item()}")) } else { "" },
+            _ => "",
+        })
+        if v.tongue is .Claude || v.open == "text" { v.index += 1 }
+    }
+    v.open = kind.clone()
+    v.text = ""
+    if kind == "text" || kind == "thinking" {
+        out.push(match v.tongue {
+            .Claude => event("content_block_start", "\"index\":${v.index},\"content_block\":${if kind == "text" { "{\"type\":\"text\",\"text\":\"\"}" } else { "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}" }}"),
+            .Replies => if kind == "text" { both(event("response.output_item.added", "\"output_index\":${v.index},\"item\":{\"type\":\"message\",\"id\":\"${v.id}-${v.index}\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}"), event("response.content_part.added", "\"item_id\":\"${v.id}-${v.index}\",\"output_index\":${v.index},\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\",\"annotations\":[]}")) } else { "" },
+            _ => "",
+        })
+    }
+    out
+}
+
+priv fn both(a: str, b: str) -> str { "$a$b" }
+
+priv fn Voice.message_item(v: Voice) -> str { "{\"type\":\"message\",\"id\":\"${v.id}-${v.index}\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":${std.json.encode(v.text)},\"annotations\":[]}]}" }
+
+/// One more piece, said or only thought.
+pub fn Voice.piece(mut v: Voice, said: bool, text: str) -> str {
+    if text.is_empty() { return "" }
+    let t = std.json.encode(text)
+    let out = v.turn_to(if said { "text" } else { "thinking" })
+    v.text.push(text)
+    out.push(match v.tongue {
+        .Claude => event("content_block_delta", "\"index\":${v.index},\"delta\":${if said { "{\"type\":\"text_delta\",\"text\":$t}" } else { "{\"type\":\"thinking_delta\",\"thinking\":$t}" }}"),
+        .Replies => if said { event("response.output_text.delta", "\"item_id\":\"${v.id}-${v.index}\",\"output_index\":${v.index},\"content_index\":0,\"delta\":$t") } else { "" },
+        _ => v.chunk("${if said { "\"content\"" } else { "\"reasoning_content\"" }}:$t", "null"),
+    })
+    out
+}
+
+priv fn Voice.items(v: Voice, a: Answer) -> str {
+    let out: Vec<str> = []
+    if !a.said.is_empty() { let m = Voice { tongue: v.tongue, model: "", id: v.id.clone(), text: a.said.clone() }; out.push(m.message_item()) }
+    for c in a.calls { out.push(call_item(v.id, out.len(), c)) }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn call_item(id: str, k: u64, c: ToolCall) -> str { "{\"type\":\"function_call\",\"id\":\"$id-$k\",\"call_id\":${std.json.encode(c.id)},\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(arguments_of(c))},\"status\":\"completed\"}" }
+
+priv fn Voice.whole_reply(v: Voice, a: Answer) -> str {
+    "{\"id\":\"${v.id}\",\"object\":\"response\",\"created_at\":0,\"status\":\"${if v.end.is_empty() { "completed" } else { "incomplete" }}\"${if v.end.is_empty() { "" } else { ",\"incomplete_details\":{\"reason\":\"${if v.end == "length" { "max_output_tokens" } else { "content_filter" }}\"}" }},\"model\":${std.json.encode(v.model)},\"output\":${v.items(a)},\"usage\":{\"input_tokens\":${a.usage.prompt_tokens},\"input_tokens_details\":{\"cached_tokens\":${a.usage.prompt_cache_hit_tokens}},\"output_tokens\":${a.usage.completion_tokens},\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":${a.usage.prompt_tokens + a.usage.completion_tokens}}}"
+}
+
+priv fn claude_usage(u: Usage) -> str { "{\"input_tokens\":${u.prompt_tokens - std.num.min(u.prompt_cache_hit_tokens, u.prompt_tokens)},\"cache_read_input_tokens\":${u.prompt_cache_hit_tokens},\"output_tokens\":${u.completion_tokens}}" }
+priv fn chat_usage(u: Usage) -> str { "{\"prompt_tokens\":${u.prompt_tokens},\"completion_tokens\":${u.completion_tokens},\"total_tokens\":${u.prompt_tokens + u.completion_tokens},\"prompt_tokens_details\":{\"cached_tokens\":${u.prompt_cache_hit_tokens}}}" }
+
+/// The end of an answer that came in pieces.
+pub fn Voice.finish(mut v: Voice, a: Answer) -> str {
+    let out = v.turn_to("end")
+    match v.tongue {
+        .Claude => {
+            for c in a.calls {
+                out.push(event("content_block_start", "\"index\":${v.index},\"content_block\":{\"type\":\"tool_use\",\"id\":${std.json.encode(c.id)},\"name\":${std.json.encode(c.function.name)},\"input\":{}}"))
+                out.push(event("content_block_delta", "\"index\":${v.index},\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":${std.json.encode(arguments_of(c))}}"))
+                out.push(event("content_block_stop", "\"index\":${v.index}"))
+                v.index += 1
+            }
+            out.push(event("message_delta", "\"delta\":{\"stop_reason\":\"${v.why_claude(a)}\",\"stop_sequence\":null},\"usage\":${claude_usage(a.usage)}"))
+            out.push(event("message_stop", ""))
+        },
+        .Replies => {
+            for c in a.calls {
+                out.push(event("response.output_item.added", "\"output_index\":${v.index},\"item\":${call_item(v.id, v.index, c)}"))
+                out.push(event("response.function_call_arguments.done", "\"item_id\":\"${v.id}-${v.index}\",\"output_index\":${v.index},\"arguments\":${std.json.encode(arguments_of(c))}"))
+                out.push(event("response.output_item.done", "\"output_index\":${v.index},\"item\":${call_item(v.id, v.index, c)}"))
+                v.index += 1
+            }
+            out.push(event(if v.end.is_empty() { "response.completed" } else { "response.incomplete" }, "\"response\":${v.whole_reply(a)}"))
+        },
+        _ => {
+            for k in 0..a.calls.len() {
+                let c: view ToolCall = a.calls[k]
+                out.push(v.chunk("\"tool_calls\":[{\"index\":$k,\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(arguments_of(c))}}}]", "null"))
+            }
+            out.push(v.chunk("", v.why_chat(a)))
+            out.push("data: {\"id\":\"${v.id}\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":${std.json.encode(v.model)},\"choices\":[],\"usage\":${chat_usage(a.usage)}}\n\ndata: [DONE]\n\n")
+        },
+    }
+    out
+}
+
+/// The same answer in one piece.
+pub fn Voice.whole(v: Voice, a: Answer) -> str {
+    match v.tongue {
+        .Claude => {
+            let parts: Vec<str> = []
+            if !a.thought.is_empty() { parts.push("{\"type\":\"thinking\",\"thinking\":${std.json.encode(a.thought)},\"signature\":\"\"}") }
+            if !a.said.is_empty() { parts.push(text_part(a.said)) }
+            for c in a.calls { parts.push("{\"type\":\"tool_use\",\"id\":${std.json.encode(c.id)},\"name\":${std.json.encode(c.function.name)},\"input\":${arguments_of(c)}}") }
+            "{\"id\":\"${v.id}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":${std.json.encode(v.model)},\"content\":[${std.text.join(parts, ",")}],\"stop_reason\":\"${v.why_claude(a)}\",\"stop_sequence\":null,\"usage\":${claude_usage(a.usage)}}"
+        },
+        .Replies => v.whole_reply(a),
+        _ => {
+            let calls = [call_json(c.id, c.function.name, arguments_of(c)) for c in a.calls]
+            let more = if calls.is_empty() { "" } else { ",\"tool_calls\":[${std.text.join(calls, ",")}]" }
+            let thought = if a.thought.is_empty() { "" } else { ",\"reasoning_content\":${std.json.encode(a.thought)}" }
+            "{\"id\":\"${v.id}\",\"object\":\"chat.completion\",\"created\":0,\"model\":${std.json.encode(v.model)},\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":${if a.said.is_empty() { "null" } else { std.json.encode(a.said) }}$thought$more},\"finish_reason\":${v.why_chat(a)}}],\"usage\":${chat_usage(a.usage)}}"
+        },
+    }
+}
+
+/// Trouble, in the words of whoever asked.
+pub fn trouble_as(t: Tongue, status: u64, why: str) -> str {
+    let kind: str = match status { 400 | 404 | 411 | 413 => "invalid_request_error", 401 => "authentication_error", 403 => "permission_error", 429 => "rate_limit_error", _ => "api_error" }
+    let error = "\"error\":{\"type\":\"$kind\",\"message\":${std.json.encode(why)}}"
+    if t is .Claude { "{\"type\":\"error\",$error}" } else { "{$error}" }
+}

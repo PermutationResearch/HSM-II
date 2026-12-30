@@ -1,0 +1,76 @@
+/// A review of a commit or pull request stays on its original diff. The
+/// file picker points back into that page so marks and comments survive.
+namespace look
+
+priv fn review_files(p: Page) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let headers = false
+    for i in 0..p.rows.len() {
+        let t = p.rows[i].text.clone()
+        if t.starts_with("diff --git ") {
+            // Binary changes and pure renames may have no +++ header.
+            let names = std.text.splitn(t[11..t.len()].clone(), " b/", 2)
+            let label = if names.len() == 2 { names[1].clone() } else { t[11..t.len()].clone() }
+            out.push(Row { text: label, place: .ReviewJump(i) })
+            headers = true
+        } else if t.starts_with("@@") {
+            headers = false
+        } else if headers && (t.starts_with("+++ b/") || t.starts_with("--- a/")) {
+            out[out.len() - 1].text = t[6..t.len()].trim().clone()
+        }
+    }
+    out
+}
+
+priv fn jump_in_review(mut s: State, row: u64) {
+    let last = s.pages.len() - 1
+    s.pages[last].text = false
+    s.pages[last].at = row
+    s.pages[last].top = row
+    s.move_by(0)
+}
+
+/// In a branch comparison the parent page already contains the file list.
+/// Replace just the current file and move its selection on the parent too.
+priv fn step_branch(mut s: State, here: Here, key: str) needs { Disk } {
+    let last = s.pages.len() - 1
+    if last == 0 || !(s.pages[last - 1].place is .Review(_)) { return }
+    if key == "V" { back(mut s, here); return }
+    let list = last - 1
+    let n = s.pages[list].rows.len()
+    if n == 0 { return }
+    let next = (s.pages[list].at + (if key == "]" { 1 } else { n - 1 })) % n
+    let got = try page_of(s.pages[list].rows[next].place, here)
+    match got {
+        .Ok(page) => {
+            s.pages[last] = page.clone()
+            s.pages[list].at = next
+            s.said = "File ${next + 1} of $n"
+        },
+        .Err(e) => s.said = e.why.clone(),
+    }
+}
+
+priv fn browse_review(mut s: State, here: Here, key: str) needs { Disk } {
+    let last = s.pages.len() - 1
+    if s.pages[last].place is .Range { .. } { step_branch(mut s, here, key); return }
+    let files = review_files(s.pages[last])
+    let n = files.len()
+    if n == 0 { s.said = "No files in this diff"; return }
+    let row = if s.pages[last].text { s.pages[last].top } else { s.pages[last].at }
+    let current: u64 = 0
+    let before_first = true
+    for i in 0..n {
+        if files[i].place is .ReviewJump(at) && at <= row { current = i; before_first = false }
+    }
+    if key == "V" {
+        s.pages.push(Page { place: .ReviewFiles, title: "Files in review · $n", rows: move files, at: current })
+        s.move_by(0)
+        return
+    }
+    let next = if key == "]" { if before_first { 0 } else { (current + 1) % n } } else { (current + n - 1) % n }
+    if files[next].place is .ReviewJump(at) {
+        jump_in_review(mut s, at)
+        s.said = "File ${next + 1} of $n · ${files[next].text}"
+    }
+}

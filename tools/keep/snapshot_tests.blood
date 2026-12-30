@@ -1,0 +1,21 @@
+namespace keep
+
+test "snapshot names stay inside the keep folder" {
+    assert snap_safe_name("pane-1")
+    assert snap_safe_name("agent_2.old")
+    assert !snap_safe_name("")
+    assert !snap_safe_name("../etc")
+    assert !snap_safe_name("a/b")
+    assert !snap_safe_name("name with space")
+}
+
+test "a snapshot file round-trips through JSON" {
+    let file = SnapFile { saved_ns: 9, programs: [SnapOne { name: "sh", cwd: "/tmp", words: ["bash"], screen: "hello", attached: true }] }
+    let text = std.json.encode(file)
+    let read = std.json.decode<SnapFile>(text) ?? SnapFile {}
+    assert read.saved_ns == 9
+    assert read.programs.len() == 1u64
+    assert read.programs[0u64].name == "sh"
+    assert read.programs[0u64].screen == "hello"
+    assert read.programs[0u64].attached
+}

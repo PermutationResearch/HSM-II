@@ -1,0 +1,471 @@
+/// Each invocation owns its timers, network readers and child processes.
+/// Replay returns the previous answer instead of issuing the same effect twice.
+/// Python is isolated (-I) so a plugin cannot shadow the supervisor's imports.
+namespace bterm
+
+priv const BT_LUAU: str = r##"import http.client, json, os, pathlib, queue, re, select, shutil, signal, subprocess
+import sys, tempfile, termios, threading, time, tty, urllib.parse
+from pathlib import Path
+
+def quote(s):
+    raw = s if isinstance(s, bytes) else s.encode('utf-8')
+    return '"' + ''.join('\\%03d' % b for b in raw) + '"'
+def literal(value):
+    if value is None: return 'nil'
+    if isinstance(value, (bytes, str)): return quote(value)
+    if isinstance(value, list):
+        return 'tern.json.array({' + ','.join(literal(v) if v is not None else 'tern.json.null' for v in value) + '})'
+    if isinstance(value, dict): return '{' + ','.join('['+quote(k)+']='+literal(v) for k,v in value.items()) + '}'
+    return json.dumps(value,allow_nan=False)
+
+def process(argv, opts):
+    if not isinstance(argv, list) or not argv: raise ValueError('expected argv')
+    timeout = opts.get('timeout_ms', 0) / 1000
+    try:
+        p = subprocess.run(argv, cwd=opts.get('cwd') or None, input=opts.get('stdin','').encode(),
+            env={**os.environ, **opts.get('env', {})}, timeout=timeout if timeout > 0 else None, capture_output=True)
+        return dict(status=max(-1,p.returncode), stdout=p.stdout, stderr=p.stderr, timed_out=False)
+    except subprocess.TimeoutExpired as e:
+        return dict(status=-1, stdout=e.stdout or b'', stderr=e.stderr or b'', timed_out=True)
+
+def fetch(url, opts, stream=None):
+    u = urllib.parse.urlsplit(url)
+    if u.scheme not in ('http','https') or not u.hostname: raise ValueError('expected HTTP or HTTPS URL')
+    timeout = opts.get('timeout_ms', 30000) / 1000
+    deadline = time.monotonic() + (timeout if timeout > 0 else 30)
+    cls = http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection
+    conn = cls(u.hostname, u.port, timeout=timeout if timeout > 0 else 30)
+    try:
+        target = urllib.parse.urlunsplit(('', '', u.path or '/', u.query, ''))
+        body = opts['body'].encode() if 'body' in opts else None
+        conn.request(opts.get('method', 'GET'), target, body, opts.get('headers', {}))
+        response = conn.getresponse()
+        head = dict(status=response.status, headers={k.lower():v for k,v in response.getheaders()})
+        if stream is not None:
+            return stream(response, head, deadline)
+        data = response.read(16777217)
+        if len(data)>16777216: raise OSError('response exceeds 16 MiB')
+        return dict(**head, body=data, timed_out=False)
+    except (OSError, http.client.HTTPException) as e:
+        return dict(status=0, headers={}, body='', error=str(e), timed_out=isinstance(e,TimeoutError))
+    finally:
+        conn.close()
+
+def request(op, key, body):
+    if op == 'decode': return dict(value=json.loads(key))
+    if op == 'run': return process(json.loads(key), json.loads(body))
+    if op == 'fetch': return fetch(key, json.loads(body))
+    if op == 'sha256':
+        import hashlib
+        return hashlib.sha256(bytes.fromhex(key)).hexdigest()
+    if op in ('base64','unbase64'):
+        import base64
+        if op == 'base64':
+            raw = bytes.fromhex(key)
+            return base64.urlsafe_b64encode(raw).rstrip(b'=') if body=='url' else base64.b64encode(raw)
+        compact = ''.join(key.split())
+        if set(compact)&set('-_') and set(compact)&set('+/'): raise ValueError('mixed base64 alphabets')
+        if '=' not in compact: compact += '=' * (-len(compact)%4)
+        return base64.b64decode(compact, altchars=b'-_', validate=True)
+    if op == 'bounded':
+        import stat
+        limit = int(body)
+        if limit < 0: raise ValueError('negative byte limit')
+        with os.fdopen(os.open(key, os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW), 'rb') as f:
+            metadata = os.fstat(f.fileno())
+            if not stat.S_ISREG(metadata.st_mode): raise ValueError('expected regular file')
+            if metadata.st_size > limit: raise ValueError('byte limit exceeded')
+            data = f.read(limit+1)
+            if len(data)>limit: raise ValueError('byte limit exceeded')
+            return data
+    if op == 'read': return Path(key).read_bytes()
+    if op == 'write':
+        Path(key).write_text(body)
+        return True
+    if op == 'exists': return Path(key).exists()
+    if op == 'mkdir':
+        Path(key).mkdir(parents=True, exist_ok=True)
+        return True
+    if op == 'list': return sorted(os.listdir(key))
+    if op == 'remove':
+        target = Path(key)
+        if not key or target.resolve() in (Path('/'), Path.home()):
+            raise ValueError('refusing to remove the home or root directory')
+        if target.is_symlink() or not target.is_dir(): target.unlink(missing_ok=True)
+        else: shutil.rmtree(target)
+        return True
+    if op not in ('kvget', 'kvset'): raise ValueError('unsupported operation')
+    path = Path(os.environ['TERN_PLUGIN_DATA'])/'kv.json'
+
+    values = json.loads(path.read_text()) if path.exists() else {}
+    if op == 'kvget': return dict(value=values.get(key))
+    value = json.loads(body)
+    if value is None: values.pop(key, None)
+    else: values[key] = value
+    data = json.dumps(values, allow_nan=False)
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as f:
+        f.write(data)
+    os.replace(f.name, path)
+    return True
+
+def background(fn, *args):
+    t = threading.Thread(target=fn, args=args, daemon=True)
+    t.start()
+    return t
+
+class Child:
+    def __init__(self, argv, opts, emit):
+        if not isinstance(argv, list) or not argv: raise ValueError('expected argv')
+        if opts.get('split', 'lines') not in ('lines', 'chunks'): raise ValueError('expected lines or chunks')
+        self.p = subprocess.Popen(argv, cwd=opts.get('cwd') or None, env={**os.environ, **opts.get('env', {})},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.writes = queue.Queue()
+        self.closed = False
+        self.tail = b''
+        background(self.writer)
+        def reader(name, pipe):
+            with pipe:
+                while True:
+                    split = opts.get('split') != 'chunks'
+                    data = pipe.readline(16777216) if split else pipe.read1(65536)
+                    if not data: break
+                    if opts.get(name):
+                        if split and data.endswith(b'\n'): data = data[:-1].removesuffix(b'\r')
+                        emit(name, data)
+                    elif name == 'stderr':
+                        self.tail = (self.tail + data)[-65536:]
+        out = background(reader, 'stdout', self.p.stdout)
+        err = background(reader, 'stderr', self.p.stderr)
+        def finish():
+            status = self.p.wait()
+            out.join()
+            err.join()
+            emit('exit', dict(pid=self.p.pid, status=max(-1, status), stderr=self.tail))
+        background(finish)
+
+    def writer(self):
+        try:
+            with self.p.stdin:
+                while True:
+                    data = self.writes.get()
+                    if data is None: break
+                    self.p.stdin.write(data)
+                    self.p.stdin.flush()
+        except OSError:
+            self.closed = True
+
+    def control(self, op, data):
+        if op == 'kill':
+            self.p.send_signal({'kill': signal.SIGKILL, 'terminate': signal.SIGTERM,
+                                'interrupt': signal.SIGINT}[data])
+        elif op == 'close':
+            if not self.closed:
+                self.closed = True
+                self.writes.put(None)
+        elif op == 'stdin':
+            if self.closed or self.p.poll() is not None: raise ValueError("the child's stdin is closed")
+            self.writes.put(bytes.fromhex(data))
+        return True
+
+class Supervisor:
+    def __init__(self):
+        self.start = time.monotonic()
+        self.events = queue.Queue(maxsize=32)
+        self.children, self.streams, self.timers = {}, {}, {}
+        self.ui_caps = set()
+        self.caps = set(os.getenv('BTERM_CAPS', '').split())
+        self.serial = 0
+
+    def stream(self, id, url, opts):
+        resume = queue.Queue()
+        self.streams[id] = resume
+        def read(response, head, deadline):
+            while True:
+                data = response.read1(65536)
+                if not data: return dict(**head, body='', timed_out=False)
+                self.events.put(dict(id=id, kind='chunk', value=data, head=head))
+                try:
+                    if resume.get(timeout=max(0, deadline-time.monotonic())) == 'stop':
+                        return dict(**head, body='', timed_out=False, error='stopped')
+                except queue.Empty:
+                    raise TimeoutError('request timed out')
+        def run():
+            try:
+                result = fetch(url, opts, read)
+            except Exception as err:
+                result = dict(status=0, headers={}, body='', timed_out=False, error=str(err))
+            self.events.put(dict(id=id, kind='done', value=result))
+        background(run)
+
+    def answer(self, op, key='', body=''):
+        if op in ('spawn','run','kill','stdin','close'): cap = 'process'
+        elif op in ('fetch','stream','resume'): cap = 'network'
+        elif op in ('read','bounded','write','exists','mkdir','list','remove'): cap = 'fs'
+        else: cap = None
+        if cap and cap not in self.caps:
+            raise PermissionError(f'tern.{cap} was not allowed: declare "{cap}" and approve the plugin')
+        self.serial += 1
+        id = self.serial
+        if op == 'ui-cap':
+            # An entry may see only the intersection of its declared and
+            # approved capabilities. Never accept a command from the bundle.
+            if key != 'session' or body != 'panes' or key not in self.caps or key not in self.ui_caps:
+                return dict(ok=False, value='capability not available')
+            binary = os.getenv('HSM_BTERM')
+            if not binary: return dict(ok=False, value='no local terminal')
+            try:
+                data = subprocess.check_output([binary,'ctl','ls','--json'], timeout=3, stderr=subprocess.DEVNULL)
+                return dict(ok=True, value=json.loads(data))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return dict(ok=False, value='cannot list panes')
+        if op == 'now': return (time.monotonic() - self.start) * 1000
+        if op == 'timer':
+            self.timers[id] = time.monotonic() + max(0, float(key))/1000
+            return id
+        if op == 'cancel':
+            self.timers.pop(int(key), None)
+            return True
+        if op == 'spawn':
+            def emit(kind, value): self.events.put(dict(id=id, kind=kind, value=value))
+            child = Child(json.loads(key), json.loads(body), emit)
+            self.children[id] = child
+            return dict(id=id, pid=child.p.pid)
+        if op in ('stdin','close','kill'):
+            child = self.children.get(int(key))
+            if child is None:
+                if op == 'stdin': raise ValueError("the child's stdin is closed")
+                return True
+            return child.control(op, body)
+        if op == 'stream':
+            self.stream(id, key, json.loads(body))
+            return id
+        if op == 'resume':
+            self.streams[int(key)].put(body)
+            return True
+        return request(op, key, body)
+
+    def next_event(self, block):
+        while block or self.children or self.streams or self.timers:
+            delay = None
+            if self.timers:
+                id = min(self.timers, key=self.timers.get)
+                delay = self.timers[id] - time.monotonic()
+                if delay <= 0:
+                    del self.timers[id]
+                    return dict(id=id, kind='timer')
+            if block:
+                if select.select([0], [], [], 0)[0]: return 'input'
+                delay = min(delay, 0.025) if delay is not None else 0.025
+            try:
+                event = self.events.get(timeout=delay)
+            except queue.Empty:
+                continue
+            if event['kind'] == 'exit': self.children.pop(event['id']).control('close', '')
+            if event['kind'] == 'done': self.streams.pop(event['id'])
+            return event
+
+    def shutdown(self):
+        for child in self.children.values():
+            child.control('close', '')
+            if child.p.poll() is None:
+                child.p.kill()
+                child.p.wait()
+        for resume in self.streams.values(): resume.put('stop')
+
+def unescape(s):
+    return re.sub(r'\\([\\nt])', lambda m: {'n':'\n','t':'\t','\\':'\\'}[m[1]], s)
+
+def render(main, program, events, answers, journal, supervisor):
+    for turn in range(201):
+        main.write_text(program.replace('--EVENTS--', literal(events), 1).replace('--RESULTS--', ''.join(answers), 1))
+        run = subprocess.run(['/bin/sh', '-c', 'ulimit -t 2 && exec luau "$1"', 'plugin', main.name],
+                             stdin=subprocess.DEVNULL, capture_output=True)
+        req = next((line for line in run.stdout.split(b'\n') if line.startswith(b'@ask\t')), None)
+        if req is None:
+            if run.returncode:
+                sys.stderr.buffer.write(run.stderr)
+                sys.exit(1)
+            return run.stdout.decode(errors='replace')
+        fields = list(map(unescape, req.decode().split('\t')[1:]))
+        try:
+            result = literal(supervisor.answer(*fields))
+        except Exception as err:
+            result = literal(dict(err=fields[0]+': '+str(err)))
+        line = f'__results[{len(answers)+1}] = {result}\n'
+        answers.append(line)
+        if journal:
+            with journal.open('a') as f: f.write(line)
+    raise ValueError('it asked for more than 200 things')
+
+def canvas_frame(spec, images):
+    import base64, io
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return '[Canvas needs Pillow in the system Python]'
+    w,h = int(spec['width']),int(spec['height'])
+    if not (1<=w<=2048 and 1<=h<=2048): raise ValueError('invalid canvas size')
+    image = Image.new('RGBA',(w,h))
+    def paint(img, items, ox, oy, depth):
+        if depth > 16: raise ValueError('canvas groups are nested too deeply')
+        draw = ImageDraw.Draw(img)
+        for item in items:
+            kind = item.get('kind') or item.get('type')
+            x,y = ox+int(item.get('x',0)),oy+int(item.get('y',0))
+            width,height = int(item.get('width',item.get('w',0))),int(item.get('height',item.get('h',0)))
+            if width<0 or height<0 or width>4096 or height>4096: raise ValueError('invalid canvas area')
+            color = item.get('fill',item.get('color','white'))
+            if kind=='rect' and width and height:
+                draw.rectangle((x,y,x+width-1,y+height-1),fill=color,outline=item.get('stroke'))
+            elif kind=='text':
+                draw.text((x,y),str(item.get('text','')),fill=color)
+            elif kind=='path':
+                points = [(ox+int(px),oy+int(py)) for px,py in item['points']]
+                if len(points)>=3 and item.get('fill'): draw.polygon(points,fill=color)
+                if item.get('stroke') or not item.get('fill'):
+                    draw.line(points,fill=item.get('stroke',color),width=max(1,min(int(item.get('strokeWidth',1)),64)))
+            elif kind=='image':
+                path = images.get(item.get('name'))
+                if not path: raise ValueError('undeclared canvas image')
+                with Image.open(path,formats=['PNG']) as src:
+                    if max(src.size)>4096: raise ValueError('oversized canvas image')
+                    png = src.convert('RGBA')
+                    if width and height: png = png.resize((width,height))
+                    img.alpha_composite(png,(x,y))
+            elif kind=='transform':
+                paint(img,item['items'],x,y,depth+1)
+            elif kind=='clip' and width and height:
+                layer=Image.new('RGBA',img.size)
+                paint(layer,item['items'],ox,oy,depth+1)
+                img.alpha_composite(layer.crop((x,y,x+width,y+height)),(x,y))
+            elif kind not in ('region','rect','clip'): raise ValueError('unknown canvas item')
+    paint(image,spec['items'],0,0,0)
+    with io.BytesIO() as data:
+        image.save(data,'PNG')
+        encoded=base64.b64encode(data.getvalue()).decode()
+    return ''.join('\033_G'+('a=T,f=100,q=2,' if i==0 else '')+
+                   'm='+str(int(i+4096<len(encoded)))+';'+encoded[i:i+4096]+'\033\\'
+                   for i in range(0,len(encoded),4096))
+
+def display(text, images):
+    actions = []
+    print('\033[H\033[2J', end='')
+    for line in text.split('\n')[:-1]:
+        fields = line.split('\t', 2)
+        if len(fields)==3 and fields[0]=='@canvas':
+            print(canvas_frame(json.loads(fields[2]),images))
+        elif len(fields) == 3 and fields[0] in ('@act','@input'):
+            actions.append(fields[:2])
+            print(f'[{len(actions)}] {fields[2]}')
+        else: print(line)
+    sys.stdout.flush()
+    return actions
+
+def input_event(actions, old):
+    key = os.read(0, 1).decode(errors='replace')
+    if not key: return None
+    if key=='\x1b' and select.select([0],[],[],0.02)[0]:
+        suffix = os.read(0,1)
+        if suffix in (b'[',b'O') and select.select([0],[],[],0.02)[0]:
+            arrow = os.read(0,1)
+            return 'key:'+{b'C':'ArrowRight',b'D':'ArrowLeft',b'H':'Home',b'F':'End',b'A':'ArrowUp',b'B':'ArrowDown'}.get(arrow,'Escape')
+        return 'key:Escape'
+    if not ('1' <= key <= '9' and int(key) <= len(actions)): return 'key:' + key
+    kind, name = actions[int(key)-1]
+    if kind == '@input':
+        if old: termios.tcsetattr(0, termios.TCSANOW, old)
+        try: name += '=' + input('Enter value > ')
+        finally:
+            if old: tty.setcbreak(0, termios.TCSANOW)
+    return name
+
+def ui_styles(paths):
+    # Translate the terminal-safe subset of bundle CSS to SGR parameters.
+    rules = {}
+    for path in paths:
+        file = Path(path).resolve()
+        if Path.cwd() not in file.parents or file.suffix!='.css': raise ValueError('invalid UI stylesheet')
+        css = re.sub(r'/\*.*?\*/','',file.read_text(),flags=re.S)
+        for selector, body in re.findall(r'([^{}]+)\{([^{}]+)\}',css):
+            codes = []
+            for item in body.split(';'):
+                key,_,value = item.partition(':')
+                key,value = key.strip(),value.strip()
+                if key=='font-weight' and value in ('bold','600','700','800','900'): codes.append('1')
+                if key=='font-style' and value=='italic': codes.append('3')
+                if key=='text-decoration' and value=='underline': codes.append('4')
+                if key in ('color','background-color') and re.fullmatch(r'#[a-fA-F0-9]{6}',value):
+                    codes.append('38' if key=='color' else '48')
+                    codes.extend(['2',*(str(int(value[i:i+2],16)) for i in (1,3,5))])
+            for key in selector.split(','):
+                if codes: rules[key.strip()] = ';'.join(codes)
+    return rules
+
+def main(prelude, ui_code, file, *args):
+    if not shutil.which('luau'):
+        sys.exit(f'{file} is written in Luau: install the luau program to run it (brew install luau)')
+    folder = os.getenv('BTERM_PLUGIN_FOLDER', Path.cwd().name)
+    plugin_id = os.getenv('BTERM_PLUGIN_ID', folder)
+    data = Path.home()/'.local/share/bterm/plugins'/folder
+    data.mkdir(parents=True, exist_ok=True)
+    os.environ['TERN_PLUGIN_DATA'] = str(data)
+    plugin = dict(id=plugin_id, name=os.getenv('BTERM_PLUGIN_NAME', plugin_id), dir=str(Path.cwd()), data=str(data))
+    env = dict(pane=os.getenv('BTERM_PANE') or os.getenv('KEEP_NAME') or str(os.getpid()),
+               command=os.getenv('BTERM_COMMAND',''), cwd=os.getenv('BTERM_CWD',''), exit=int(os.getenv('BTERM_EXIT','0')))
+    platform = {'darwin':'macos','linux':'linux'}.get(sys.platform, 'unknown')
+    bundle = None
+    images = {}
+    if args and args[0] in ('ui-block','ui-service'):
+        mode, id, entry, modules, *rest = args
+        def source(path):
+            path = Path(path).resolve()
+            if Path.cwd() not in path.parents or path.suffix not in ('.luau','.lua'): raise ValueError('invalid UI source')
+            return path.read_text()
+        spec = json.loads(modules)
+        if isinstance(spec,list): spec = {'modules':spec}
+        for asset in spec.get('images',[]):
+            path = Path(asset).resolve()
+            if Path.cwd() not in path.parents or path.suffix.lower()!='.png' or not path.is_file():
+                raise ValueError('invalid UI image')
+            images[path.stem] = path
+        bundle = dict(entry=source(entry), service=mode=='ui-service',
+                      modules={Path(p).stem:source(p) for p in spec['modules']},
+                      styles=ui_styles(spec.get('styles',[])), caps=spec.get('capabilities',[]))
+        args = ['block', id, *rest]
+    kind = args[0] if args else ''
+    block = kind == 'block'
+    context = 'window' if kind in ('command','list') else 'host'
+    lines = sys.stdin.read().splitlines() if kind == 'lens' and not sys.stdin.isatty() else []
+    service = Path(file).read_text() if not bundle or bundle['service'] else ''
+    program = '\n'.join([prelude, ui_code if bundle else '', '__results = {}', '--RESULTS--',
+        '__events = --EVENTS--', '__args = '+literal(list(args)), '__lines = '+literal(lines),
+        '__env = '+literal(env), '__bundle = '+literal(bundle), 'tern.context = '+quote(context),
+        'tern.runtime = '+literal(dict(os=platform, jit=False)), 'tern.plugin = '+literal(plugin),
+        ';(function(...)', service, 'end)(table.unpack(__args))', '__finish()'])
+    journal = Path(os.environ['BTERM_RESULTS']) if os.getenv('BTERM_RESULTS') else None
+    answers = journal.read_text().splitlines(True) if journal and journal.is_file() else []
+    events = os.getenv('BTERM_EVENTS','').splitlines()
+    old = termios.tcgetattr(0) if block and os.isatty(0) else None
+    supervisor = Supervisor()
+    if bundle: supervisor.ui_caps = set(bundle["caps"])
+    if old: tty.setcbreak(0, termios.TCSANOW)
+    with tempfile.NamedTemporaryFile(dir='.', prefix='.run.', suffix='.luau') as f:
+        try:
+            while True:
+                text = render(Path(f.name), program, events, answers, journal, supervisor)
+                if block: actions = display(text, images)
+                event = supervisor.next_event(block)
+                if event is None:
+                    sys.stdout.write(text)
+                    break
+                if event == 'input':
+                    event = input_event(actions, old)
+                    if event is None: break
+                events.append(event)
+        finally:
+            if old: termios.tcsetattr(0, termios.TCSANOW, old)
+            supervisor.shutdown()
+
+if __name__ == '__main__':
+    main(*sys.argv[1:])
+"##

@@ -1,0 +1,94 @@
+/// The filter of a file of JSON lines: words to find, `.path=value`, or a
+/// subset of `jq` that selects values which are there.
+namespace look
+
+/// Records with the words in a key or a value, whatever their case.
+priv const WORDS_IN: str = r##"input_line_number as $n | (fromjson?) as $r | $r
+| select([paths as $k | $k[-1] | strings] + [.. | scalars | tostring] | any(.[]; ascii_downcase | contains($w | ascii_downcase)))
+| "\($n)""##
+
+/// Records whose field at `$p` is `$v`: a string, or else a number, `null` or
+/// a boolean as it is written.
+priv const FIELD_IS: str = r##"input_line_number as $n | (fromjson?) as $r | $r
+| select(any(paths; . == $p)) | getpath($p) as $x
+| select(if $how == "written" then ($x | type) != "string" and ($x | tojson) == $v else $x == $v end)
+| "\($n)""##
+
+priv const THERE: str = r##"def there($q): . as $r | ($q | length) == 0 or (($r | getpath($q[:-1])) as $up | $q[-1] as $k
+  | if ($up | type) == "object" then ($up | has($k))
+    elif ($up | type) == "array" then ($k | type) == "number" and $k < ($up | length) and $k >= -($up | length)
+    else false end);
+def named: reduce .[] as $k (""; . + if ($k | type) == "number" then "[\($k)]"
+  elif ($k | test("^[A-Za-z_][A-Za-z0-9_]*$")) then ".\($k)" else ".[\($k | tojson)]" end);
+input_line_number as $n | (fromjson?) as $r | $r
+| (try path("##
+
+/// What follows the person's query, which `path` lets only select.
+priv const PICKED: str = r##") catch if (tostring | test("Invalid path expression")) then error("only values that are there can be selected; run jq in a terminal to change them") else empty end) as $q
+| select($r | there($q))
+| "\($n)\t\($q | named)\t\($q | tojson)\t\($r | getpath($q) | tojson)""##
+
+/// `.a.b=value` as the path and the value, if the query is one.
+priv fn field_asked(query: str) -> Option<(Vec<str>, str)> {
+    if !query.starts_with(".") { return .None }
+    let at = std.text.find(query, "=") ?? return .None
+    let value: str = query[at + 1u64..query.len()].clone()
+    if value.starts_with("=") { return .None }
+    let names: Vec<str> = []
+    for n in std.text.split(query[1u64..at].trim(), ".") {
+        if n.is_empty() || n.contains(" ") { return .None }
+        names.push(n.clone())
+    }
+    .Some((names, value.trim().clone()))
+}
+
+/// The records, or the values in them, that `query` leaves.
+pub fn filtered(path: str, query: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let asked = query.trim().clone()
+    let jq: str = if asked.starts_with("jq:") { asked[3u64..asked.len()].trim().clone() } else if asked.starts_with("select(") { asked.clone() } else { "" }
+    let args: Vec<str> = ["-R", "-r"]
+    if !jq.is_empty() {
+        // Refused by name: on most records these fail before `path` sees them.
+        if jq.contains("map(") || jq.contains("group_by(") { fail Failed { why: "only values that are there can be selected; run jq in a terminal to change them" } }
+        args.push("$THERE$jq$PICKED")
+    } else if field_asked(asked) is .Some(found) {
+        let (names, value) = found
+        let how: str = "string"
+        let want: str = value.clone()
+        if value.starts_with("\"") {
+            let text = try std.json.decode<str>(value)
+            want = match text { .Ok(t) => t.clone(), .Err(_) => fail Failed { why: "$value is not a quoted string" } }
+        } else if value == "null" || value == "true" || value == "false" || (try std.json.Value.parse(value)) is .Ok(.Number(_)) {
+            how = "written"
+        }
+        for a in ["--argjson", "p", std.json.encode(names), "--arg", "v", want.clone(), "--arg", "how", how.clone(), FIELD_IS] { args.push(a.clone()) }
+    } else {
+        for a in ["--arg", "w", asked.clone(), WORDS_IN] { args.push(a.clone()) }
+    }
+    args.push(path.clone())
+    let printed = said_by("/", "jq", args.view_of(), 0)?
+    let lines = std.text.lines(read_string(path)?)
+    let out: Vec<Row> = []
+    for found in std.text.lines(printed) {
+        if out.len() >= MOST_ROWS { break }
+        let part = std.text.split(found, "\t")
+        let n: Option<u64> = try std.num.parse_u64(part[0u64].clone())
+        let line = n ?? continue
+        if line == 0u64 || line > lines.len() { continue }
+        // A query that selects whole records leaves them as they are.
+        if part.len() < 4u64 || part[1u64].is_empty() {
+            out.push(Row { text: plain("$line  ${lines[line - 1u64]}"), place: .At { path: path.clone(), line } })
+        } else {
+            out.push(Row { text: plain("$line  ${part[1u64]}  ${part[3u64]}"), place: .Field { path: path.clone(), line, at: part[2u64].clone() } })
+        }
+    }
+    if out.is_empty() { out.push(Row { text: "Nothing matches", tone: .Quiet }) }
+    out
+}
+
+/// The change that gives the value at `at` what was typed: as JSON if it is
+/// that, else as a string.
+pub fn set_field(at: str, words: str) -> str {
+    let read = try std.json.Value.parse(words)
+    "setpath($at; ${if read is .Ok(_) { words.clone() } else { std.json.encode(words.clone()) }})"
+}

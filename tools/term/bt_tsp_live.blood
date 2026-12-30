@@ -1,0 +1,62 @@
+/// Interactive TSP: hello replies, frame acknowledgements, updates and button
+/// actions. Static flow cards still render through the vt patch. This module
+/// decides the reply a program should hear.
+namespace bterm
+
+priv struct BtTspReply { kind: str, body: str }
+
+priv fn bt_tsp_hello(payload: str, cols: u64) -> Option<BtTspReply> {
+    let request = std.json.Value.parse(payload) ?? return .None
+    let versions = request.get("v") ?? return .None
+    if !versions.is_array() { return .None }
+    for i in 0u64..versions.len() {
+        let version = versions.at(i) ?? continue
+        if version.as_u64() == .Some(1u64) {
+            return .Some(BtTspReply { kind: "r", body: "{\"r\":\"hello\",\"v\":1,\"term\":\"bterm\",\"cols\":$cols,\"kinds\":[\"col\",\"card\",\"text\",\"table\",\"button\",\"input\",\"editor\"],\"features\":[\"flow\",\"dock\"],\"credits\":2,\"apc\":65536}" })
+        }
+    }
+    .None
+}
+
+priv fn bt_tsp_ack(sf: str, seq: u64) -> BtTspReply {
+    BtTspReply { kind: "e", body: "{\"ev\":\"ack\",\"sf\":${std.json.encode(sf)},\"s\":$seq}" }
+}
+
+priv fn bt_tsp_action(sf: str, id: str, act: str) -> BtTspReply {
+    BtTspReply { kind: "e", body: "{\"ev\":\"action\",\"sf\":${std.json.encode(sf)},\"id\":${std.json.encode(id)},\"act\":${std.json.encode(act)}}" }
+}
+
+priv fn bt_tsp_accepts(verb: str, listen: bool) -> bool {
+    if verb == "q" || verb == "o" { return true }
+    listen && (verb == "f" || verb == "u" || verb == "x" || verb == "a")
+}
+
+priv fn bt_tsp_update_ok(doc: str) -> bool {
+    let parsed = try std.json.Value.parse(doc)
+    let .Ok(v) = parsed else { return false }
+    let ops = v.get("ops") ?? return false
+    ops.is_array() && ops.len() > 0u64 && ops.len() <= 32u64
+}
+
+/// Send only protocol-generated JSON, never raw program bytes.
+priv fn bt_tsp_wire(reply: BtTspReply) -> str {
+    "\x1b_tsp;${reply.kind};${reply.body}\x1b\\"
+}
+
+/// Deliver hello before buffered terminal actions. Programs send DA1 in
+/// the same write and fall back to ANSI if that answer arrives first.
+priv fn bt_tsp_flush(mut app: BtApp, wi: u64, pi: u64, mux: view BtMux) needs { pty.PtySys, std.os.Libc, std.Log } {
+    if app.wins[wi].model.panes[pi].state.term.sink.tsp_pending.is_empty() { return }
+    let pane = app.wins[wi].model.panes[pi].id
+    let pending = std.mem.replace(mut app.wins[wi].model.panes[pi].state.term.sink.tsp_pending, Vec.new<(str, str, u64)>())
+    for (verb, doc, seq) in pending {
+        let reply = if verb == "q" {
+            bt_tsp_hello(doc, app.wins[wi].model.panes[pi].state.term.size().cols) ?? continue
+        } else if verb == "error" {
+            BtTspReply { kind: "e", body: "{\"ev\":\"error\",\"msg\":${std.json.encode(doc)}}" }
+        } else if verb == "ack" {
+            bt_tsp_ack(doc, seq)
+        } else { continue }
+        let _ = bt_type_into(mut app, wi, pane, bt_tsp_wire(reply), mux)
+    }
+}

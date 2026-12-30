@@ -1,0 +1,38 @@
+namespace agent
+
+/// Checks one file with what is installed for its language, quickly and
+/// without changing it. Says nothing about languages it does not know.
+priv const CHECKER: str = r#"f=$1
+has() { command -v "$1" >/dev/null 2>&1; }
+# The nearest folder above the file that holds $1.
+above() { d=$(dirname -- "$f"); while [ ! -e "$d/$1" ]; do case $d in .|/|"$PWD") return 1;; esac; d=$(dirname -- "$d"); done; printf %s "$d"; }
+case $f in
+*.py) if has ruff; then ruff check --quiet --no-cache --no-fix --output-format concise --select E9,F -- "$f"
+      else python3 -c 'import ast,sys
+try: ast.parse(open(sys.argv[1],"rb").read())
+except SyntaxError as e: print(f"{sys.argv[1]}:{e.lineno}: {e.msg}")' "$f"; fi ;;
+*.js|*.mjs|*.cjs) has node && node --check -- "$f" 2>&1 | grep -v '^ *at \|^Node.js\|^$' ;;
+*.ts|*.tsx|*.mts|*.cts)
+  p=$(above tsconfig.json) && m=$(above node_modules/.bin/tsc) && n=${f#"$PWD"/} &&
+  "$m/node_modules/.bin/tsc" --noEmit --pretty false --incremental --tsBuildInfoFile "$TMPDIR/tsc-$(printf %s "$p" | cksum | cut -d' ' -f1)" -p "$p" | grep -F -- "${n##*/}(" ;;
+*.json) has python3 && python3 -c 'import json,sys
+try: json.load(open(sys.argv[1],"rb"))
+except ValueError as e: print(f"{sys.argv[1]}: {e}")' "$f" ;;
+*.sh|*.bash) bash -n -- "$f" 2>&1 ;;
+*.rb) has ruby && ruby -wc -- "$f" 2>&1 | grep -v '^Syntax OK' ;;
+*.go) has gofmt && gofmt -e -- "$f" 2>&1 >/dev/null ;;
+*.rs) has rustfmt && rustfmt --edition 2021 --emit stdout -- "$f" 2>&1 >/dev/null | grep -A4 '^error' ;;
+esac
+exit 0"#
+
+/// What is wrong in a file that was just changed, to follow the answer of the
+/// tool; empty when nothing is, or when it cannot be told in time.
+pub fn Shop.faults(s: Shop, path: str) -> str needs { Machine } {
+    // A path that starts with a dash is still a path.
+    let file = if path.starts_with("-") { "./$path" } else { path.clone() }
+    let went = try s.run(["/bin/bash", "-c", CHECKER.clone(), "check", file], 20)
+    let .Ok(ran) = went else { return "" }
+    let said = std.text.trim(ran.text)
+    if !ran.note.is_empty() || said.is_empty() { return "" }
+    "\n\n$path now has errors:\n${clip(said, 2_000)}"
+}

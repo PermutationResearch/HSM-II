@@ -1,0 +1,268 @@
+namespace checkout
+
+// What NFSv4.0 keeps about its clients (RFC 7530 section 9): their ids and
+// leases, and what they have open, locked or delegated.
+//
+// As in ovnfs, share reservations are refused, byte range locks are advisory,
+// and the sequence numbers of owners and stateids are not checked: requests
+// are applied as they come.
+
+/// Seconds a lease runs.
+pub const LEASE: i64 = 90
+/// A client that renews nothing for this many leases loses what it holds.
+priv const PERIODS: i64 = 3
+priv const SECOND: i64 = 1_000_000_000
+
+pub const OPEN: u32 = 1
+pub const LOCK: u32 = 2
+pub const DELEG: u32 = 3
+
+pub const EXPIRED: u32 = 10011
+pub const LOCK_DENIED: u32 = 10010
+pub const RESOURCE: u32 = 10018
+pub const STALE_CLIENTID: u32 = 10022
+pub const STALE_STATEID: u32 = 10023
+pub const BAD_STATEID: u32 = 10025
+
+/// A client id that was handed out, and where it can be called back.
+pub struct V4Client {
+    pub id: u64
+    pub name: Vec<u8>
+    pub verf: u64
+    pub confirm: u64
+    pub renewed: i64
+    /// Address and port of the callback program; port 0 for none.
+    pub host: str
+    pub port: u16
+    pub program: u32
+    pub ident: u32
+    /// A call got through and none failed since; or the last one failed.
+    pub up: bool
+    pub down: bool
+    pub probed: i64
+}
+
+/// The state one stateid names.
+pub struct Hold {
+    pub kind: u32
+    pub client: u64
+    pub owner: Vec<u8>
+    /// The mount and the file in it.
+    pub e: u32
+    pub file: u64
+    pub seq: u32
+    /// What an open may do: 1 read, 2 write.
+    pub access: u32
+    /// When a delegation was asked back; 0 while it was not.
+    pub recalled: i64
+    pub tries: u32
+    /// How the file was when a delegation of it was given.
+    pub was: u64
+}
+
+pub struct LockRange {
+    pub client: u64
+    pub owner: Vec<u8>
+    pub e: u32
+    pub file: u64
+    pub start: u64
+    pub end: u64
+    pub excl: bool
+}
+
+/// A file recalled twice in a short while is left undelegated for a time.
+pub struct Recalled { pub last: i64, pub thrash: bool }
+
+pub struct V4 {
+    /// Tells this server's client ids and stateids from those of one before.
+    pub boot: u32
+    /// Until then clients may take back what they held before a restart.
+    pub grace: i64
+    pub clients: Map<u64, V4Client>
+    pub unconfirmed: Map<u64, V4Client>
+    pub expired: Map<u64, i64>
+    pub given: u32
+    pub counter: u64
+    pub holds: Map<u64, Hold>
+    pub locks: Vec<LockRange>
+    /// Mount tickets used by a connection, which may walk their path again.
+    pub walked: Map<str, u64>
+    /// When a file's delegation was last asked back, by checkout and path.
+    pub recalls: Map<str, Recalled>
+    pub xid: u32
+}
+
+pub fn V4.new(boot: u32, now: i64) -> V4 {
+    V4 { boot, grace: now + LEASE * SECOND, clients: Map.new(), unconfirmed: Map.new(), expired: Map.new(), given: 0, counter: 0, holds: Map.new(), locks: [], walked: Map.new(), recalls: Map.new(), xid: 0 }
+}
+
+pub fn V4.client_id(mut v: V4, name: Vec<u8>, verf: u64) -> u64 {
+    // The same client that did not start again keeps its id.
+    for id in v.clients.keys_view().to_vec() {
+        if v.clients.get_view(id) is .Some(c) && c.name == name && c.verf == verf { return id }
+    }
+    v.given += 1
+    v.boot.to_u64() * 4294967296 + v.given.to_u64()
+}
+
+/// Ends what a client holds: opens, locks and delegations.
+pub fn V4.drop_client(mut v: V4, client: u64) {
+    for key in v.holds.keys_view().to_vec() {
+        if v.holds.get_view(key) is .Some(h) && h.client == client { let _ = v.holds.remove(key) }
+    }
+    v.locks = keep_ranges(v.locks, client, .None)
+    let _ = v.clients.remove(client)
+}
+
+/// The ranges that are not this client's, or not this owner's of it.
+priv fn keep_ranges(ranges: Vec<LockRange>, client: u64, owner: Option<Vec<u8>>) -> Vec<LockRange> {
+    let out: Vec<LockRange> = []
+    for r in ranges {
+        let theirs = r.client == client && (match owner { .Some(o) => r.owner == o, .None => true })
+        if !theirs { out.push(LockRange { client: r.client, owner: r.owner.clone(), e: r.e, file: r.file, start: r.start, end: r.end, excl: r.excl }) }
+    }
+    out
+}
+
+/// Forgets clients that stopped renewing and delegations not given back.
+pub fn V4.sweep(mut v: V4, now: i64) {
+    for id in v.clients.keys_view().to_vec() {
+        if v.clients.get_view(id) is .Some(c) && now - c.renewed > PERIODS * LEASE * SECOND {
+            v.drop_client(id)
+            v.expired.insert(id, now)
+        }
+    }
+    for key in v.holds.keys_view().to_vec() {
+        if v.holds.get_view(key) is .Some(h) && h.recalled > 0 && now - h.recalled > LEASE * SECOND { let _ = v.holds.remove(key) }
+    }
+}
+
+/// Says whether a client id stands, and renews its lease if so.
+pub fn V4.check(mut v: V4, client: u64, now: i64) -> u32 {
+    v.sweep(now)
+    if v.clients.shift_remove(client) is .Some(c) {
+        c.renewed = now
+        v.clients.insert(client, c)
+        return 0
+    }
+    if v.expired.contains(client) { EXPIRED } else { STALE_CLIENTID }
+}
+
+/// A new state of this kind.
+pub fn V4.make_hold(mut v: V4, kind: u32, client: u64, owner: Vec<u8>, e: u32, file: u64) -> u64 {
+    v.counter += 1
+    let key = v.counter
+    v.holds.insert(key, Hold { kind, client, owner: owner.clone(), e, file, seq: 0, access: 0, recalled: 0, tries: 0, was: 0 })
+    key
+}
+
+/// An owner's open or lock state of a file, made if it has none.
+pub fn V4.hold_of(mut v: V4, kind: u32, client: u64, owner: Vec<u8>, e: u32, file: u64) -> u64 {
+    for key in v.holds.keys_view().to_vec() {
+        if v.holds.get_view(key) is .Some(h) && h.kind == kind && h.client == client && h.e == e && h.file == file && h.owner == owner { return key }
+    }
+    v.make_hold(kind, client, owner, e, file)
+}
+
+/// Moves a state on a generation and writes its stateid.
+pub fn V4.put_next(mut v: V4, key: u64, mut out: std.bytes.Bytes) {
+    if v.holds.shift_remove(key) is .Some(h) {
+        h.seq += 1
+        v.put_stateid(key, h.seq, mut out)
+        v.holds.insert(key, h)
+    }
+}
+
+pub fn V4.put_stateid(v: V4, key: u64, seq: u32, mut out: std.bytes.Bytes) {
+    put_u32(mut out, seq)
+    put_u32(mut out, v.boot)
+    put_u64(mut out, key)
+}
+
+/// The sequence number, boot and number of a stateid.
+pub struct StateId { pub seq: u32, pub boot: u32, pub key: u64 }
+
+pub fn read_stateid(mut a: Xdr) -> StateId fails { Garbled } {
+    let seq = a.u32()?
+    let boot = a.u32()?
+    let key = a.u64()?
+    StateId { seq, boot, key }
+}
+
+/// All zeros or all ones: no state is meant.
+pub fn StateId.special(id: StateId) -> bool {
+    (id.seq == 0 && id.boot == 0 && id.key == 0) || (id.seq == 4294967295 && id.boot == 4294967295 && id.key == 18446744073709551615)
+}
+
+/// The state a stateid names, of this kind; a status if there is none.
+pub fn V4.find(mut v: V4, kind: u32, id: StateId, now: i64) -> u32 {
+    if id.boot != v.boot { return STALE_STATEID }
+    let client: Option<u64> = match v.holds.get_view(id.key) { .Some(h) => if h.kind == kind { .Some(h.client) } else { .None }, .None => .None }
+    let .Some(owner) = client else { return BAD_STATEID }
+    v.check(owner, now)
+}
+
+/// The first range of another owner that does not go with this one.
+pub fn V4.conflict(v: V4, mine: LockRange) -> Option<u64> {
+    let found: Option<u64> = .None
+    let at: u64 = 0
+    for i in 0..v.locks.len() {
+        let r = v.locks[i]
+        if r.e != mine.e || r.file != mine.file || (r.client == mine.client && r.owner == mine.owner) { continue }
+        if !(r.start < mine.end && mine.start < r.end) || !(r.excl || mine.excl) { continue }
+        if found is .None || r.start < at { found = .Some(i); at = r.start }
+    }
+    found
+}
+
+/// Takes a range out of an owner's locks of a file, cutting those it covers.
+pub fn V4.unlock(mut v: V4, gone: LockRange) {
+    let out: Vec<LockRange> = []
+    for r in v.locks {
+        let same = r.client == gone.client && r.owner == gone.owner && r.e == gone.e && r.file == gone.file
+        if !same || !(r.start < gone.end && gone.start < r.end) {
+            out.push(LockRange { client: r.client, owner: r.owner.clone(), e: r.e, file: r.file, start: r.start, end: r.end, excl: r.excl })
+            continue
+        }
+        if r.start < gone.start { out.push(LockRange { client: r.client, owner: r.owner.clone(), e: r.e, file: r.file, start: r.start, end: gone.start, excl: r.excl }) }
+        if gone.end < r.end { out.push(LockRange { client: r.client, owner: r.owner.clone(), e: r.e, file: r.file, start: gone.end, end: r.end, excl: r.excl }) }
+    }
+    v.locks = out
+}
+
+/// Takes a lock, joined with what the owner holds of the same kind next to it.
+/// 0 for done, else why not.
+pub fn V4.lock(mut v: V4, want: LockRange) -> u32 {
+    if v.conflict(want) is .Some(_) { return LOCK_DENIED }
+    let mine: u64 = 0
+    let of_file: u64 = 0
+    for r in v.locks {
+        if r.client == want.client { mine += 1 }
+        if r.e == want.e && r.file == want.file { of_file += 1 }
+    }
+    if mine >= 8192 || of_file >= 512 { return RESOURCE }
+    v.unlock(LockRange { client: want.client, owner: want.owner.clone(), e: want.e, file: want.file, start: want.start, end: want.end, excl: want.excl })
+    let start = want.start
+    let end = want.end
+    let out: Vec<LockRange> = []
+    for r in v.locks {
+        let joins = r.client == want.client && r.owner == want.owner && r.e == want.e && r.file == want.file && r.excl == want.excl && r.start <= end && start <= r.end
+        if joins {
+            start = std.num.min(start, r.start)
+            end = std.num.max(end, r.end)
+        } else {
+            out.push(LockRange { client: r.client, owner: r.owner.clone(), e: r.e, file: r.file, start: r.start, end: r.end, excl: r.excl })
+        }
+    }
+    out.push(LockRange { client: want.client, owner: want.owner.clone(), e: want.e, file: want.file, start, end, excl: want.excl })
+    v.locks = out
+    0
+}
+
+/// Forgets an owner's locks and lock states.
+pub fn V4.release_owner(mut v: V4, client: u64, owner: Vec<u8>) {
+    for key in v.holds.keys_view().to_vec() {
+        if v.holds.get_view(key) is .Some(h) && h.kind == LOCK && h.client == client && h.owner == owner { let _ = v.holds.remove(key) }
+    }
+    v.locks = keep_ranges(v.locks, client, .Some(owner.clone()))
+}

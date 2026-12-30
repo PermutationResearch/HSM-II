@@ -1,0 +1,17 @@
+namespace agent
+
+test "the file for launchd says what to start and when" {
+    let daily = plan_plist("news", "/a & b/agent", "/bin:/x<y", 0, "07:30") ?? ""
+    assert daily.contains("<string>/a &amp; b/agent</string><string>schedule</string><string>run</string><string>news</string>")
+    assert daily.contains("<key>Hour</key><integer>7</integer><key>Minute</key><integer>30</integer>")
+    assert daily.contains("<string>/bin:/x&lt;y</string>")
+    let often = plan_plist("news", "/agent", "/bin", 90, "") ?? ""
+    assert often.contains("<key>StartInterval</key><integer>5400</integer>")
+    assert (plan_plist("news", "/agent", "/bin", 0, "25:00") ?? "refused") == "refused"
+}
+
+test "lines are named by what they say" {
+    let a = "1:${line_mark("one")}"
+    assert (relined("one\ntwo", [LineChange { from: a.clone(), text: "1" }]) ?? "refused") == "1\ntwo"
+    assert (relined("two\none", [LineChange { from: a, text: "1" }]) ?? "refused") == "refused"
+}

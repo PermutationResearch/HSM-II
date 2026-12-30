@@ -1,0 +1,35 @@
+namespace agent
+
+// omp's `setup`: the onboarding steps at a terminal, and the speech model to
+// fetch. A chat shows the same steps once (`start_hello.blood`).
+
+/// The person at a terminal, outside a chat: a question, then a line.
+priv layer Person.Typed: Person needs { std.sys.Stdio } {
+    fn there() -> bool { true }
+    fn ask(q: Ask) -> Option<str> {
+        let shown = q.text.clone()
+        for k in 0..q.choices.len() { shown.push("\n  ${k + 1}  ${q.choices[k]}") }
+        let _ = try std.sys.Stdio.write_out("$shown\n› ")
+        let got = std.bytes.Bytes.new()
+        let _ = try std.sys.Stdio.read_in(mut got)
+        .Some(std.text.trim(std.text.from_utf8_lossy(got.view_range(0, got.len()))))
+    }
+    fn at(folder: str) {}
+    fn attend() {}
+    fn sent() -> Option<str> { .None }
+    fn unseen(from: u64) -> Vec<u8> { [] }
+    fn unread(keys: Vec<u8>) -> u64 { 0 }
+    fn waiting() -> bool { false }
+}
+
+/// `agent setup` at a terminal: the steps, each left out with Enter.
+pub fn setup_steps() needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    provide { Person.Typed } { start_setup(View { screen: false })? }
+}
+
+/// Which speech-to-text model to fetch and listen with; empty for none.
+pub fn setup_listener() -> str needs { Machine, std.sys.Stdio } {
+    let names: Vec<str> = []
+    for w in WHISPERS { names.push(w.0.clone()) }
+    provide { Person.Typed } { start_asked("Which speech-to-text model? A number or a name; Enter for none", names[0..names.len()]) }
+}

@@ -1,0 +1,139 @@
+/// Disks that a firmware starts (`--boot-mode uefi`): a partition table, an EFI
+/// system partition with a boot loader and the image's own kernel, and the
+/// image's disk as the second partition. The image's system starts by itself and
+/// runs the guest program as a service, see template/uefi.sh.
+namespace microvm
+
+priv const MIB: u64 = 1_048_576u64
+priv const SECTOR: u64 = 512u64
+
+priv fn le(mut to: Vec<u8>, at: u64, value: u64, n: u64) {
+    for i in 0..n { to[at + i] = ((value >> (8u64 * i)) & 255u64).to_u8() }
+}
+
+priv fn put_bytes(mut to: Vec<u8>, at: u64, from: [u8]) { for i in 0..from.len() { to[at + i] = from[i] } }
+
+/// The CRC-32 that a partition table is checked by.
+priv fn crc32(b: [u8]) -> u64 {
+    let c = 4_294_967_295u64
+    for i in 0..b.len() {
+        c = c ^ b[i].to_u64()
+        for _ in 0..8u64 { c = (c >> 1u64) ^ (if (c & 1u64) == 1u64 { 3_988_292_384u64 } else { 0u64 }) }
+    }
+    c ^ 4_294_967_295u64
+}
+
+test "the check of a partition table" { assert(crc32(std.bytes.of_str("123456789")) == 3_421_780_262u64) }
+
+/// One of the two headers of a partition table: where it is, where the other is,
+/// and where its entries are.
+priv fn gpt_header(sectors: u64, mine: u64, other: u64, list: u64, ids: [u8], entries_check: u64) -> Vec<u8> {
+    let h = zeros(SECTOR)
+    put_bytes(mut h, 0u64, std.bytes.of_str("EFI PART"))
+    le(mut h, 8u64, 65_536u64, 4u64)
+    le(mut h, 12u64, 92u64, 4u64)
+    le(mut h, 24u64, mine, 8u64)
+    le(mut h, 32u64, other, 8u64)
+    le(mut h, 40u64, 34u64, 8u64)
+    le(mut h, 48u64, sectors - 34u64, 8u64)
+    put_bytes(mut h, 56u64, ids[0u64..16u64])
+    le(mut h, 72u64, list, 8u64)
+    le(mut h, 80u64, 128u64, 4u64)
+    le(mut h, 84u64, 128u64, 4u64)
+    le(mut h, 88u64, entries_check, 4u64)
+    le(mut h, 16u64, crc32(h[0u64..92u64]), 4u64)
+    h
+}
+
+/// A partition table of the two, on a disk of `sectors`: what is at its start,
+/// and the last MiB of it.
+priv fn partition_table(sectors: u64, esp: u64, esp_n: u64, root: u64, root_n: u64, ids: [u8]) -> (Vec<u8>, Vec<u8>) {
+    // EFI system partition, and Linux filesystem data, as they are on a disk.
+    let kinds: [[u8; 16]; 2] = [
+        [40u8, 115u8, 42u8, 193u8, 31u8, 248u8, 210u8, 17u8, 186u8, 75u8, 0u8, 160u8, 201u8, 62u8, 201u8, 59u8],
+        [175u8, 61u8, 198u8, 15u8, 131u8, 132u8, 114u8, 71u8, 142u8, 121u8, 61u8, 105u8, 216u8, 71u8, 125u8, 228u8],
+    ]
+    let entries = zeros(32u64 * SECTOR)
+    for i in 0..2u64 {
+        let at = i * 128u64
+        put_bytes(mut entries, at, kinds[i])
+        put_bytes(mut entries, at + 16u64, ids[16u64 + i * 16u64..32u64 + i * 16u64])
+        le(mut entries, at + 32u64, if i == 0u64 { esp } else { root }, 8u64)
+        le(mut entries, at + 40u64, (if i == 0u64 { esp + esp_n } else { root + root_n }) - 1u64, 8u64)
+    }
+    let check = crc32(entries.view_of())
+    let start = zeros(34u64 * SECTOR)
+    // One entry of the old kind over the whole disk, so that old tools see it used.
+    le(mut start, 450u64, 238u64, 1u64)
+    le(mut start, 454u64, 1u64, 4u64)
+    le(mut start, 458u64, std.num.min(sectors - 1u64, 4_294_967_295u64), 4u64)
+    le(mut start, 510u64, 43_605u64, 2u64)
+    put_bytes(mut start, SECTOR, gpt_header(sectors, 1u64, sectors - 1u64, 2u64, ids, check).view_of())
+    put_bytes(mut start, 2u64 * SECTOR, entries.view_of())
+    let end = zeros(MIB)
+    put_bytes(mut end, MIB - 33u64 * SECTOR, entries.view_of())
+    put_bytes(mut end, MIB - SECTOR, gpt_header(sectors, sectors - 1u64, 1u64, sectors - 33u64, ids, check).view_of())
+    (start, end)
+}
+
+/// Copies a file into another at a MiB, leaving what is zero as holes.
+priv fn pour_at(from: str, to: str, mib: u64) needs { Stay } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command("/bin/dd")
+    for a in ["if=$from", "of=$to", "bs=1048576", "seek=$mib", "conv=notrunc,sparse"] { std.sys.arg(mut cmd, a) }
+    let ran = with_input(cmd, "")?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "dd: ${std.text.trim(ran.stderr)}" } }
+}
+
+/// Makes the disk at `to` from a root filesystem and an EFI system partition.
+pub fn uefi_disk(root: str, esp: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let sizes: Vec<u64> = []
+    for f in [esp.clone(), root.clone()] {
+        let n = std.sys.Fs.stat(f)?.len
+        if n == 0u64 || n % MIB != 0u64 { fail Refused { why: "$f is not a whole number of MiB" } }
+        sizes.push(n / MIB)
+    }
+    // The first MiB and the last hold the table.
+    let total = 2u64 + sizes[0] + sizes[1]
+    let ids: Vec<u8> = std.sys.Random.bytes(48u64) ?? fail Refused { why: "no random numbers" }
+    let (start, end) = partition_table(total * 2_048u64, 2_048u64, sizes[0] * 2_048u64, (1u64 + sizes[0]) * 2_048u64, sizes[1] * 2_048u64, ids.view_of())
+    if there(to) { std.sys.Fs.remove(to)? }
+    let fd = std.sys.Fs.open(to, .ReadWriteCreate)?
+    let sized = try std.sys.Fs.truncate(fd, total * MIB)
+    std.sys.Fs.close(move fd)?
+    sized?
+    let part = "$to.table"
+    defer { let _ = try std.sys.Fs.remove(part) }
+    for (bytes, at) in [(start, 0u64), (end, total - 1u64)] {
+        std.sys.Fs.write_atomic(part, bytes.view_of())?
+        pour_at(part, to, at)?
+    }
+    pour_at(esp, to, 1u64)?
+    pour_at(root, to, 1u64 + sizes[0])?
+}
+
+/// Turns the image in `dir` into one that a firmware starts, in a machine of its
+/// own that changes its disk.
+pub fn make_bootable(dir: str, me: str) needs { Stay, Door, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let i = image_in(dir) ?? fail Refused { why: "the image is damaged" }
+    if i.uefi { return }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let out = std.path.join(work, "out")
+    std.sys.Fs.create_dir_mode(out, 448)?
+    let guest = zeros(4u64 << 20u64)
+    let size = Machine.guest(mut guest)
+    std.sys.Fs.write_atomic(std.path.join(out, "guest"), guest[0u64..size])?
+    std.sys.Fs.write_atomic(std.path.join(out, "uefi.sh"), std.bytes.of_str(built_in(6i32)))?
+    let disk = std.path.join(work, "disk")
+    if !Machine.clone(std.bytes.of_str(std.path.join(dir, "disk")), std.bytes.of_str(disk)) { fail Refused { why: "cannot copy the image's disk" } }
+    let machine = "run-${std.sys.Clock.wall().ns}"
+    begin(machine, Kind { disk: disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 1024u64, quiet: true, shares: [Share { folder: out.clone(), at: "/mnt/out", rw: true }] }, me)?
+    defer { quietly_stop(machine) }
+    if exec(machine, Order { words: ["sh", "/mnt/out/uefi.sh"], user: "root", folder: "/" }, false, 600u32, me)? != 0u8 { fail Refused { why: "the image could not be made to start from a firmware" } }
+    keep_disk(machine, disk, me)?
+    let made = std.path.join(work, "uefi")
+    uefi_disk(disk, std.path.join(out, "esp.img"), made)?
+    std.sys.Fs.rename(made, std.path.join(dir, "disk"))?
+    i.uefi = true
+    std.sys.Fs.write_atomic(std.path.join(dir, "about.json"), std.bytes.of_str(std.json.encode(i)))?
+}

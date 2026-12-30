@@ -1,0 +1,85 @@
+namespace bterm
+
+priv const BT_TSP_OPEN: str = "\x1b_tsp;o;{\"id\":\"report\",\"mode\":\"flow\",\"listen\":false}\x1b\\"
+priv const BT_TSP_CLOSE: str = "\x1b_tsp;x;{\"id\":\"report\",\"keep\":true}\x1b\\"
+priv const BT_TSP_CARD: str = "{\"id\":\"status\",\"k\":\"card\",\"p\":{\"head\":\"Build\"},\"c\":[{\"id\":\"result\",\"k\":\"text\",\"p\":{\"text\":\"Passed\"}}]}"
+priv const BT_TSP_TABLE: str = "{\"id\":\"deps\",\"k\":\"table\",\"p\":{\"cols\":[{\"id\":\"name\",\"head\":\"Name\"},{\"id\":\"count\",\"head\":\"Count\"}],\"rows\":[{\"id\":\"a\",\"cells\":{\"count\":\"12\",\"name\":\"界\"}},{\"id\":\"b\",\"cells\":{\"name\":\"Tools\",\"count\":{\"text\":\"3\"}}}]}}"
+
+priv fn bt_tsp_frame(node: str) -> str {
+    "\x1b_tsp;f;{\"sf\":\"report\",\"s\":1,\"ops\":[[\"add\",\"main\",\"report\",null,$node]]}\x1b\\"
+}
+
+test "static TSP flow draws native card and table cells in order across byte boundaries" {
+    let t = vt.Terminal.new(9u64, 40u64)
+    let node = "{\"id\":\"body\",\"k\":\"col\",\"c\":[$BT_TSP_CARD,$BT_TSP_TABLE]}"
+    let packet: str = "before\r\n$BT_TSP_OPEN${bt_tsp_frame(node)}"
+    let bytes = std.bytes.of_str(packet)
+    for i in 0u64..packet.len() { t.feed(bytes[i..i + 1u64]) }
+    assert t.row_text(1u64) == ""
+    t.feed_str("${BT_TSP_CLOSE}after")
+    assert t.row_text(0u64) == "before"
+    assert t.row_text(1u64) == "Build"
+    assert t.style_at(1u64, 0u64).attrs == (vt.ATTR_BOLD | vt.ATTR_REVERSE)
+    assert t.row_text(2u64) == "Passed"
+    assert t.row_text(3u64) == "Name   Count"
+    assert t.style_at(3u64, 0u64).attrs == vt.ATTR_BOLD
+    assert t.row_text(4u64) == "界     12"
+    assert t.row_text(5u64) == "Tools  3"
+    assert t.row_text(6u64) == "after"
+    assert t.style_at(6u64, 0u64).attrs == 0u16
+    assert t.sink.events.is_empty()
+}
+
+test "static TSP rejects interactive surfaces, unsupported ops and discarded frames without replies" {
+    let t = vt.Terminal.new(6u64, 40u64)
+    let frame = bt_tsp_frame(BT_TSP_CARD)
+    t.feed_str("\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1]}\x1b\\")
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\",\"mode\":\"flow\"}\x1b\\$frame$BT_TSP_CLOSE")
+    t.feed_str("$BT_TSP_OPEN$frame\x1b_tsp;x;{\"id\":\"report\",\"keep\":false}\x1b\\")
+    t.feed_str("$BT_TSP_OPEN$frame$frame$BT_TSP_CLOSE")
+    t.feed_str("$BT_TSP_OPEN$frame\x1b_tsp;x;{\"id\":\"other\",\"keep\":true}\x1b\\")
+    let wrong = std.text.replace(frame, "\"add\"", "\"replace\"")
+    t.feed_str("$BT_TSP_OPEN$wrong$BT_TSP_CLOSE")
+    assert t.sink.events.is_empty()
+    t.feed_str("normal")
+    assert t.row_text(0u64) == "normal"
+    assert t.row_text(1u64) == ""
+}
+
+test "static TSP treats program text as data and rejects oversized, invalid or interrupted output" {
+    let t = vt.Terminal.new(8u64, 40u64)
+    let frame = bt_tsp_frame(BT_TSP_CARD)
+    let control = std.text.replace(frame, "Passed", "\\u001b]0;not-a-title\\u0007")
+    t.feed_str("$BT_TSP_OPEN$control$BT_TSP_CLOSE")
+    t.feed_str("$BT_TSP_OPEN$frame\x1b_tsp;f;{bad}\x1b\\$BT_TSP_CLOSE")
+    let spaces: str = " "
+    for _ in 0u64..16u64 { spaces = "$spaces$spaces" }
+    let huge = std.text.replace(frame, "\"ops\"", "$spaces\"ops\"")
+    t.feed_str("$BT_TSP_OPEN$huge$BT_TSP_CLOSE")
+    t.feed_str("$BT_TSP_OPEN$frame\x1b]133;A\x07$BT_TSP_CLOSE")
+    assert t.title() == ""
+    assert t.row_text(0u64) == ""
+    assert t.row_text(1u64) == ""
+    t.feed_str("$BT_TSP_OPEN$frame$BT_TSP_CLOSE")
+    assert t.row_text(0u64) == "Build"
+    assert t.row_text(1u64) == "Passed"
+}
+
+test "static TSP respects pane boundaries, current ink, resets and available width" {
+    let a = vt.Terminal.new(6u64, 40u64)
+    let b = vt.Terminal.new(6u64, 4u64)
+    let frame = bt_tsp_frame(BT_TSP_CARD)
+    a.feed_str("\x1b[3m$BT_TSP_OPEN$frame")
+    b.feed_str("$BT_TSP_CLOSE$BT_TSP_OPEN$frame$BT_TSP_CLOSE")
+    assert b.row_text(0u64) == ""
+    a.feed_str("${BT_TSP_CLOSE}shell")
+    assert a.row_text(0u64) == "Build"
+    assert a.row_text(2u64) == "shell"
+    assert a.style_at(2u64, 0u64).attrs == vt.ATTR_ITALIC
+    a.feed_str("$BT_TSP_OPEN$frame")
+    a.reset()
+    a.feed_str("$BT_TSP_CLOSE\x1b[?1049h$BT_TSP_OPEN$frame$BT_TSP_CLOSE")
+    assert a.row_text(0u64) == ""
+    a.feed_str("\x1b[?1049l")
+    assert a.row_text(0u64) == ""
+}

@@ -1,0 +1,82 @@
+# Two containers. `proxy` alone has the GitHub login. `issues` serves and runs
+# the model, and can only ask `proxy` for what is on its list. Put these in
+# docker/.env: GH_TOKEN, ISSUES_PROXY_KEY (`openssl rand -hex 32`), and the key
+# of your model. Put your settings in docker/config.json.
+name: issues
+
+x-hardened: &hardened
+  build: .
+  image: issues:local
+  restart: unless-stopped
+  stop_grace_period: 30s
+  cap_drop: [ALL]
+
+services:
+  proxy:
+    <<: *hardened
+    command: ["proxy", "--open"]
+    read_only: true
+    tmpfs: [/tmp, /data/home]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      GH_TOKEN: ${GH_TOKEN:?set GH_TOKEN in docker/.env}
+      ISSUES_PROXY_KEY: ${ISSUES_PROXY_KEY:?set ISSUES_PROXY_KEY in docker/.env}
+      ISSUES_MIRRORS: /mirrors
+    volumes:
+      - proxy-home:/data/issues
+      - ./config.json:/data/issues/config.json:ro
+      - repos:/repos
+      - mirrors:/mirrors
+    networks: [inside, outside]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8718/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  issues:
+    <<: *hardened
+    command: ["serve", "--open"]
+    # The model's commands get their own limits from bubblewrap, which needs
+    # these to make them inside a container.
+    security_opt:
+      - "no-new-privileges:true"
+      - "seccomp:unconfined"
+      - "apparmor:unconfined"
+      - "systempaths=unconfined"
+    environment:
+      ISSUES_PROXY_URL: http://proxy:8718
+      ISSUES_PROXY_KEY: ${ISSUES_PROXY_KEY:?set ISSUES_PROXY_KEY in docker/.env}
+      AGENT_API_KEY: ${AGENT_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - issues-home:/data/issues
+      - agent-home:/data/home
+      - ./config.json:/data/issues/config.json:ro
+      - repos:/repos
+      - mirrors:/mirrors:ro
+    ports: ["127.0.0.1:8717:8717"]
+    networks: [inside, outside]
+    depends_on:
+      proxy:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8717/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+volumes:
+  issues-home:
+  proxy-home:
+  agent-home:
+  repos:
+  mirrors:
+
+networks:
+  # The two reach each other here.
+  inside:
+    internal: true
+  # And GitHub and the model's server from here.
+  outside:

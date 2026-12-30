@@ -1,0 +1,316 @@
+/// Where a machine with network rules may connect, as E2B writes the rules. Such
+/// a machine has no network device: all that leaves it goes through `egress.blood`.
+namespace microvm
+
+@derive(std.Json)
+pub struct Transform { pub headers: std.Map<str, str> = std.Map.new() }
+
+@derive(std.Json)
+pub struct Rule { pub transform: Option<Transform> = .None }
+
+@derive(std.Json)
+pub struct UpstreamTls { pub enabled: bool = false, @std.Json(omit_empty: true) pub serverName: Option<str> = .None, @std.Json(omit_empty: true) pub caCert: Option<str> = .None }
+
+/// A SOCKS5 proxy that all connections go through.
+@derive(std.Json)
+pub struct Upstream {
+    pub address: str = ""
+    @std.Json(omit_empty: true) pub username: str = ""
+    @std.Json(omit_empty: true) pub password: str = ""
+    @std.Json(omit_empty: true) pub tls: Option<UpstreamTls> = .None
+}
+
+@derive(std.Json)
+pub struct Policy {
+    /// False: nothing but what `allowOut` names.
+    pub internet: bool = true
+    pub allowOut: Vec<str> = []
+    pub denyOut: Vec<str> = []
+    /// Header rules by domain, such as api.example.com or *.example.com.
+    pub rules: std.Map<str, Vec<Rule>> = std.Map.new()
+    @std.Json(omit_empty: true) pub egressProxy: Option<Upstream> = .None
+    /// MICROVM_EGRESS_INTERNAL_ALLOW, noted where the rules are read.
+    @std.Json(omit_empty: true) pub openInside: Vec<str> = []
+}
+
+pub fn v4_of(text: str) -> Option<u32> {
+    let made = try std.sys.Ipv4Addr.parse(text)
+    match made { .Ok(a) => .Some(a.bits()), .Err(_) => .None }
+}
+
+/// An address, or a block of them as ADDRESS/BITS.
+fn block_of(entry: str) -> Option<(u32, u32)> {
+    let p = std.text.split_once(entry, "/") ?? std.text.Pair { before: entry.clone(), after: "32" }
+    let ip = v4_of(p.before) ?? return .None
+    let bits = std.num.parse_u64(p.after) ?? return .None
+    if bits > 32u64 { return .None }
+    let mask: u32 = if bits == 0u64 { 0u32 } else { 4_294_967_295u32 << (32u64 - bits).to_u32() }
+    .Some((ip & mask, mask))
+}
+
+fn in_blocks(ip: u32, entries: Vec<str>) -> bool {
+    for e in entries { if block_of(e) is .Some(b) { if (ip & b.1) == b.0 { return true } } }
+    false
+}
+
+/// `*.example.com` covers what is below example.com, not that name itself.
+pub fn name_fits(pattern: str, name: str) -> bool {
+    if name.is_empty() || name.starts_with(".") { return false }
+    let p = std.text.lower(pattern)
+    let n = std.text.lower(name)
+    if p == "*" { return true }
+    if p.starts_with("*.") { return n.ends_with(p[1..p.len()].clone()) }
+    p == n
+}
+
+/// Private ranges denied before sandbox rules, unless the operator exempts them.
+pub fn private(ip: u32) -> bool {
+    let never: Vec<str> = [
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+        "168.63.129.16/32", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3",
+    ]
+    in_blocks(ip, never)
+}
+
+/// An address of the internet, or a private one the operator lets sandboxes
+/// reach all the same.
+pub fn reachable(p: Policy, ip: u32) -> bool { !private(ip) || in_blocks(ip, p.openInside) }
+
+/// Whether a connection to `name`, which stands for `ip`, may be made. What is
+/// allowed goes before what is denied.
+pub fn may_go(p: Policy, name: str, ip: u32) -> bool {
+    if !reachable(p, ip) { return false }
+    for e in p.allowOut { if block_of(e) is .None && name_fits(e, name) { return true } }
+    if in_blocks(ip, p.allowOut) { return true }
+    p.internet && !in_blocks(ip, p.denyOut)
+}
+
+/// The header rules for a name: an exact one, or else the longest that covers it.
+/// The name alone, or `*.` and its longest matching end.
+pub fn rule_name(p: Policy, name: str) -> str {
+    let best = ""
+    for n in p.rules.keys_view() {
+        if !name_fits(n, name) { continue }
+        if !n.starts_with("*.") { return n.clone() }
+        if n.len() > best.len() { best = n.clone() }
+    }
+    best
+}
+
+/// A name of the DNS: labels of letters, digits, "-" and "_", not starting or
+/// ending with "-".
+priv fn dns_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 253u64 { return false }
+    let digits_only = true
+    for label in std.text.split(name, ".") {
+        if label.is_empty() || label.len() > 63u64 || label.starts_with("-") || label.ends_with("-") { return false }
+        for c in std.bytes.of_str(label) {
+            let digit = c >= 48u8 && c <= 57u8
+            if !digit { digits_only = false }
+            if !(digit || (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || c == 45u8 || c == 95u8) { return false }
+        }
+    }
+    // Numbers and dots alone are an address written badly.
+    !digits_only
+}
+
+/// An IPv6 address or block. Nothing leaves a sandbox by IPv6, so one is only
+/// checked and kept.
+priv fn v6_block(entry: str) -> bool {
+    let p = std.text.split_once(entry, "/") ?? std.text.Pair { before: entry.clone(), after: "128" }
+    if (std.num.parse_u64(p.after) ?? 129u64) > 128u64 || !std.text.contains(p.before, ":") { return false }
+    let made = try std.sys.Ipv6Addr.parse(p.before)
+    made is .Ok(_)
+}
+
+/// Only the node operator can exempt an internal range. Reject the whole
+/// list on malformed input so a worker never applies a partial exemption.
+priv fn internal_ranges(text: str) -> Vec<str> fails { Refused } {
+    let blocks: Vec<str> = []
+    if text.is_empty() { return blocks }
+    for part in std.text.split(text, ",") {
+        let entry = std.text.trim(part)
+        if block_of(entry) is .None && !v6_block(entry) { fail Refused { why: "invalid internal CIDR $entry" } }
+        blocks.push(entry.clone())
+    }
+    blocks
+}
+
+/// An entry as it is kept and told: a bare address is a block of one, and a name
+/// is in small letters.
+priv fn settled(entry: str) -> str {
+    if v4_of(entry) is .Some(_) { return "$entry/32" }
+    if std.text.contains(entry, ":") { return if std.text.contains(entry, "/") { entry.clone() } else { "$entry/128" } }
+    std.text.lower(entry)
+}
+
+priv fn once_each(entries: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in entries { let one = settled(e); if !out.contains(one) { out.push(one.clone()) } }
+    out
+}
+
+/// The policy as it is kept, once `policy_trouble` found nothing.
+pub fn normalized(p: Policy) -> Policy {
+    let rules: std.Map<str, Vec<Rule>> = std.Map.new()
+    for n in p.rules.keys_view() {
+        let name = std.text.lower(n)
+        let list: Vec<Rule> = rules.get_cloned(name) ?? []
+        for r in p.rules.get_cloned(n) ?? [] { list.push(r.clone()) }
+        rules.insert(name.clone(), list)
+    }
+    Policy { internet: p.internet, allowOut: once_each(p.allowOut.clone()), denyOut: once_each(p.denyOut.clone()), rules, egressProxy: p.egressProxy.clone() }
+}
+
+priv fn header_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for c in std.bytes.of_str(name) {
+        if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || std.bytes.of_str("!#$%&'*+-.^_`|~").contains(c)) { return false }
+    }
+    true
+}
+
+priv fn header_value(value: str) -> bool {
+    for c in std.bytes.of_str(value) { if (c < 32u8 && c != 9u8) || c == 127u8 { return false } }
+    true
+}
+
+priv fn proxy_trouble(u: Upstream) -> str {
+    let host = ""
+    let port = 0u64
+    let bytes = std.bytes.of_str(u.address)
+    let at = bytes.len()
+    while at > 0u64 && bytes[at - 1u64] != 58u8 { at -= 1u64 }
+    if at > 1u64 {
+        host = u.address[0..at - 1u64].clone()
+        port = std.num.parse_u64(u.address[at..u.address.len()]) ?? 0u64
+    }
+    let bracketed = host.starts_with("[") && host.ends_with("]")
+    if bracketed { host = host[1..host.len() - 1u64].clone() }
+    if host.is_empty() || port == 0u64 || port > 65_535u64 || (std.text.contains(host, ":") && !v6_block(host)) {
+        return "invalid egressProxy.address \"${u.address}\": expected host:port"
+    }
+    if u.username.len() > 255u64 { return "egressProxy.username exceeds 255 bytes" }
+    if u.password.len() > 255u64 { return "egressProxy.password exceeds 255 bytes" }
+    if !u.password.is_empty() && u.username.is_empty() { return "egressProxy.password requires egressProxy.username" }
+    if u.tls is .Some(tls) {
+        if !tls.enabled {
+            if tls.serverName is .Some(_) || tls.caCert is .Some(_) { return "egressProxy.tls fields require tls.enabled=true" }
+            return ""
+        }
+        if tls.serverName is .Some(name) && (name.is_empty() || name.len() > 253u64 || !(dns_name(name) || block_of(name) is .Some(_))) { return "egressProxy.tls.serverName must be 1..=253 bytes" }
+        if tls.caCert is .Some(pem) {
+            if pem.len() > 8192u64 { return "egressProxy.tls.caCert exceeds 8192 bytes" }
+            if !std.text.contains(pem, "-----BEGIN CERTIFICATE-----") || !std.text.contains(pem, "-----END CERTIFICATE-----") { return "invalid egressProxy.tls.caCert: no certificate in it" }
+        }
+    }
+    ""
+}
+
+/// What is wrong with a policy, or nothing, in E2B's words.
+pub fn policy_trouble(p: Policy) -> str {
+    for e in p.denyOut {
+        let block = block_of(e)
+        if block is .None && !v6_block(e) { return "invalid denied CIDR $e" }
+        let nowhere = match block { .Some(b) => b.0 == 0u32, .None => e == "::" || e.starts_with("::/") }
+        if nowhere && e != "0.0.0.0/0" { return "invalid denied CIDR $e: only 0.0.0.0/0 may use an unspecified address" }
+    }
+    let names = false
+    for e in p.allowOut {
+        if block_of(e) is .Some(_) || v6_block(e) { continue }
+        if std.text.contains(e, "/") || std.text.contains(e, ":") { return "invalid allowed CIDR $e" }
+        if !(e == "*" || dns_name(if e.starts_with("*.") { e[2..e.len()].clone() } else { e.clone() })) { return "invalid allowed domain $e" }
+        names = true
+    }
+    let shut = !p.internet
+    for e in p.denyOut { if e == "0.0.0.0/0" { shut = true } }
+    if names && !shut { return "allowOut domains require denyOut to contain 0.0.0.0/0 (block all other traffic)" }
+    for n in p.rules.keys_view() {
+        if !dns_name(if n.starts_with("*.") { n[2..n.len()].clone() } else { n.clone() }) { return "invalid rules domain $n: expected a DNS name or a single leading wildcard like *.example.com" }
+        for rule in p.rules.get_cloned(n) ?? [] {
+            if rule.transform is .Some(t) {
+                for h in t.headers.keys_view() {
+                    if !header_name(h) { return "invalid header name \"$h\" in rules for $n" }
+                    if !header_value(t.headers.get_cloned(h) ?? "") { return "invalid value for header $h in rules for $n" }
+                }
+            }
+        }
+    }
+    if p.egressProxy is .Some(u) { return proxy_trouble(u) }
+    ""
+}
+
+test "what is wrong with a policy, and how one is kept" {
+    let p = Policy { denyOut: ["0.0.0.0/0"], allowOut: ["API.Example.com", "1.2.3.4", "1.2.3.4/32"] }
+    assert(policy_trouble(p) == "")
+    let kept = normalized(p)
+    assert(kept.allowOut.len() == 2u64 && kept.allowOut[0] == "api.example.com" && kept.allowOut[1] == "1.2.3.4/32")
+    let open = Policy { allowOut: ["example.com"] }
+    assert(policy_trouble(open) == "allowOut domains require denyOut to contain 0.0.0.0/0 (block all other traffic)")
+    let zero = Policy { denyOut: ["0.0.0.0/8"] }
+    assert(policy_trouble(zero) == "invalid denied CIDR 0.0.0.0/8: only 0.0.0.0/0 may use an unspecified address")
+    let odd = Policy { allowOut: ["10.0.0.0/40"] }
+    assert(policy_trouble(odd) == "invalid allowed CIDR 10.0.0.0/40")
+    let secure = Policy { egressProxy: .Some(Upstream { address: "p.example.com:1080", tls: .Some(UpstreamTls { enabled: true, serverName: .Some("p.example.com") }) }) }
+    assert(policy_trouble(secure) == "")
+    let odd = Policy { egressProxy: .Some(Upstream { address: "p.example.com:1080", tls: .Some(UpstreamTls { enabled: true, caCert: .Some("nothing") }) }) }
+    assert(policy_trouble(odd) == "invalid egressProxy.tls.caCert: no certificate in it")
+}
+
+test "where a machine may go" {
+    let ip = v4_of("93.184.216.34") ?? 0u32
+    let p = Policy {}
+    assert(may_go(p, "example.com", ip))
+    for inside in ["127.0.0.1", "10.1.2.3", "192.168.1.1", "172.31.0.1", "169.254.169.254", "100.64.0.1"] { assert(!may_go(p, "x", v4_of(inside) ?? 0u32)) }
+    p.denyOut = ["0.0.0.0/0"]
+    assert(!may_go(p, "example.com", ip))
+    p.allowOut = ["*.example.com"]
+    assert(may_go(p, "api.EXAMPLE.com", ip) && !may_go(p, "example.com", ip) && !may_go(p, "badexample.com", ip))
+    p.allowOut = ["93.184.216.0/24"]
+    assert(may_go(p, "anything", ip))
+    // An allowed name does not open a private address.
+    p.allowOut = ["inside.example.com"]
+    assert(!may_go(p, "inside.example.com", v4_of("10.0.0.1") ?? 0u32))
+    let none = Policy { internet: false }
+    assert(!may_go(none, "example.com", ip))
+}
+
+test "private addresses need a node exemption and still obey the sandbox rules" {
+    let p = Policy { allowOut: ["0.0.0.0/0", "inside.example.com"] }
+    for inside in ["10.1.2.3", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.1.1"] {
+        let ip = v4_of(inside) ?? 0u32
+        assert(!reachable(p, ip) && !may_go(p, "inside.example.com", ip))
+    }
+    for outside in ["11.0.0.1", "100.63.255.255", "100.128.0.1", "172.15.255.255", "172.32.0.1"] {
+        assert(may_go(p, "", v4_of(outside) ?? 0u32))
+    }
+    let ok = try internal_ranges("10.9.0.0/16, 127.0.0.2,fd00::/8")
+    assert(ok is .Ok(_))
+    p.openInside = match ok { .Ok(ranges) => ranges.clone(), .Err(_) => [] }
+    let inside = v4_of("10.9.1.1") ?? 0u32
+    assert(may_go(p, "", inside))
+    assert(!may_go(p, "", v4_of("10.8.1.1") ?? 0u32))
+    p.allowOut = ["*"]
+    p.denyOut = ["0.0.0.0/0"]
+    assert(!may_go(p, "", inside) && !may_go(p, ".example.com", inside))
+    assert(may_go(p, "inside.example.com", inside))
+    assert(!may_go(p, "inside.example.com", v4_of("127.0.0.1") ?? 0u32))
+    assert(normalized(p).openInside.is_empty())
+    assert((try internal_ranges("10.9.0.0/16,10.0.0.0/33")) is .Err(_))
+    assert((try internal_ranges("fd00::/129")) is .Err(_))
+}
+
+test "which header rule, and which policies are refused" {
+    let p = Policy {}
+    let empty: Vec<Rule> = []
+    p.rules.insert("*.example.com", empty.clone())
+    p.rules.insert("*.b.example.com", empty.clone())
+    p.rules.insert("a.b.example.com", empty.clone())
+    assert(rule_name(p, "a.b.example.com") == "a.b.example.com")
+    assert(rule_name(p, "c.b.example.com") == "*.b.example.com")
+    assert(rule_name(p, "c.example.com") == "*.example.com")
+    assert(rule_name(p, "example.org") == "")
+    assert(policy_trouble(p) == "")
+    p.denyOut = ["example.com"]
+    assert(policy_trouble(p) == "invalid denied CIDR example.com")
+}

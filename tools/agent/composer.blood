@@ -1,0 +1,169 @@
+namespace agent
+
+// What is drawn around the line one types: `composer.shape`, the shapes that
+// extensions register, and the offer made for a large paste.
+
+/// omp's shapes, drawn as its screen shows them.
+pub const SHAPES: [str; 8] = ["box", "band", "claude", "pi", "borderless", "rule", "field", "rail"]
+
+/// The rows as they are to be drawn, and whether the status line is in them.
+pub struct Framed { pub rows: Rows, pub holds_status: bool }
+
+/// The columns a shape takes off the width of the text.
+pub fn shape_takes(shape: str) -> u64 { match shape { "box" | "band" => 4, "field" => 1, _ => 0 } }
+
+/// Whether `shape` is one an extension is to draw.
+pub fn shape_of_extension(shape: str) -> bool {
+    if shape.is_empty() { return false }
+    for s in SHAPES { if s == shape { return false } }
+    true
+}
+
+/// `text` between two ends, filled with the line of a box.
+priv fn ruled(left: str, text: str, right: str, cols: u64, ink: str) -> str {
+    let room = if cols > 8 { cols - 6 } else { 1 }
+    let shown: str = if text.is_empty() { "" } else { " ${plain(first_columns(text, room))} " }
+    let used = 2 + std.text.str_width(shown)
+    "$ink$left─$shown${std.text.repeat("─", if cols > used + 1 { cols - used - 1 } else { 0 })}$right$OFF"
+}
+
+/// `symbolPreset: ascii`: for the frame's marks, never the text's.
+priv fn marks(ascii: bool, x: str) -> str { if ascii { ascii_marks(x) } else { x } }
+
+/// A row of the line without the prompt `rows` put before it.
+priv fn unprompted(x: str) -> str { if x.starts_with("› ") { x["› ".len()..x.len()].clone() } else { x[2..x.len()].clone() } }
+
+/// `rows` of the line, each with its prompt, in the shape asked for.
+/// With `open_right`, the rows that are typed in have no edge after the text,
+/// where an input method shows what is being composed.
+pub fn framed(shape: str, r: Rows, cols: u64, status: str, open_right: bool = false, tint: str = "", ascii: bool = false) -> Framed {
+    let ink: str = if tint.is_empty() { DIM.clone() } else { tint.clone() }
+    let rows: Vec<str> = []
+    let above: u64 = 0
+    let col = r.col
+    let holds = false
+    // What stands before the first row and before the others.
+    let (first, rest): (str, str) = match shape {
+        "claude" | "borderless" | "rule" => ("❯ ", "  "),
+        "pi" => (" ", " "),
+        "field" => ("▐ ", "▐ "),
+        "rail" => ("▎ ", "▎ "),
+        _ => ("› ", "  "),
+    }
+    let marked: Vec<str> = []
+    for k in 0..r.rows.len() { marked.push("${marks(ascii, if r.rows[k].starts_with("› ") { first.clone() } else { rest.clone() })}${unprompted(r.rows[k])}") }
+    if shape == "pi" && col >= 1 { col -= 1 }
+    match shape {
+        "" | "borderless" => { for x in marked { rows.push(x.clone()) } },
+        "rule" => { rows.push(marks(ascii, ruled("─", status, "─", cols, ink))); above = 1; holds = !status.is_empty(); for x in marked { rows.push(x.clone()) } },
+        "claude" | "pi" => {
+            rows.push(marks(ascii, ruled("─", "", "─", cols, ink)))
+            above = 1
+            for x in marked { rows.push(x.clone()) }
+            rows.push(marks(ascii, ruled("─", "", "─", cols, ink)))
+        },
+        "field" => { for x in marked { rows.push("\u{1b}[48;5;236m$x\u{1b}[K\u{1b}[${cols}G${if open_right { "" } else if ascii { "|" } else { "▌" }}\u{1b}[0m") } },
+        "rail" => { for x in marked { rows.push(x.clone()) } },
+        // A status band above a curved prompt; `box` closes it into a frame,
+        // and stands for a shape that is not there. The last row of the text
+        // is in the lower edge.
+        _ => {
+            let boxed = shape != "band"
+            if boxed { rows.push(marks(ascii, ruled("╭", status, "╮", cols, ink))) } else if !status.is_empty() { rows.push("$DIM${plain(first_columns(status, cols - 1))}$OFF") }
+            above = if boxed || !status.is_empty() { 1 } else { 0 }
+            holds = !status.is_empty()
+            col += 1
+            for k in 0..r.rows.len() {
+                let last = k + 1 == r.rows.len()
+                let edge: str = marks(ascii, if last { "╰─" } else { "│ " })
+                let shut: str = marks(ascii, if open_right { "" } else if last { "\u{1b}[${cols - 1}G$ink─╯$OFF" } else if boxed { "\u{1b}[${cols}G$ink│$OFF" } else { "" })
+                rows.push("$ink$edge$OFF ${unprompted(r.rows[k])}$shut")
+            }
+        },
+    }
+    Framed { rows: Rows { rows, row: r.row + above, col }, holds_status: holds }
+}
+
+/// The shape of an extension, drawn by it. The rows go without our prompt: the
+/// shape has its own.
+pub fn framed_by_extension(desk: str, shape: str, r: Rows, cols: u64, status: str) -> Framed needs { Machine } {
+    let texts: Vec<str> = []
+    for x in r.rows { texts.push(if x.starts_with("› ") { x["› ".len()..x.len()].clone() } else { x[2..x.len()].clone() }) }
+    let given = "{\"id\":${std.json.encode(shape)},\"rows\":${std.json.encode(texts)},\"width\":$cols,\"status\":${std.json.encode(status)}}"
+    let said = ext_compose(desk, "shape", "", given, 0) ?? std.json.Value.Null
+    let rows = [x.as_str() ?? "" for x in parts_of(dig(said, ["rows"]))]
+    if rows.is_empty() { return framed("box", r, cols, status) }
+    let col = dig(said, ["left"]).as_u64() ?? 0
+    Framed { rows: Rows { rows, row: r.row + (dig(said, ["above"]).as_u64() ?? 0), col: col + if r.col >= 2 { r.col - 2 } else { 0 } }, holds_status: dig(said, ["status"]).as_bool() ?? false }
+}
+
+/// A paste of so many lines that it is asked about, or put in a file at once.
+/// True if it was held back.
+pub fn Line.large_paste(mut l: Line, pasted: str) -> bool {
+    let lines = std.text.lines(pasted).len()
+    if l.spill_over > 0 && lines > l.spill_over { l.to_file = pasted.clone(); return true }
+    if l.menu_from == 0 || lines < l.menu_from { return false }
+    l.offered = pasted.clone()
+    l.note = "$lines lines pasted: 1 in a code block · 2 in XML tags · 3 save to a file · Enter as they are"
+    true
+}
+
+/// A pasted key is held back until it has a name. True if it was held.
+pub fn Line.secret_paste(mut l: Line, pasted: str) -> bool {
+    let word = std.text.trim(pasted)
+    if !l.veils || word.is_empty() || key_spans(word, true).is_empty() { return false }
+    if !word.starts_with("-----BEGIN ") && (word.contains(" ") || word.contains("\n")) { return false }
+    l.secret = word.clone()
+    l.secret_name = ""
+    l.note = "this looks like a secret: Enter keeps it hidden for this chat · type a name and Enter to save it · Esc pastes it as text"
+    true
+}
+
+/// A key typed while a secret waits.
+pub fn Line.choose_secret(mut l: Line, key: str) {
+    if key == "\u{1b}" {
+        l.keep(l.text, l.at)
+        l.insert(l.secret)
+    } else if key == "\r" {
+        let name = l.secret_name.clone()
+        if name.is_empty() { l.locks += 1; name = "lock-${l.locks}" }
+        l.secrets_named.push((name.clone(), l.secret.clone()))
+        l.keep(l.text, l.at)
+        l.insert("@s:$name")
+    } else {
+        if key == "\u{7f}" || key == "\u{8}" {
+            if !l.secret_name.is_empty() { l.secret_name = l.secret_name[0..l.secret_name.len() - 1].clone() }
+        } else if key.len() == 1 && secret_name_byte(key.byte(0)) && l.secret_name.len() < 40 { l.secret_name.push(key) }
+        l.note = "save as @s:${l.secret_name} · Enter saves · Esc pastes it as text"
+        return
+    }
+    l.secret = ""
+    l.secret_name = ""
+    l.note = ""
+}
+
+pub fn secret_name_byte(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 95 }
+
+/// The answer to the offer. Returns whether the key was used up by it.
+pub fn Line.choose_paste(mut l: Line, key: str) -> bool {
+    let pasted = l.offered.clone()
+    l.offered = ""
+    l.note = ""
+    l.keep(l.text, l.at)
+    let body: str = if pasted.ends_with("\n") { pasted.clone() } else { "$pasted\n" }
+    match key {
+        "1" => l.insert("```\n$body```\n"),
+        "2" => l.insert("<paste>\n$body</paste>\n"),
+        "3" => l.to_file = pasted.clone(),
+        _ => l.insert(pasted),
+    }
+    key == "1" || key == "2" || key == "3" || key == "\r" || key == "\u{1b}"
+}
+
+/// Writes a paste to a file of its own and puts its name in the line.
+pub fn Line.spill(mut l: Line, desk: str) needs { std.sys.Fs, std.sys.Clock } {
+    let at = std.path.join(desk, "paste-${std.sys.Clock.wall().ns}.txt")
+    let wrote = try std.sys.Fs.write_atomic(at, l.to_file)
+    if wrote is .Ok(_) { l.insert("@$at ") } else { l.insert(l.to_file) }
+    l.to_file = ""
+}

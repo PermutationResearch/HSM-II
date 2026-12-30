@@ -1,0 +1,91 @@
+namespace agent
+
+// `/commit` takes only what this chat wrote: every change by a tool is noted
+// with the text before and after, and those changes alone are applied to what
+// the last commit holds.
+
+@derive(std.Json)
+priv struct CommitWrote { path: str, before: str, after: str, fresh: bool = false, secret: bool = false }
+
+priv fn Shop.commit_log(s: Shop) -> str { std.path.join(s.desk(), "wrote.jsonl") }
+
+/// Notes one change. `fresh` for a file that was not there.
+pub fn Shop.commit_wrote(s: Shop, path: str, before: str, after: str, fresh: bool) needs { Machine } {
+    if before == after && !fresh { return }
+    // A secret goes into no file of ours: only that the file is one to leave out.
+    let veil = veil_of(s.root)
+    let secret = veil.hide(before) != before || veil.hide(after) != after
+    let note = CommitWrote { path: path.clone(), before: if secret { "" } else { before.clone() }, after: if secret { "" } else { after.clone() }, fresh, secret }
+    let _ = try append(s.commit_log(), "${std.json.encode(note)}\n")
+}
+
+/// Git in the checkout, run by us: what it says, or why not.
+priv fn Shop.commit_git(s: Shop, words: [str]) -> Ran needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("git")
+    for w in ["-C", s.root.clone()] { std.sys.arg(mut cmd, w.clone()) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run git: ${kind.message()}" } }
+}
+
+priv fn Shop.commit_say(s: Shop, words: [str]) -> str needs { Machine } fails { Failed } {
+    let ran = s.commit_git(words)?
+    if ran.code != 0 { fail Failed { why: "git: ${clip(std.text.trim("${ran.note}\n${ran.text}"), 1_000)}" } }
+    ran.text
+}
+
+/// The text `base` with the change from `before` to `after` made in it; nothing
+/// when that change touches lines that are not the same there.
+priv fn Shop.commit_applied(s: Shop, base: str, before: str, after: str) -> Option<str> needs { Machine } fails { Failed } {
+    if base == before { return .Some(after.clone()) }
+    let names: Vec<str> = []
+    for pair in [("ours", base.clone()), ("base", before.clone()), ("theirs", after.clone())] {
+        let at = std.path.join(s.scratch, "commit-${pair.0}")
+        try { std.sys.Fs.write_atomic(at, pair.1)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $at: ${kind.message()}" } }
+        names.push(at)
+    }
+    let ran = s.commit_git(["merge-file", "-p", names[0].clone(), names[1].clone(), names[2].clone()])?
+    if ran.code == 0 { .Some(ran.text.clone()) } else { .None }
+}
+
+/// Stages this chat's changes and nothing else, and gives the files staged and
+/// those left out.
+pub fn Shop.commit_stage(s: Shop) -> (Vec<str>, Vec<str>) needs { Machine } fails { Failed } {
+    if s.commit_git(["diff", "--cached", "--quiet"])?.code != 0 { fail Failed { why: "something is staged already; commit or unstage it first" } }
+    let prefix: str = std.text.trim(s.commit_say(["rev-parse", "--show-prefix"])?)
+    let writes: Vec<CommitWrote> = []
+    for line in std.text.lines(file_text(s.commit_log()) ?? "") {
+        let read: Option<CommitWrote> = try std.json.decode<CommitWrote>(line)
+        if read is .Some(w) { writes.push(w.clone()) }
+    }
+    let paths: Vec<str> = []
+    for w in writes { if !paths.contains(w.path) { paths.push(w.path.clone()) } }
+    let staged: Vec<str> = []
+    let left: Vec<str> = []
+    for path in paths {
+        let name: str = if path.starts_with("${s.root}/") { path[s.root.len() + 1..path.len()].clone() } else { path.clone() }
+        // Outside the checkout there is nothing to commit.
+        if name.starts_with("/") || name.starts_with("../") { continue }
+        let entry = std.text.trim(s.commit_say(["ls-files", "--stage", "--", name.clone()])?)
+        let tracked = !entry.is_empty()
+        let text: str = if tracked { s.commit_say(["cat-file", "blob", "HEAD:$prefix$name"])? } else { "" }
+        let had = text.clone()
+        let clean = true
+        let made = tracked
+        for w in writes {
+            if w.path != path { continue }
+            // A file the chat did not make and Git does not know is not its own.
+            if w.secret || !made && !w.fresh { clean = false; break }
+            made = true
+            match s.commit_applied(text, if w.fresh { text.clone() } else { w.before.clone() }, w.after)? { .Some(t) => text = t.clone(), .None => { clean = false; break } }
+        }
+        if !clean { left.push(name); continue }
+        if tracked && text == had { continue }
+        let at = std.path.join(s.scratch, "commit-blob")
+        try { std.sys.Fs.write_atomic(at, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $at: ${kind.message()}" } }
+        let blob = std.text.trim(s.commit_say(["hash-object", "-w", "--path", "$prefix$name", "--", at])?)
+        let mode: str = if tracked { entry[0..6].clone() } else { "100644" }
+        let _ = s.commit_say(["update-index", "--add", "--cacheinfo", "$mode,$blob,$prefix$name"])?
+        staged.push(name)
+    }
+    (staged, left)
+}

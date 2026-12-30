@@ -1,0 +1,67 @@
+namespace bterm
+
+priv struct BtFolderBox { left: f32, top: f32, width: f32, height: f32, first: u64, count: u64 }
+
+priv fn bt_folder_box(p: BtOmpPicker, w: f32, h: f32) -> BtFolderBox {
+    let width = std.f32.min(640.0, w - 32.0)
+    let top = std.f32.min(44.0, h * 0.08)
+    let count = std.num.min(p.rows.len(), ((h - top - 156.0) / 40.0).to_u64())
+    let first = p.selected.saturating_sub(count.saturating_sub(1u64))
+    BtFolderBox { left: (w - width) / 2.0, top, width, height: 140.0 + 40.0 * std.num.max(1u64, count).to_f32(), first, count }
+}
+
+priv fn bt_folder_press(p: BtOmpPicker, x: f32, y: f32, w: f32, h: f32) -> str {
+    let box = bt_folder_box(p, w, h)
+    let dx = x - box.left
+    let dy = y - box.top
+    if dx < 0.0 || dx >= box.width || dy < 0.0 || dy >= box.height { return "\x1b" }
+    if dy < 52.0 && dx >= box.width - 56.0 { return "\x1b" }
+    if dx >= 8.0 && dx < box.width - 8.0 && dy >= 84.0 && dy < 84.0 + 40.0 * box.count.to_f32() {
+        return "\x1b[98;${box.first + ((dy - 84.0) / 40.0).to_u64()}~"
+    }
+    ""
+}
+
+priv fn bt_draw_folder(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, w: f32, h: f32) {
+    let box = bt_folder_box(p, w, h)
+    let ink = ch_ink(pal)
+    let muted = ch_tone(pal, 0xB6BBC6, 0x595D65)
+    let dim = ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR)
+    let edge = ch_tone(pal, 0x363944, 0xD7D8DD)
+    let sheet = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(ui.motion.SWIFT.enter), enter_dy: 6.0, bg: .Some(ch_tone(pal, 0x20222A, 0xF2F2F4)), border: .Some(edge), border_w: 1.0, radius: 18.0, shadow_alpha: 0.30, shadow_blur: 18.0, shadow_dy: 5.0, clip_children: true })
+    v.col("shade", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left, top: box.top, right: box.left, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.10)) }) }) { mut v =>
+        v.col("folder", ui.Box { w: .Fill, h: .Fixed { pt: box.height }, style: sheet }) { mut v =>
+            v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, gap: 14.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                bt_omp_icon(mut v, "folder", "▱", muted)
+                let empty = p.query.is_empty()
+                v.text_box("filter", if empty { "Move the agent to a directory…" } else { p.query.clone() }, .Fill, .Hug, ch_text_style(mut v, if empty { muted } else { ink }, 15.0, ui.FACE_REGULAR))
+                v.text("close", "esc", dim)
+            }
+            v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(edge) }) })
+            v.row("path", ui.Box { w: .Fill, h: .Fixed { pt: 31.0 }, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+                v.text_box("location", p.directory.clone(), .Fill, .Hug, dim)
+            }
+            v.col("choices", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                if box.count == 0 { v.text("empty", "  No matching directories", dim) }
+                for i in box.first..box.first + box.count {
+                    let row = p.rows[i].clone()
+                    let selected = i == p.selected
+                    let bg = if selected { ch_tone(pal, 0x393C47, 0xDFDFE3) } else { ui.Color.clear() }
+                    let style = v.style(ui.Style { bg: .Some(bg), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x303340, 0xE6E6EA)), radius: 8.0, clip_children: true })
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, style, pad: ui.Insets.xy(15.0, 0.0), gap: 12.0, align: .Center }) { mut v =>
+                        bt_omp_button(mut v, .Picker)
+                        v.describe(ch_selection(selected), row.label.clone())
+                        let (icon, mark) = match row.label { "Move here" => ("checkmark", "✓"), ".." => ("chevron.left", "‹"), _ => ("folder", "▱") }
+                        bt_omp_icon(mut v, icon, mark, muted)
+                        v.text("name", row.label.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_REGULAR))
+                        if !row.detail.is_empty() { v.text_box("detail", row.detail.clone(), .Fill, .Hug, dim) }
+                    }
+                }
+            }
+            v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(edge) }) })
+            v.row("keys", ui.Box { w: .Fill, h: .Fixed { pt: 39.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                v.text("hint", "/  open folder      ⌫  up      ↵  select", dim)
+            }
+        }
+    }
+}

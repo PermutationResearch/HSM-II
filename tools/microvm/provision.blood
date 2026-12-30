@@ -1,0 +1,115 @@
+namespace microvm
+
+/// What vibemon puts into an image that a template is built from: its packages
+/// for the distribution, its folders and its settings. Run as root, with the
+/// network. The guest program takes the place of vibemon's envd service, and the
+/// user is made after this, as for a USER step.
+priv const PROVISION: str = r#"set -eu
+ID=unknown ID_LIKE=
+[ ! -r /etc/os-release ] || . /etc/os-release
+
+apt_update_install() {
+  apt-get -q update && DEBIAN_FRONTEND=noninteractive DEBCONF_NOWARNINGS=yes apt-get -qq -o=Dpkg::Use-Pty=0 install -y --no-install-recommends "$@"
+}
+# Debian moves end-of-life releases to archive.debian.org while its own hosts
+# keep serving indexes of files that are gone.
+apt_install() {
+  apt_update_install "$@" && return 0
+  rc=$?
+  archived=
+  for src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [ -f "$src" ] && grep -qE 'https?://(deb|security)\.debian\.org/' "$src" || continue
+    new=$(sed -E 's#(https?)://(deb|security)\.debian\.org/#\1://archive.debian.org/#g' "$src") || return "$rc"
+    printf '%s\n' "$new" >"$src" || return "$rc"
+    archived=1
+  done
+  [ -n "$archived" ] || return "$rc"
+  echo "[provision] WARNING: apt install failed (exit code $rc); trying again from archive.debian.org" >&2
+  apt_update_install "$@"
+}
+
+profile=
+for id in "$ID" $ID_LIKE; do
+  case "$id" in
+    debian|ubuntu)
+      packages="systemd systemd-sysv openssh-server sudo chrony socat curl ca-certificates fuse3 iptables git nfs-common less nftables iputils-ping jq iproute2"
+      query() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
+      install() { apt_install "$@"; }
+      init=systemd timesync=chrony ssh=ssh bundle=/etc/ssl/certs/ca-certificates.crt
+      refresh() { update-ca-certificates; } ;;
+    fedora|centos|rocky|almalinux)
+      packages="systemd shadow-utils passwd openssh-server sudo chrony socat curl ca-certificates fuse3 iptables git nfs-utils less nftables iputils jq bash tar iproute findutils"
+      query() { rpm -q "$1" >/dev/null 2>&1; }
+      install() { dnf -y install --allowerasing "$@" || microdnf -y install "$@" || yum -y install "$@"; }
+      init=systemd timesync=chronyd ssh=sshd bundle=/etc/ssl/certs/ca-certificates.crt
+      refresh() { update-ca-trust extract && ln -sf /etc/pki/tls/certs/ca-bundle.crt "$bundle"; } ;;
+    arch|archarm)
+      packages="systemd shadow openssh sudo chrony socat curl ca-certificates fuse3 iptables git nfs-utils less nftables iputils jq bash"
+      query() { pacman -Q "$1" >/dev/null 2>&1; }
+      install() { pacman -Syu --noconfirm --needed "$@"; }
+      init=systemd timesync=chronyd ssh=sshd bundle=/etc/ssl/certs/ca-certificates.crt
+      refresh() { update-ca-trust extract; } ;;
+    alpine)
+      packages="openrc shadow openssh sudo chrony socat curl ca-certificates fuse3 iptables git nfs-utils less nftables iputils jq bash util-linux-misc iproute2"
+      query() { apk info -e "$1" >/dev/null 2>&1; }
+      install() { apk add --no-cache "$@"; }
+      init=openrc timesync=chronyd ssh=sshd bundle=/etc/ssl/certs/ca-certificates.crt
+      refresh() { update-ca-certificates; } ;;
+    *) continue ;;
+  esac
+  profile=$id
+  break
+done
+
+mkdir -p /tmp /code /usr/local/share /root /etc/profile.d
+chmod 1777 /tmp
+chmod 777 /code /usr/local
+echo vibemon >/etc/hostname
+printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n127.0.1.1\tvibemon\n' >/etc/hosts 2>/dev/null || true
+if [ -z "$profile" ]; then
+  echo "[provision] WARNING: no packages are known for the distribution '$ID'" >&2
+  exit 0
+fi
+
+missing=
+for p in $packages; do query "$p" || missing="$missing $p"; done
+[ -z "$missing" ] || install $missing
+[ -s "$bundle" ] || refresh
+
+mkdir -p /etc/tmpfiles.d
+echo 'z /dev/fuse 0666 root root -' >/etc/tmpfiles.d/fuse.conf
+echo "export SHELL='/bin/bash'" >/etc/profile.d/shell.sh
+echo "export PS1='\w \$ '" >/etc/profile.d/prompt.sh
+echo "export PS1='\w \$ '" >>/etc/profile
+echo "export PS1='\w \$ '" >>/root/.bashrc
+echo "if [ -f ~/.bashrc ]; then source ~/.bashrc; fi; if [ -f ~/.profile ]; then source ~/.profile; fi" >>/etc/profile
+[ ! -f /etc/passwd ] || passwd -d root >/dev/null 2>&1 || true
+mkdir -p /etc/chrony /etc/ssh
+printf 'pool pool.ntp.org iburst\nmakestep 1.0 3\n' >/etc/chrony/chrony.conf
+echo "include /etc/chrony/chrony.conf" >/etc/chrony.conf
+conf=/etc/ssh/sshd_config
+if grep -qE '^Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$conf" 2>/dev/null; then
+  conf=/etc/ssh/sshd_config.d/00-e2b.conf
+  mkdir -p /etc/ssh/sshd_config.d
+fi
+printf 'PermitRootLogin yes\nPermitEmptyPasswords yes\nPasswordAuthentication yes\n' >>"$conf"
+printf 'fs.inotify.max_user_watches=65536\nvm.compaction_proactiveness=0\n' >>/etc/sysctl.conf
+rm -rf /etc/machine-id
+
+if [ "$init" = systemd ]; then
+  for unit in serial-getty@ttyS0.service systemd-networkd-wait-online.service systemd-firstboot.service chrony-wait.service systemd-binfmt.service e2scrub_reap.service; do
+    systemctl mask "$unit" || true
+  done
+  systemctl enable "$timesync" || echo "time sync unit $timesync not available"
+  systemctl enable "$ssh.service" || echo "ssh unit $ssh not available"
+else
+  printf '%s\n' '::sysinit:/sbin/openrc sysinit' '::sysinit:/sbin/openrc boot' '::wait:/sbin/openrc default' '::shutdown:/sbin/openrc shutdown' '::ctrlaltdel:/sbin/reboot' >/etc/inittab
+  for s in devfs sysfs procfs dmesg mdev; do [ ! -e "/etc/init.d/$s" ] || rc-update add "$s" sysinit; done
+  for s in localmount sysctl hostname bootmisc; do [ ! -e "/etc/init.d/$s" ] || rc-update add "$s" boot; done
+  mkdir -p /etc/network
+  printf 'auto lo\niface lo inet loopback\n' >/etc/network/interfaces
+  [ ! -e /etc/init.d/networking ] || rc-update add networking boot
+  rc-update add "$timesync" default || echo "time sync service $timesync not available"
+  [ ! -e /etc/init.d/sshd ] || rc-update add sshd default
+fi
+"#

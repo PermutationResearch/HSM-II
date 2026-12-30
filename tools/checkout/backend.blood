@@ -1,0 +1,90 @@
+namespace checkout
+
+// How the files of a `--copy` checkout are copied: `new --backend`. What a disk
+// cannot do falls back: a whole-tree method to copying file by file, and a
+// shared copy to a plain one.
+//
+//   apfs     clonefile (macOS; on Linux as reflink)
+//   reflink  clonefile, or `cp --reflink=auto`
+//   btrfs    a snapshot of a subvolume, else as reflink
+//   zfs      a clone of a snapshot of a dataset, else as reflink
+//   rcopy    the bytes, shared with nothing
+
+pub fn is_backend(how: str) -> bool { how == "apfs" || how == "reflink" || how == "btrfs" || how == "zfs" || how == "rcopy" }
+
+/// What a tool said, or nothing if it is not there or failed.
+priv fn said(words: [str]) -> Option<str> needs { Disk } {
+    let cmd = std.sys.command(words[0].clone())
+    for a in words[1..words.len()] { std.sys.arg(mut cmd, a.clone()) }
+    cmd.stderr = .Capture
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(done) => if done.status is .Code(code) && code == 0 { .Some(done.stdout.clone()) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+/// Where the clone of a zfs dataset is noted, so that removing it undoes it.
+priv fn zfs_note(path: str) -> str { std.path.join(std.path.parent(path) ?? ".", ".zfs-${std.path.file_name(path) ?? ""}") }
+
+/// Makes `dest`, which does not exist, a copy of the whole of `source` in one
+/// step, where the disk can. False, with nothing made, where it cannot.
+pub fn whole_tree(how: str, source: str, dest: str) -> bool needs { Disk } {
+    if how == "btrfs" { return said(["btrfs", "subvolume", "snapshot", source.clone(), dest.clone()]) is .Some(_) }
+    if how != "zfs" { return false }
+    let list = said(["zfs", "list", "-H", "-o", "name,mountpoint", "-t", "filesystem"]) ?? return false
+    for line in std.text.lines(list) {
+        let words = std.text.split(line, "\t")
+        if words.len() != 2 || words[1] != source { continue }
+        let name = "checkout-${std.path.file_name(dest) ?? "copy"}-${std.sys.Clock.wall().ns}"
+        let dataset = words[0].clone()
+        let snapshot = "$dataset@$name"
+        let slash: Option<u64> = try std.text.rfind(dataset, "/")
+        let target = match slash { .Some(at) => "${dataset[0..at]}/$name", .None => "$dataset/$name" }
+        if said(["zfs", "snapshot", snapshot.clone()]) is .None { return false }
+        if said(["zfs", "clone", "-o", "mountpoint=$dest", snapshot.clone(), target.clone()]) is .None {
+            let _ = said(["zfs", "destroy", snapshot])
+            return false
+        }
+        let _ = try std.sys.Fs.write_atomic(zfs_note(dest), "$target\n$snapshot\n")
+        return true
+    }
+    false
+}
+
+/// Destroys the dataset a checkout at `path` is, if it is one.
+pub fn zfs_release(path: str) needs { Disk } fails { Refused } {
+    let read: Option<str> = try std.sys.Fs.read_text(zfs_note(path))
+    let noted = read ?? return
+    for dataset in std.text.lines(noted) {
+        if said(["zfs", "destroy", dataset.clone()]) is .None { fail Refused { why: "cannot destroy the zfs dataset $dataset" } }
+    }
+    let _ = try std.sys.Fs.remove(zfs_note(path))
+}
+
+/// Copies files into the folders of their new places, many to one `cp`: the
+/// two ends of a pair have the same name. `rcopy` shares no storage; the others
+/// share it where the disk can.
+pub fn clone_with(how: str, pairs: Vec<(str, str)>) needs { Disk } fails { Refused } {
+    let plain = how == "rcopy"
+    if how.is_empty() || !std.os.linux() && !plain { clone_all(pairs)?; return }
+    let folders: Vec<str> = []
+    let held: Vec<Vec<str>> = []
+    let at: Map<str, u64> = Map.new()
+    for p in pairs {
+        let folder = std.path.parent(p.1) ?? "."
+        if !at.contains(folder) { at.insert(folder.clone(), folders.len()); folders.push(folder.clone()); held.push([]) }
+        let k = at.get(folder) ?? 0
+        held[k].push(p.0.clone())
+    }
+    for n in 0..folders.len() {
+        let folder = folders[n].clone()
+        let files = held[n].clone()
+        for k in 0..(files.len() + 499) / 500 {
+            let words: Vec<str> = ["/bin/cp", "-P", "-p"]
+            if std.os.linux() { words.push(if plain { "--reflink=never" } else { "--reflink=auto" }) }
+            for f in files[k * 500..std.num.min(files.len(), k * 500 + 500)] { words.push(f.clone()) }
+            words.push(folder.clone())
+            if said(words) is .None { fail Refused { why: "cannot copy into $folder" } }
+        }
+    }
+}

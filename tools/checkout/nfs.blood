@@ -1,0 +1,496 @@
+namespace checkout
+
+// NFS version 3 (RFC 1813) and the little of the mount protocol that goes with
+// it. One export per mount; a file handle is a secret of this server, the
+// export and the node.
+
+pub struct Share {
+    pub exports: Map<u32, Export>
+    pub next: u32
+    pub nonce: u64
+    /// New at each start, so that a client writes again what it was not told
+    /// is on disk.
+    pub verifier: u64
+    /// Where what the handles stand for is kept.
+    pub live: str
+    pub uid: u32
+    pub gid: u32
+    pub cache: Cache
+    /// Whether what a client wants safe is made to reach the disk.
+    pub fsync: bool
+    /// Where one-time mount tickets are left.
+    pub tickets: str
+    pub state: str
+    /// What NFSv4 keeps about its clients.
+    pub v4: V4
+}
+
+priv const STALE: u32 = 70
+priv const NOTSUPP: u32 = 10004
+priv const ROFS: u32 = 30
+
+/// NFS numbers errors as the BSDs do, and so does macOS.
+pub fn status_of(code: i32) -> u32 {
+    if code == std.os.ENOTEMPTY { 66 } else if code > 0 && code <= 30 { code.to_i64().to_u64().to_u32() } else { 5 }
+}
+
+pub fn io_status(kind: std.sys.IoKind) -> u32 {
+    match kind {
+        .NotFound => 2,
+        .Denied => 13,
+        .Exists => 17,
+        .Other(code) => status_of(code),
+        _ => 5,
+    }
+}
+
+priv fn put_time(mut out: std.bytes.Bytes, ns: i64) {
+    let at = if ns > 0 { ns.to_u64() } else { 0 }
+    put_u32(mut out, (at / 1_000_000_000).to_u32())
+    put_u32(mut out, (at % 1_000_000_000).to_u32())
+}
+
+priv fn put_attr(mut out: std.bytes.Bytes, s: Share, e: u32, id: u64, n: Node, links: u32) {
+    put_u32(mut out, n.kind)
+    put_u32(mut out, n.mode)
+    put_u32(mut out, if n.kind == DIR { 2 } else { links })
+    put_u32(mut out, s.uid)
+    put_u32(mut out, s.gid)
+    put_u64(mut out, n.size)
+    put_u64(mut out, n.size)
+    put_u64(mut out, 0)
+    put_u64(mut out, e.to_u64())
+    put_u64(mut out, id)
+    put_time(mut out, n.mtime)
+    put_time(mut out, n.mtime)
+    put_time(mut out, n.ctime)
+}
+
+priv fn put_named(mut out: std.bytes.Bytes, s: Share, e: u32, mut x: Export, path: str, n: Node) {
+    let id = x.node_id(path)
+    put_attr(mut out, s, e, id, n, x.links(id))
+}
+
+/// `post_op_attr`: the node's attributes, if there is one.
+priv fn put_post(mut out: std.bytes.Bytes, s: Share, mut x: Export, e: u32, path: str) needs { Disk } {
+    match x.find(path) {
+        .Some(n) => { put_bool(mut out, true); put_named(mut out, s, e, mut x, path, n) },
+        .None => put_bool(mut out, false),
+    }
+}
+
+/// `wcc_data`, without the attributes from before.
+priv fn put_wcc(mut out: std.bytes.Bytes, s: Share, mut x: Export, e: u32, path: str) needs { Disk } {
+    put_bool(mut out, false)
+    put_post(mut out, s, mut x, e, path)
+}
+
+priv fn put_handle(mut out: std.bytes.Bytes, s: Share, e: u32, id: u64) {
+    let h = std.bytes.Bytes.new()
+    put_u64(mut h, s.nonce)
+    put_u32(mut h, e)
+    put_u64(mut h, id)
+    put_opaque(mut out, h.view_of())
+}
+
+/// The export and node a handle means, if it is one of ours.
+priv fn read_handle(s: Share, mut a: Xdr) -> Option<(u32, u64)> fails { Garbled } {
+    let h = Xdr { data: a.opaque()?, at: 0 }
+    if h.data.len() != 20 || h.u64()? != s.nonce { return .None }
+    let e = h.u32()?
+    let id = h.u64()?
+    .Some((e, id))
+}
+
+/// A name that stays in its folder.
+pub fn plain(name: str) -> bool { !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\0") && name.len() < 256 }
+
+pub struct Sattr { pub mode: Option<u32>, pub size: Option<u64>, pub atime: Option<i64>, pub mtime: Option<i64> }
+
+priv fn read_time(mut a: Xdr) -> Option<i64> needs { Disk } fails { Garbled } {
+    let how = a.u32()?
+    if how == 1 { return .Some(now_ns()) }
+    if how != 2 { return .None }
+    let sec = a.u32()?.to_i64()
+    let nsec = a.u32()?.to_i64()
+    .Some(sec * 1_000_000_000 + nsec)
+}
+
+priv fn read_sattr(mut a: Xdr) -> Sattr needs { Disk } fails { Garbled } {
+    let mode: Option<u32> = if a.u32()? == 1 { .Some(a.u32()? % 4096) } else { .None }
+    // Who owns it stays as it is.
+    if a.u32()? == 1 { let _ = a.u32()? }
+    if a.u32()? == 1 { let _ = a.u32()? }
+    let size: Option<u64> = if a.u32()? == 1 { .Some(a.u64()?) } else { .None }
+    let atime = read_time(mut a)?
+    let mtime = read_time(mut a)?
+    Sattr { mode, size, atime, mtime }
+}
+
+/// Opens a file of the writable folder to write in, even a read-only one: who
+/// made it so may still be writing it.
+pub fn write_file(n: Node, at: u64, data: [u8], size: Option<u64>) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+    let locked = n.mode % 256 < 128 || n.mode / 256 % 2 == 0
+    if locked { set_mode(n.disk, n.mode + 128)? }
+    defer { if locked { let _ = try set_mode(n.disk, n.mode) } }
+    let fd = std.sys.Fs.open(n.disk, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if size is .Some(len) { std.sys.Fs.truncate(fd, len)? }
+    let done: u64 = 0
+    while done < data.len() { done += std.sys.Fs.write_at(fd, at + done, data[done..data.len()])? }
+}
+
+pub fn apply_sattr(x: Export, path: str, a: Sattr, mut cache: Cache) needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+    x.own(path, mut cache)?
+    let n = x.find(path) ?? fail std.os.Errno { code: std.os.ENOENT }
+    if a.size is .Some(len) && n.kind == FILE { write_file(n, 0, [], .Some(len))? }
+    if a.mode is .Some(mode) && n.kind != LINK { set_mode(n.disk, mode)? }
+    if a.atime.is_some() || a.mtime.is_some() {
+        let after = x.find(path) ?? return
+        set_times(after.disk, a.atime ?? after.mtime, a.mtime ?? after.mtime)?
+    }
+}
+
+/// Makes a named pipe or a socket. What goes through either stays with
+/// whoever mounted; here it is only a name.
+priv fn make_special(full: str, kind: u32, mode: u32) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+    try { provide { std.mem.Arena } {
+        let at = std.ffi.CStr.from_str(full)?
+        if kind == FIFO {
+            let _ = Mac.mkfifo(at, mode)?
+            return
+        }
+        let _ = Mac.mknod(at, 49152 + mode, 0)?
+    } } catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL },
+        // A Mac lets only root `mknod` a socket, but anyone listen on one,
+        // under a short path.
+        std.os.Errno { code } => {
+            if kind != SOCK || code != std.os.EPERM { fail std.os.Errno { code } }
+            let short = "/tmp/checkout-${std.sys.Clock.wall().ns}"
+            let made = std.sys.Unix.listen(short, 1)?
+            std.sys.Net.close_quiet(move made)
+            std.sys.Fs.rename(short, full)?
+            set_mode(full, mode)?
+        },
+    }
+}
+
+/// Makes a file, folder, link, pipe or socket in `dir`.
+pub fn make(mut x: Export, dir: str, name: str, kind: u32, mode: u32, target: str, exclusive: bool) -> str needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+    if !plain(name) { fail std.os.Errno { code: std.os.EINVAL } }
+    let path = join(dir, name)
+    if x.find(path) is .Some(old) {
+        if exclusive || kind != FILE || old.kind != FILE { fail std.os.Errno { code: std.os.EEXIST } }
+        return path
+    }
+    x.own_dirs(dir)?
+    let full = join(x.upper, path)
+    if kind == DIR {
+        std.sys.Fs.create_dir_mode(full, mode)?
+        // What was below under this name stays away.
+        if x.kids.contains(path) { x.remember_gone(path)? }
+    } else if kind == LINK {
+        std.sys.Fs.symlink(target, full)?
+    } else if kind == FIFO || kind == SOCK {
+        make_special(full, kind, mode)?
+    } else {
+        let fd = std.sys.Fs.open(full, .CreateNew)?
+        std.sys.Fs.close_quiet(move fd)
+        set_mode(full, mode)?
+    }
+    x.touch(dir)?
+    path
+}
+
+/// Up to `want` bytes of a file from `at`.
+pub fn Share.read_bytes(mut s: Share, x: Export, path: str, n: Node, at: u64, want: u64) -> std.bytes.Bytes needs { Disk } fails { Refused, std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    if n.disk.is_empty() {
+        // A linked one asks the other machine for each, so only what is wanted.
+        if !x.linked { s.cache.ahead(x, path)? }
+        let all = s.cache.content(x.store, n.oid)?
+        if at < all.len() { data.push_bytes(all.view_of()[at..std.num.min(all.len(), at + want)]) }
+    } else if want > 0 && at < n.size {
+        let fd = std.sys.Fs.open(n.disk, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while data.len() < want {
+            if std.sys.Fs.read_at(fd, at + data.len(), want - data.len(), mut data)? == 0 { break }
+        }
+    }
+    data
+}
+
+/// Answers one NFS call. `a` holds the arguments, `out` gets the result.
+pub fn Share.nfs(mut s: Share, proc: u32, mut a: Xdr, mut out: std.bytes.Bytes) needs { Disk, std.sys.Stdio } fails { Garbled } {
+    if proc == 0 { return }
+    let found = read_handle(s, mut a)?
+    let e: u32 = match found { .Some(h) => h.0, .None => 0 }
+    let held = s.exports.shift_remove(e)
+    let .Some(x) = held else { stale(mut out, proc); return }
+    let id: u64 = match found { .Some(h) => h.1, .None => 0 }
+    if id == 0 || id > x.paths.len() { stale(mut out, proc) } else {
+        let path = x.paths[id - 1].clone()
+        // Held writes go out before anything else looks: all of them where
+        // names move or a folder is listed with attributes.
+        if proc == 13 || proc == 14 || proc == 16 || proc == 17 { s.cache.held.flush_all() }
+        else if proc != 7 && !x.upper.is_empty() { s.cache.held.flush(join(x.upper, path)) }
+        s.call(mut x, e, proc, path, mut a, mut out)?
+    }
+    // Before the answer goes out, so that no handle is one we could lose.
+    s.note_ids(e, mut x)
+    s.exports.insert(e, move x)
+}
+
+priv fn stale(mut out: std.bytes.Bytes, proc: u32) {
+    put_u32(mut out, STALE)
+    // Every failure carries one or two empty attribute parts.
+    for _ in 0..failure_words(proc) { put_u32(mut out, 0) }
+}
+
+priv fn failure_words(proc: u32) -> u64 {
+    match proc { 1 => 0, 2 => 2, 7 => 2, 8 => 2, 9 => 2, 10 => 2, 11 => 2, 12 => 2, 13 => 2, 14 => 4, 15 => 3, 21 => 2, _ => 1 }
+}
+
+priv fn Share.call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str, mut a: Xdr, mut out: std.bytes.Bytes) needs { Disk, std.sys.Stdio } fails { Garbled } {
+    let mark = out.len()
+    // For a failure: the folders whose attributes go with it.
+    let code: u32 = 0
+    try {
+        if x.closed() && (proc == 2 || proc == 7 || (proc >= 8 && proc <= 15)) { code = ROFS }
+        else if x.find(path) is .None { code = STALE }
+        else { code = s.run_call(mut x, e, proc, path, mut a, mut out)? }
+    } catch {
+        std.sys.IoError { kind, .. } => code = io_status(kind),
+        std.os.Errno { code: number } => code = status_of(number),
+        Refused { .. } => code = 5,
+        Garbled {} => fail Garbled {},
+    }
+    if code != 0 {
+        out.truncate(mark)
+        put_u32(mut out, code)
+        for _ in 0..failure_words(proc) { put_u32(mut out, 0) }
+    }
+}
+
+priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Stdio } fails { Garbled, Refused, std.sys.IoError, std.os.Errno } {
+    match proc {
+        1 => {
+            let n = x.find(path) ?? return STALE
+            put_u32(mut out, 0)
+            put_named(mut out, s, e, mut x, path, n)
+        },
+        2 => {
+            let attr = read_sattr(mut a)?
+            apply_sattr(x, path, attr, mut s.cache)?
+            put_u32(mut out, 0)
+            put_wcc(mut out, s, mut x, e, path)
+        },
+        3 => {
+            let name = a.text()?
+            let to = if name == "." { path.clone() } else if name == ".." { parent_of(path) } else if plain(name) { join(path, name) } else { return 2 }
+            if !x.upper.is_empty() { s.cache.held.flush(join(x.upper, to)) }
+            if x.find(to) is .None { return 2 }
+            put_u32(mut out, 0)
+            put_handle(mut out, s, e, x.node_id(to))
+            put_post(mut out, s, mut x, e, to)
+            put_post(mut out, s, mut x, e, path)
+        },
+        4 => {
+            let wanted = a.u32()?
+            put_u32(mut out, 0)
+            put_post(mut out, s, mut x, e, path)
+            // Read, lookup and execute; the rest only where something can be written.
+            put_u32(mut out, wanted & (if x.closed() { 35 } else { 63 }))
+        },
+        5 => {
+            let n = x.find(path) ?? return STALE
+            if n.kind != LINK { return 22 }
+            let target = if n.disk.is_empty() { s.cache.content(x.store, n.oid)? } else { std.bytes.of_str(std.sys.Fs.read_link(n.disk)?) }
+            put_u32(mut out, 0)
+            put_post(mut out, s, mut x, e, path)
+            put_opaque(mut out, target.view_of())
+        },
+        6 => {
+            let at = a.u64()?
+            let want = std.num.min(a.u32()?.to_u64(), 1048576)
+            let n = x.find(path) ?? return STALE
+            if n.kind != FILE { return 22 }
+            let data = s.read_bytes(x, path, n, at, want)?
+            put_u32(mut out, 0)
+            put_post(mut out, s, mut x, e, path)
+            put_u32(mut out, data.len().to_u32())
+            put_bool(mut out, at + data.len() >= n.size)
+            put_opaque(mut out, data.view_of())
+        },
+        7 => {
+            let at = a.u64()?
+            let _ = a.u32()?
+            // Whether it must be on disk before we answer.
+            let now = a.u32()? != 0
+            let data = a.opaque()?
+            x.own(path, mut s.cache)?
+            let n = x.find(path) ?? return STALE
+            if n.kind != FILE { return 22 }
+            let held = !now && s.cache.held.keep(n.disk, at, data.view_of())
+            if !held {
+                s.cache.held.flush(n.disk)
+                write_file(n, at, data.view_of(), .None)?
+                if now && s.fsync { sync_disk(n.disk)? }
+            }
+            put_u32(mut out, 0)
+            put_bool(mut out, false)
+            put_bool(mut out, true)
+            // What is held counts in the length.
+            let after = x.find(path) ?? return STALE
+            let reached: u64 = match s.cache.held.ends.get_view(n.disk) { .Some(end) => end.to_owned(), .None => 0 }
+            after.size = std.num.max(after.size, reached)
+            put_named(mut out, s, e, mut x, path, after)
+            put_u32(mut out, data.len().to_u32())
+            // Held, the client keeps it too until it asks to commit; else done.
+            put_u32(mut out, if held { 0 } else { 2 })
+            put_u64(mut out, s.verifier)
+        },
+        8 | 9 | 10 => {
+            let name = a.text()?
+            if !x.upper.is_empty() && plain(name) { s.cache.held.flush(join(x.upper, join(path, name))) }
+            let made: str = ""
+            if proc == 8 {
+                let how = a.u32()?
+                if how == 2 {
+                    let _ = a.u64()?
+                    made = make(mut x, path, name, FILE, 420, "", false)?
+                } else {
+                    let attr = read_sattr(mut a)?
+                    made = make(mut x, path, name, FILE, attr.mode ?? 420, "", how == 1)?
+                    apply_sattr(x, made, Sattr { mode: .None, size: attr.size, atime: attr.atime, mtime: attr.mtime }, mut s.cache)?
+                }
+            } else if proc == 9 {
+                let attr = read_sattr(mut a)?
+                made = make(mut x, path, name, DIR, attr.mode ?? 493, "", true)?
+            } else {
+                let _ = read_sattr(mut a)?
+                let target = a.text()?
+                made = make(mut x, path, name, LINK, 493, target, true)?
+            }
+            put_u32(mut out, 0)
+            put_bool(mut out, true)
+            put_handle(mut out, s, e, x.node_id(made))
+            put_post(mut out, s, mut x, e, made)
+            put_wcc(mut out, s, mut x, e, path)
+        },
+        11 => {
+            let name = a.text()?
+            let kind = a.u32()?
+            // Devices are refused.
+            if kind != SOCK && kind != FIFO { return NOTSUPP }
+            let attr = read_sattr(mut a)?
+            let made = make(mut x, path, name, kind, attr.mode ?? 420, "", true)?
+            put_u32(mut out, 0)
+            put_bool(mut out, true)
+            put_handle(mut out, s, e, x.node_id(made))
+            put_post(mut out, s, mut x, e, made)
+            put_wcc(mut out, s, mut x, e, path)
+        },
+        15 => {
+            // The handle is of the file; where the new name goes follows it.
+            let other = read_handle(s, mut a)? ?? return STALE
+            let name = a.text()?
+            if other.0 != e || other.1 == 0 || other.1 > x.paths.len() { return STALE }
+            if !plain(name) { return 22 }
+            let to_dir = x.paths[other.1 - 1].clone()
+            s.cache.held.flush_all()
+            x.link(path, join(to_dir, name), mut s.cache)?
+            put_u32(mut out, 0)
+            put_post(mut out, s, mut x, e, path)
+            put_wcc(mut out, s, mut x, e, to_dir)
+        },
+        12 | 13 => {
+            let name = a.text()?
+            if !plain(name) { return 22 }
+            if !x.upper.is_empty() { s.cache.held.flush(join(x.upper, join(path, name))) }
+            x.erase(join(path, name), proc == 13)?
+            put_u32(mut out, 0)
+            put_wcc(mut out, s, mut x, e, path)
+        },
+        14 => {
+            let name = a.text()?
+            let other = read_handle(s, mut a)? ?? return STALE
+            let to_name = a.text()?
+            if other.0 != e || other.1 == 0 || other.1 > x.paths.len() { return STALE }
+            if !plain(name) || !plain(to_name) { return 22 }
+            let to_dir = x.paths[other.1 - 1].clone()
+            x.rename(join(path, name), join(to_dir, to_name), mut s.cache)?
+            put_u32(mut out, 0)
+            put_wcc(mut out, s, mut x, e, path)
+            put_wcc(mut out, s, mut x, e, to_dir)
+        },
+        16 | 17 => {
+            let cookie = a.u64()?
+            let _ = a.u64()?
+            let first = a.u32()?.to_u64()
+            let most = if proc == 17 { a.u32()?.to_u64() } else { first }
+            put_u32(mut out, 0)
+            put_post(mut out, s, mut x, e, path)
+            put_u64(mut out, 0)
+            let names = x.names(path)
+            let k = cookie
+            let start = out.len()
+            while k < names.len() + 2 {
+                let name = if k == 0 { "." } else if k == 1 { ".." } else { names[k - 2].clone() }
+                let child = if k == 0 { path.clone() } else if k == 1 { parent_of(path) } else { join(path, name) }
+                if out.len() - start + name.len() + 160 > most { break }
+                let id = x.node_id(child)
+                put_bool(mut out, true)
+                put_u64(mut out, id)
+                put_opaque(mut out, std.bytes.of_str(name).view_of())
+                k += 1
+                put_u64(mut out, k)
+                if proc == 17 {
+                    put_post(mut out, s, mut x, e, child)
+                    put_bool(mut out, true)
+                    put_handle(mut out, s, e, id)
+                }
+            }
+            put_bool(mut out, false)
+            put_bool(mut out, k >= names.len() + 2)
+        },
+        18 => {
+            put_u32(mut out, 0)
+            put_post(mut out, s, mut x, e, path)
+            // Plenty: the disk itself says when it is full.
+            for _ in 0..3 { put_u64(mut out, 1099511627776) }
+            for _ in 0..3 { put_u64(mut out, 1000000) }
+            put_u32(mut out, 0)
+        },
+        19 => {
+            put_u32(mut out, 0)
+            put_post(mut out, s, mut x, e, path)
+            for v in [524288u32, 524288, 4096, 524288, 524288, 4096, 65536] { put_u32(mut out, v) }
+            put_u64(mut out, 1099511627776)
+            put_u32(mut out, 0)
+            put_u32(mut out, 1)
+            // Symbolic links, one answer for all files, times can be set.
+            put_u32(mut out, 26)
+        },
+        20 => {
+            put_u32(mut out, 0)
+            put_post(mut out, s, mut x, e, path)
+            put_u32(mut out, 32000)
+            put_u32(mut out, 255)
+            put_bool(mut out, true)
+            put_bool(mut out, true)
+            put_bool(mut out, false)
+            put_bool(mut out, true)
+        },
+        21 => {
+            // What was held is written out already, before this was called.
+            if s.fsync && x.find(path) is .Some(n) && n.kind == FILE && !n.disk.is_empty() { sync_disk(n.disk)? }
+            put_u32(mut out, 0)
+            put_wcc(mut out, s, mut x, e, path)
+            put_u64(mut out, s.verifier)
+        },
+        _ => return NOTSUPP,
+    }
+    0
+}

@@ -1,0 +1,70 @@
+/// A door through which another program asks this one something: one question,
+/// one answer. The terminal's `bterm ctl` uses it.
+namespace keep
+
+priv const QUESTION: u8 = 81u8 // Q
+priv const DONE: u8 = 68u8 // D
+priv const REFUSED: u8 = 82u8 // R
+
+/// What came through the door, to be answered with `reply`.
+pub struct Visitor { priv line: i32, pub body: Vec<u8> }
+
+/// Listens at `path` without ever waiting. None when another program listens
+/// there already, or it cannot be made. The door is closed when this program ends.
+pub fn open_door(path: str) -> Option<i32> needs { Visit, std.sys.Stdio } {
+    if call(path) is .Ok(there) { leave(there); return .None }
+    let _ = try std.sys.Fs.remove(path)
+    let made = try std.sys.Unix.listen(path, 16i32)
+    match move made {
+        .Ok(door) => {
+            let quiet = try std.sys.Net.set_nonblocking(door, true)
+            if quiet is .Ok(_) { return .Some(std.os.into_raw(move door)) }
+            let _ = try std.sys.Net.close(move door)
+            .None
+        },
+        .Err(e) => { std.sys.Stdio.eprintln("cannot listen at $path: ${e.kind.message()}"); .None },
+    }
+}
+
+/// The next one who waits at the door with a whole question.
+pub fn visitor(door: i32) -> Option<Visitor> needs { Visit } {
+    while true {
+        let listener: std.os.Fd = std.os.from_raw(door)
+        let who = meet(listener)
+        let _ = std.os.into_raw(move listener)
+        if who < 0i32 { return .None }
+        // It inherits the door's haste, and a long answer would be cut short.
+        let own: std.os.Fd = std.os.from_raw(who)
+        let _ = try std.sys.Net.set_nonblocking(own, false)
+        let _ = std.os.into_raw(move own)
+        let box = Inbox {}
+        match first_frame(who, mut box) {
+            .Some(f) if f.kind == QUESTION => return .Some(Visitor { line: who, body: f.body.clone() }),
+            _ => leave(who),
+        }
+    }
+    .None
+}
+
+pub fn reply(to: Visitor, done: bool, text: str) needs { Visit } {
+    let _ = send(to.line, if done { DONE } else { REFUSED }, std.bytes.of_str(text).view_of())
+    leave(to.line)
+}
+
+/// Asks the program that listens at `path` and waits for its answer: whether it
+/// was done, and what it says.
+pub fn ask_door(path: str, body: str) -> (bool, str) needs { Visit } fails { Failed } {
+    let line = match call(path) { .Ok(fd) => fd, .Err(_) => fail Failed { why: "no terminal listens at $path: is it open?" } }
+    let _ = send(line, QUESTION, std.bytes.of_str(body).view_of())
+    let box = Inbox {}
+    // A busy window answers late, so this waits far longer than it should take.
+    for _ in 0..1200u64 {
+        if next_frame(mut box) is .Some(f) { leave(line); return (f.kind == DONE, utf8(f.body.view_of()) ?? "") }
+        if wait([line], [false], 50i32)[0] == 0i16 { continue }
+        let into = hear(line)
+        if into.len() == 0u64 { break }
+        box.held.push_bytes(into.view_of())
+    }
+    leave(line)
+    fail Failed { why: "the terminal did not answer" }
+}

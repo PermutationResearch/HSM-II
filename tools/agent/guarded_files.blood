@@ -1,0 +1,124 @@
+namespace agent
+
+// The managed Mac launcher already applies a network sandbox. Its children
+// cannot install another one. Only the fixed text-file operations below can
+// use this path. Shell commands always go through Shop.confined.
+pub fn guarded_files() -> bool needs { Machine } {
+    if std.os.linux() { return false }
+    let me = std.sys.Process.self_path() ?? return false
+    me.ends_with("/omp-blood-privacy/engine/blood-agent") || me.ends_with("/omp-blood-privacy/engine/code-agent")
+}
+
+@derive(std.Json)
+priv struct FileRequest {
+    op: str, path: str, root: str, closed: Vec<str>, content: str, marker: str
+}
+
+pub fn Shop.guarded_file(s: Shop, op: str, path: str, content: str = "") -> str needs { Machine } fails { Failed } {
+    if op == "write" && s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    let me = std.sys.Process.self_path() ?? fail Failed { why: "missing agent path" }
+    let base = std.path.parent(std.path.parent(me) ?? "") ?? fail Failed { why: "missing guard" }
+    let closed = s.closed()
+    closed.push(base.clone())
+    closed.push(s.desk())
+    let req = FileRequest { op: op.clone(), path: path.clone(), root: s.root.clone(), closed,
+        content: content.clone(), marker: std.path.join(base, "policy-marker") }
+    let cmd = std.sys.command("/usr/bin/python3")
+    for a in ["-I", "-S", "-c", FILE_OPERATIONS.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(["PATH=/usr/bin:/bin"])
+    std.sys.in_dir(mut cmd, "/")
+    cmd.timeout_ns = 30_000_000_000
+    let ran = try { talk(cmd, std.json.encode(req))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "file tool: ${kind.message()}" } }
+    if ran.code != 0 { fail Failed { why: "Cannot $op '$path': ${clip(std.text.trim(ran.note), 400)}" } }
+    ran.text
+}
+
+// No project imports, command interpretation or paths passed to a shell.
+// Walk from the workspace descriptor, refusing links at every component.
+// Check the opened file before reading or truncating it.
+priv const FILE_OPERATIONS: str = r#"
+import ctypes, json, os, stat, sys, unicodedata
+
+def deny():
+    sys.exit('access denied by the workspace file policy')
+
+def key(path):
+    return unicodedata.normalize('NFD', os.path.normpath(path)).casefold()
+
+def operate(req):
+    check = ctypes.CDLL('/usr/lib/libsandbox.1.dylib').sandbox_check
+    check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    marker = os.fsencode(req['marker'])
+    if check(os.getpid(), b'file-read-data', 1, ctypes.c_char_p(marker)) != 1:
+        sys.exit('missing inherited privacy guard')
+    root = req['root']
+    path = req['path']
+    op = req['op']
+    if op not in ('read', 'before', 'write') or not os.path.isabs(root) or root == '/':
+        deny()
+    if os.path.isabs(path):
+        if not path.startswith(root.rstrip('/') + '/'):
+            deny()
+        path = path[len(root.rstrip('/'))+1:]
+    parts = [p for p in path.split('/') if p not in ('', '.')]
+    if not parts or '..' in parts or path.endswith('/'):
+        deny()
+    target = key(os.path.join(root, *parts))
+    for closed in req['closed']:
+        base = key(closed).rstrip('/')
+        if target == base or target.startswith(base + '/'):
+            deny()
+    for part in parts:
+        name = key(part)
+        if name in ('.git', '.ssh', '.aws', '.gnupg', '.docker', '.codex', '.claude',
+                    '.omp', '.netrc', '.npmrc', '.git-credentials', '.claude.json',
+                    '.config', '.local', 'keychains'):
+            deny()
+        if name == '.env' or (name.startswith('.env.') and name not in ('.env.example', '.env.sample', '.env.template')):
+            deny()
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    parent = os.open(root, flags)
+    for part in parts[:-1]:
+        try:
+            next_dir = os.open(part, flags, dir_fd=parent)
+        except FileNotFoundError:
+            if op != 'write':
+                raise
+            os.mkdir(part, dir_fd=parent)
+            next_dir = os.open(part, flags, dir_fd=parent)
+        os.close(parent)
+        parent = next_dir
+    name = parts[-1]
+    def regular(info):
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            deny()
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        regular(os.stat(name, dir_fd=parent, follow_symlinks=False))
+    except FileNotFoundError:
+        if op != 'write':
+            raise
+        flags |= os.O_CREAT | os.O_EXCL
+    fd = os.open(name, flags | (os.O_WRONLY if op == 'write' else os.O_RDONLY), 0o644, dir_fd=parent)
+    regular(os.fstat(fd))
+    if op == 'write':
+        data = req['content'].encode('utf-8')
+        with os.fdopen(fd, 'wb') as f:
+            f.truncate(0)
+            f.write(data)
+    else:
+        with os.fdopen(fd, 'rb') as f:
+            data = f.read(8388609)
+        if len(data) > 8388608:
+            sys.exit('file exceeds the 8 MiB tool limit')
+        sys.stdout.buffer.write((b'+' if op == 'before' else b'') + data)
+
+req = json.load(sys.stdin.buffer)
+try:
+    operate(req)
+except FileNotFoundError:
+    if req['op'] != 'before':
+        sys.exit('file not found')
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+"#

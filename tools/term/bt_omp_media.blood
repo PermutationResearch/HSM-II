@@ -1,0 +1,129 @@
+namespace bterm
+
+/// Image handles belong to exactly one window. Keep them out of the wire
+/// format, which carries only local, base64-encoded bytes.
+priv struct BtOmpPicture {
+    data: str, image: ui.ImageId = ui.ImageId { raw: 0u32 },
+    w: u32 = 0, h: u32 = 0, max_width: f32 = 0.0
+}
+
+priv fn bt_media_rows(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64) {
+    if event.image_cols == 0 || event.image_rows == 0 { return }
+    let max_width = std.num.min(cols, event.image_cols).to_f32() * 8.5
+    let height = std.num.min(event.image_rows, 9u64).to_f32() * 20.0 + 10.0
+    let remaining = 4_194_304u64
+    for i in 0u64..std.num.min(event.images.len(), 8u64) {
+        let data = event.images[i]
+        if data.is_empty() || data.len() > remaining { continue }
+        remaining -= data.len()
+        let detail = BtOmpEvent { kind: "output", state: event.state.clone() }
+        let picture = BtOmpPicture { data: data.clone(), max_width }
+        rows.push(BtOmpRow { role: .Event, text: "Image", height, picture: .Some(picture), event: .Some(detail) })
+    }
+}
+
+priv fn bt_media_decode(data: str) -> Option<image.Image> {
+    if data.is_empty() || data.len() > 4_194_304u64 { return .None }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) ?? return .None
+    let caps = image.Caps { max_pixels: 4_194_304u64, max_chunks: image.DEFAULT_MAX_CHUNKS }
+    let decoded = try image.decode(raw.view_of(), caps)
+    let .Ok(img) = decoded else { return .None }
+    if img.w == 0u32 || img.h == 0u32 || img.pixels.len() != img.w.to_u64() * img.h.to_u64() * 4u64 { return .None }
+    .Some(img)
+}
+
+priv fn bt_media_find(media: Vec<BtOmpPicture>, data: str) -> Option<u64> {
+    for i in 0u64..media.len() {
+        if media[i].data == data { return .Some(i) }
+    }
+    .None
+}
+
+/// Render only visible attachments. Reuse an upload across text deltas,
+/// multiple occurrences of the same image and position changes.
+priv fn bt_media_bind(mut chat: BtOmpChat, media: Vec<BtOmpPicture>) {
+    if media.is_empty() { return }
+    for i in chat.start..chat.end {
+        let pic = chat.rows[i].picture ?? continue
+        let shown = pic.clone()
+        if bt_media_reuse(mut shown, media) { chat.rows[i].picture = .Some(shown) }
+    }
+}
+
+priv fn bt_media_visible(m: BtWinModel) -> Vec<BtOmpPicture> {
+    let needed: Vec<BtOmpPicture> = []
+    let layout = ly_compute_rects(m.ws, bt_ws_bounds(m), bt_gap(m.cfg))
+    for pr in layout.panes {
+        let pi = bt_find_pane_idx(m.panes.view_of(), pr.pane) ?? continue
+        if !m.panes[pi].state.term.sink.tsp_has_images("omp.editor", "input") { continue }
+        let .Some(.Chat(chat)) = bt_omp_surface(m, pi, pr.rect.w, pr.rect.h) else { continue }
+        for i in chat.start..chat.end {
+            let pic = chat.rows[i].picture ?? continue
+            if bt_media_find(needed, pic.data) is .Some(_) { continue }
+            needed.push(pic.clone())
+            if needed.len() == 8 { return needed }
+        }
+    }
+    needed
+}
+
+/// Only a real surface can allocate image handles. The hostless runner
+/// opens a fresh offscreen window for each capture in bt_picture.
+priv fn bt_media_tick(mut app: BtApp) needs { ui.WindowHost } {
+    if app.extra.hostless { return }
+    for wi in 0u64..app.wins.len() {
+        let refresh = app.wins[wi].model.dirty || app.wins[wi].first_frame || app.wins[wi].input_dirty
+        for pane in app.wins[wi].model.panes {
+            if pane.state.dirty || pane.state.has_pending_snapshot() { refresh = true; break }
+        }
+        if refresh { bt_media_sync(mut app.wins[wi]) }
+    }
+}
+
+/// Reuse the upload, retaining the layout width of this occurrence.
+/// A failed decode is cached too so malformed data is not decoded per frame.
+priv fn bt_media_reuse(mut pic: BtOmpPicture, cache: Vec<BtOmpPicture>) -> bool {
+    let at = bt_media_find(cache, pic.data) ?? return false
+    pic.image = cache[at].image
+    pic.w = cache[at].w
+    pic.h = cache[at].h
+    true
+}
+
+priv fn bt_media_sync(mut win: BtWin) needs { ui.WindowHost } {
+    if win.sh.host_handle() == 0u64 { return }
+    let next = bt_media_visible(win.model)
+    for old in win.model.omp_media {
+        if !old.image.is_none() && bt_media_find(next, old.data) is .None {
+            win.sh.release_image(old.image)
+        }
+    }
+    for i in 0u64..next.len() {
+        // bt_omp_surface has already bound this surface's cached handles.
+        if bt_media_find(win.model.omp_media, next[i].data) is .Some(_) { continue }
+        let img = bt_media_decode(next[i].data) ?? continue
+        next[i].image = win.sh.replace_image(ui.ImageId.none(), img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+        next[i].w = img.w
+        next[i].h = img.h
+    }
+    win.model.omp_media = move next
+}
+
+priv fn bt_media_size(pic: BtOmpPicture, height: f32) -> ui.Size {
+    if pic.w == 0 || pic.h == 0 { return ui.Size { w: 0.0, h: 0.0 } }
+    let scale = std.f32.min(1.0, std.f32.min(pic.max_width / pic.w.to_f32(), (height - 10.0) / pic.h.to_f32()))
+    ui.Size { w: pic.w.to_f32() * scale, h: pic.h.to_f32() * scale }
+}
+
+priv fn bt_media_view(mut v: ui.View<BtMsg>, pal: ChPalette, pic: BtOmpPicture, height: f32) {
+    if pic.image.is_none() {
+        v.text("missing", "Image preview unavailable", ch_text_style(mut v, ch_ink(pal), 12.5, ui.FACE_REGULAR))
+        return
+    }
+    let size = bt_media_size(pic, height)
+    let frame = v.style(ui.Style { radius: 10.0, clip_children: true, bg: .Some(ch_tone(pal, 0x1B1B23, 0xECECEC)) })
+    v.row("preview", ui.Box { w: .Fixed { pt: size.w + 22.0 }, h: .Fill, style: frame, align: .Center, justify: .Center }) { mut v =>
+        v.describe(ch_selection(false), "Tool image, ${pic.w} by ${pic.h} pixels")
+        v.image("image", size, pic.image)
+    }
+}

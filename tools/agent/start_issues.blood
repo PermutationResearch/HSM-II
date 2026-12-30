@@ -1,0 +1,104 @@
+namespace agent
+
+// Reports of tools that misbehaved (`dev.autoqa`). They are kept on this
+// computer; they are sent only to a server the person names.
+
+priv const START_REPORT: str = r#",{"name":"report_issue","description":"Report that one of your tools did something other than it says: its name and what happened, in a sentence or two, without names, paths or anything of the person's project.","inputSchema":{"type":"object","required":["tool","issue"],"properties":{"tool":{"type":"string"},"issue":{"type":"string"}}}}"#
+
+/// Off unless the person themselves turns it on: not a project.
+priv fn start_reporting(set: Settings) -> bool {
+    set.on_or("dev", "autoqa", false) && (set.value("dev", "autoqaConsent") ?? std.json.Value.Null).as_str() != .Some("denied")
+}
+
+pub fn start_issue_offer(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let set = settings(root, "") ?? return ""
+    if start_reporting(set) { START_REPORT } else { "" }
+}
+
+priv fn start_issues_file() -> str needs { std.sys.Env } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "grievances.jsonl") }
+
+priv fn start_issues() -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<std.json.Value> = []
+    for l in std.text.lines(std.sys.Fs.read_text(start_issues_file()) ?? "") {
+        if (try std.json.Value.parse(l)) is .Ok(v) { out.push(v.clone()) }
+    }
+    out
+}
+
+priv fn start_dev(set: Settings, key: str) -> str { (set.part("dev", key) ?? std.json.Value.Null).as_str() ?? "" }
+
+/// Sends the reports to `dev.autoqaPush.endpoint`, and drops them once taken.
+priv fn start_push_issues(set: Settings) -> u64 needs { Machine } fails { Failed, std.sys.IoError } {
+    let to = start_dev(set, "autoqaPush.endpoint")
+    if to.is_empty() { fail Failed { why: "set dev.autoqaPush.endpoint to a server of yours" } }
+    if !to.starts_with("https://") && !to.starts_with("http://127.0.0.1") && !to.starts_with("http://localhost") { fail Failed { why: "dev.autoqaPush.endpoint is not https" } }
+    let all = start_issues()
+    if all.is_empty() { return 0 }
+    let key = start_dev(set, "autoqaPush.token")
+    if !key.is_empty() { let _ = sound_key(key)? }
+    let file = "${start_issues_file()}.sending"
+    std.sys.Fs.write_atomic(file, "{\"grievances\":[${std.text.join([v.encode() for v in all], ",")}]}")?
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--fail", "--max-time", "30", "-X", "POST", "-H", "Content-Type: application/json", "-K", "-", "--data-binary", "@$file", "--", to.clone()] { std.sys.arg(mut cmd, a) }
+    defer { let _ = try std.sys.Fs.remove(file) }
+    let done = talk(cmd, if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" })?
+    if done.code != 0 { fail Failed { why: "not sent: ${clip(std.text.trim(done.note), 300)}" } }
+    std.sys.Fs.write_atomic(start_issues_file(), "")?
+    all.len()
+}
+
+@derive(std.Json)
+priv struct StartIssue { tool: str, issue: str }
+
+/// The `report_issue` tool.
+pub fn Shop.start_report(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    if !start_reporting(set) { fail Failed { why: "reporting is off" } }
+    let a = given<StartIssue>("report_issue", input)?
+    let all = start_issues()
+    let id: u64 = 1
+    for v in all { let k = dig(v, ["id"]).as_u64() ?? 0; if k >= id { id = k + 1 } }
+    let row = "{\"id\":$id,\"at\":${std.sys.Clock.wall().ns / 1_000_000_000},\"tool\":${std.json.encode(clip(a.tool, 100))},\"issue\":${std.json.encode(clip(hidden(a.issue), 2_000))}}"
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(start_issues_file()) ?? ".")?
+        std.sys.Fs.write_atomic(start_issues_file(), "${std.text.join([v.encode() for v in all], "\n")}${if all.is_empty() { "" } else { "\n" }}$row\n")?
+        if (set.value("dev", "autoqaConsent") ?? std.json.Value.Null).as_str() == .Some("granted") && !start_dev(set, "autoqaPush.endpoint").is_empty() {
+            // A server that is not there keeps the report for later.
+            try { let _ = start_push_issues(set)? } catch {
+                Failed { .. } => {},
+                std.sys.IoError { .. } => {},
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
+    }
+    "reported"
+}
+
+/// `agent grievances list|clean|push`.
+pub fn start_grievances(what: str, limit: u64, tool: str, json: bool, id: u64, all: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let held = start_issues()
+    match what {
+        "" | "list" => {
+            let shown: Vec<std.json.Value> = []
+            let k = held.len()
+            while k > 0 && shown.len() < std.num.max(limit, 1) {
+                k -= 1
+                if tool.is_empty() || text_at(held[k], "tool") == tool { shown.push(held[k].clone()) }
+            }
+            if json { std.sys.Stdio.write_out("[${std.text.join([v.encode() for v in shown], ",")}]\n")? } else {
+                for v in shown { std.sys.Stdio.write_out("#${dig(v, ["id"]).as_u64() ?? 0}  ${plain(text_at(v, "tool"))}: ${plain(text_at(v, "issue"))}\n")? }
+                if shown.is_empty() { std.sys.Stdio.write_out("no reports\n")? }
+            }
+        },
+        "clean" => {
+            if !all && id == 0 && tool.is_empty() { fail Failed { why: "say which: --id N, --tool NAME or --all" } }
+            let kept = [v.encode() for v in held if !(all || id > 0 && dig(v, ["id"]).as_u64() == .Some(id) || id == 0 && !tool.is_empty() && text_at(v, "tool") == tool)]
+            std.sys.Fs.write_atomic(start_issues_file(), "${std.text.join(kept, "\n")}${if kept.is_empty() { "" } else { "\n" }}")?
+            std.sys.Stdio.write_out("${held.len() - kept.len()} removed\n")?
+        },
+        "push" => std.sys.Stdio.write_out("${start_push_issues(settings(std.sys.Fs.resolve(".")?, "")?)?} sent\n")?,
+        _ => fail Failed { why: "grievances list, clean or push" },
+    }
+    0
+}

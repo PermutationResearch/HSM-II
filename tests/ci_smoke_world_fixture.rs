@@ -44,7 +44,10 @@ fn synthetic_world_bootstrap_and_trace2skill_apply_persist() -> anyhow::Result<(
 
     // Zero agents avoids randomized drives; timestamps are intentionally not
     // compared. The fixture is semantically reproducible, not a frozen blob.
-    let world = HyperStigmergicMorphogenesis::new(0);
+    let mut world = HyperStigmergicMorphogenesis::new(0);
+    // New worlds include built-in skills. Exercise persistence and the CLI
+    // with an explicitly empty bank so only the applied proposal can appear.
+    world.skill_bank = Default::default();
     assert_eq!(world.skill_bank.total_skills(), 0, "fixture starts empty");
     assert!(
         EmbeddedGraphStore::save_world(&world, None)? > 0,

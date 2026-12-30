@@ -1,0 +1,14 @@
+namespace bterm
+
+test "account tokens reject spaces and short values" {
+    assert bt_account_token_ok("stencil-token")
+    assert !bt_account_token_ok("short")
+    assert !bt_account_token_ok("has space here")
+    assert !bt_account_token_ok("")
+}
+
+test "account commands name the verbs they accept" {
+    provide { std.sys.Host } {
+        assert bt_account_ctl(["nope"]) is .Err(_)
+    }
+}

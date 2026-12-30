@@ -1,0 +1,60 @@
+namespace bterm
+
+priv fn bt_access_home() -> BtOmp {
+    BtOmp { model: "studio/small", path: "project", branch: "main", before: "draft" }
+}
+
+priv fn bt_access_draw(m: BtWinModel, mut v: ui.View<BtMsg>) {
+    let home = bt_access_home()
+    let box = bt_omp_layout(home, m.win_w, m.win_h) ?? return
+    let pal = ChPalette { bg: m.theme.bg, fg: m.theme.fg, is_dark: true, focused: true }
+    bt_draw_omp(mut v, pal, home, box, m.win_w, m.win_h)
+}
+
+test "omp accessibility Activate resolves each rendered control once at both composer widths" {
+    let widths: Vec<f32> = [368.0, 1100.0]
+    for w in widths {
+        let m = cht_model()
+        m.win_w = w
+        let home = bt_access_home()
+        let .Some(box) = bt_omp_layout(home, w, m.win_h) else { assert false; return }
+        let scene = ui.Scene.open<BtMsg>(1024u64, w, m.win_h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_access_draw)
+        let row = ui.key("omp_home").child("center").child("editor").child("controls")
+        let loc = row.child("location")
+        let ids = [row.child("model"), loc.child("path"), loc.child("git"), row.child("send")]
+        let keys = ["\x1bp", "review-files", "review-git", "\r"]
+        for i in 0u64..ids.len() {
+            let id = ids[i]
+            scene.input_with(mut m, .Activate { id }, bt_access_draw, bt_on_msg)
+            assert m.pending_msgs.len() == i + 1u64
+            let .OmpPress(target, .Content) = m.pending_msgs[i] else { assert false; return }
+            assert target == id
+            let .Some(hit) = scene.rect_of(target) else { assert false; return }
+            assert bt_omp_press(home, box, hit.x + hit.w * 0.5, hit.y + hit.h * 0.5) == keys[i]
+        }
+    }
+}
+
+test "omp accessibility prevents a covered control from opening a different sheet" {
+    assert bt_omp_layer_active(.Content, false, false)
+    assert bt_omp_layer_active(.Fold, false, false)
+    assert !bt_omp_layer_active(.Fold, true, false)
+    assert !bt_omp_layer_active(.Content, false, true)
+    assert !bt_omp_layer_active(.Review, true, true)
+    assert bt_omp_layer_active(.Review, false, true)
+    assert bt_omp_layer_active(.Picker, true, false)
+    assert bt_omp_layer_active(.Effort, true, false)
+    assert !bt_omp_layer_active(.Effort, false, false)
+}
+
+test "omp model shortcut leaves normal typing and carriage return alone" {
+    let chord = BtChord { key: 109i32, ctrl: true, alt: false, shift: true, super_key: false }
+    assert bt_omp_model_key(chord)
+    assert !bt_omp_model_key(BtChord { shift: false, ..chord })
+    assert !bt_omp_model_key(BtChord { ctrl: false, ..chord })
+    assert !bt_omp_model_key(BtChord { super_key: true, ..chord })
+}

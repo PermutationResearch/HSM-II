@@ -1,0 +1,69 @@
+/// Foreground x86 guests use QEMU's machine and PCI model. The launcher
+/// deliberately does not fall back to TCG on a hardware acceleration error.
+namespace microvm
+
+priv struct X86Boot {
+    accel: str, disk: str = "", kernel: str = "", initrd: str = "", cmdline: str = "",
+    cpus: u32 = 1, memory: u64 = 512, tap: str = "", vfio: Vec<str> = [],
+}
+
+priv fn pci_address(bdf: str) -> bool {
+    if bdf.len() != 12 { return false }
+    for i in 0u64..12u64 {
+        let c = bdf.byte(i)
+        if i == 4 || i == 7 { if c != 58 { return false } }
+        else if i == 10 { if c != 46 { return false } }
+        else if i == 11 { if c < 48 || c > 55 { return false } }
+        else if i == 8 { if c != 48 && c != 49 { return false } }
+        else if !(c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn x86_args(b: X86Boot) -> Vec<str> fails { Refused } {
+    if b.accel != "kvm" && b.accel != "whpx" && b.accel != "tcg" { fail Refused { why: "--accel must be kvm, whpx or tcg" } }
+    if b.cpus == 0 || b.memory == 0 { fail Refused { why: "CPU and memory counts must be positive" } }
+    if b.kernel.is_empty() {
+        if b.disk.is_empty() { fail Refused { why: "x86 requires --disk or --kernel" } }
+        if !b.initrd.is_empty() || !b.cmdline.is_empty() { fail Refused { why: "--initrd and --cmdline require --kernel" } }
+    }
+    let args: Vec<str> = ["-machine", "q35", "-accel", b.accel.clone(), "-smp", "${b.cpus}", "-m", "${b.memory}",
+        "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot"]
+    if b.accel == "kvm" { args.push("-cpu"); args.push("host") }
+    if !b.disk.is_empty() {
+        // Use an explicit file node and raw format. Do not let a path select
+        // a different protocol, supply more -drive options or probe qcow2.
+        let file = std.text.replace(b.disk, ",", ",,")
+        args.push("-drive")
+        args.push("if=virtio,format=raw,snapshot=on,file.driver=file,file.filename=$file")
+    }
+    if !b.kernel.is_empty() {
+        args.push("-kernel"); args.push(b.kernel.clone())
+        if !b.initrd.is_empty() { args.push("-initrd"); args.push(b.initrd.clone()) }
+        args.push("-append"); args.push(if b.cmdline.is_empty() { "console=ttyS0" } else { b.cmdline.clone() })
+    }
+    if b.tap.is_empty() { args.push("-nic"); args.push("none") }
+    else {
+        if b.accel == "whpx" || b.tap.len() > 15 || std.text.contains(b.tap, ",") {
+            fail Refused { why: "expected a Linux TAP interface name" }
+        }
+        args.push("-netdev"); args.push("tap,id=net0,ifname=${b.tap},script=no,downscript=no")
+        args.push("-device"); args.push("virtio-net-pci,netdev=net0")
+    }
+    for dev in b.vfio {
+        if b.accel != "kvm" || !pci_address(dev) {
+            fail Refused { why: "--vfio requires kvm and a PCI address like 0000:02:00.0" }
+        }
+        args.push("-device"); args.push("vfio-pci,host=$dev")
+    }
+    args
+}
+
+priv fn boot_x86(b: X86Boot) -> u8 needs { std.sys.Process, std.sys.Env } fails { Refused, std.sys.IoError } {
+    let args = x86_args(b)?
+    let exe = std.sys.Env.var("MICROVM_QEMU") ?? (if b.accel == "whpx" { "qemu-system-x86_64.exe" } else { "qemu-system-x86_64" })
+    let cmd = std.sys.command(exe)
+    for arg in args { std.sys.arg(mut cmd, arg.clone()) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.close()?.status { .Code { code } => code, _ => 1 }
+}

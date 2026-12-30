@@ -1,0 +1,43 @@
+namespace bterm
+
+test "thinking rail marks paragraphs and keeps the source across line breaks" {
+    let rows: Vec<BtOmpRow> = []
+    let events: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "thought", state: "running", id: "t", text: "One\ncontinued\n\n\nNext **step** `x`", ms: 1250, rate: 12.5 },
+    ]
+    bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
+    assert rows.len() == 4 && rows[0].open
+    assert rows[0].event is .Some(head) && head.rate == 12.5 && head.ms == 1250 && head.text.is_empty()
+    assert rows[1].height == 20.0 && rows[1].thought is .Some(first) && first.dot
+    assert rows[2].height == 20.0 && rows[2].thought is .Some(second) && !second.dot
+    assert rows[3].height == 28.0 && rows[3].text == "Next step x" && rows[3].source == 1
+    let .Some(line) = rows[3].thought else { assert false; return }
+    assert line.dot && line.runs.len() == 4
+    assert line.runs[0].face == BT_THOUGHT_FACE && line.runs[0].end == 5
+    assert line.runs[1].face == BT_THOUGHT_BOLD && line.runs[1].end == 9
+    assert line.runs[3].face == ui.FACE_MONO && line.runs[3].end == 11
+}
+
+test "narrow thought wrapping keeps long UTF-8 code intact and one dot per paragraph" {
+    let rows: Vec<BtOmpRow> = []
+    let sample = std.text.repeat("猫éa", 32u64)
+    let event = BtOmpEvent { kind: "thought", state: "running", id: "t", text: "`$sample`" }
+    bt_event_block(mut rows, event, 5u64, BtOmpFolds {})
+    assert rows.len() > 2
+    let joined = ""
+    for i in 1u64..rows.len() {
+        let .Some(line) = rows[i].thought else { assert false; return }
+        assert line.dot == (i == 1) && line.runs.len() == 1
+        assert line.runs[0].face == ui.FACE_MONO && line.runs[0].end == rows[i].text.len()
+        assert std.text.str_width(rows[i].text) <= 4 && rows[i].height == 20.0
+        joined.push(rows[i].text)
+    }
+    assert joined == sample
+}
+
+test "thought formatting waits for closing delimiters and keeps code literal" {
+    let (partial, runs) = bt_thought_inline("Before `猫")
+    assert partial == "Before `猫" && runs.len() == 1 && runs[0].face == BT_THOUGHT_FACE
+    let (complete, styled) = bt_thought_inline("Before `猫 **a**`")
+    assert complete == "Before 猫 **a**" && styled.len() == 2 && styled[1].face == ui.FACE_MONO
+}

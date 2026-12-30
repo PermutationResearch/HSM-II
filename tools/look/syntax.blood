@@ -1,0 +1,447 @@
+/// Colors for source text from Sublime's `.sublime-syntax` files: the built-in
+/// ones and those in ~/.config/look/syntaxes. Read are variables, contexts,
+/// match, scope, captures, push, set, pop, include, meta_scope, embed and branch.
+namespace look
+
+/// One line of the YAML such a file is written in.
+priv struct YLine { ind: u64 = 0, dash: bool = false, key: str = "", value: str = "" }
+
+priv struct Rule {
+    pat: u64 = 0, scope: str = "", caps: Vec<(u64, str)> = [],
+    point: str = "", branches: Vec<str> = [], reject: str = "",
+    embed: str = "", inside: str = "", escape: str = "", end: u64 = 0, end_caps: Vec<(u64, str)> = [],
+    push: Vec<str> = [], pops: u64 = 0, swap: bool = false, include: str = "",
+}
+
+priv struct Context { name: str = "", meta: str = "", rules: Vec<Rule> = [], alone: bool = false }
+
+pub struct Syntax {
+    pub name: str = ""
+    pub ext: Vec<str> = []
+    pub scope: str = ""
+    pub file: str = ""
+    priv invalid: bool = false
+    priv pats: Vec<regex.PcreMatcher> = []
+    priv contexts: Vec<Context> = []
+    priv vars: Vec<(str, str)> = []
+}
+
+/// A colored part of a line.
+@derive(Eq, Show)
+pub struct Ink { pub lo: u64, pub hi: u64, pub scope: str }
+
+priv fn leading(s: str) -> u64 {
+    let n: u64 = 0
+    while n < s.len() && s.byte(n) == 32 { n += 1 }
+    n
+}
+
+priv fn unquoted(v: str) -> str {
+    let t = std.text.trim(v).clone()
+    if t.len() >= 2 && t.starts_with("'") {
+        let end = rfound(t, "'") ?? 0
+        if end > 0 { let inner = t[1..end].clone(); return inner.replace("''", "'") }
+    }
+    if t.len() >= 2 && t.starts_with("\"") {
+        let end = rfound(t, "\"") ?? 0
+        if end > 0 {
+            let out: str = ""
+            let i: u64 = 1
+            while i < end {
+                if t.byte(i) == 92 && i + 1 < end {
+                    let next = t[i + 1..i + 2].clone()
+                    if next == "\"" || next == "\\" { out.push(next); i += 2; continue }
+                }
+                let j = after(t, i)
+                out.push(t[i..j])
+                i = j
+            }
+            return out
+        }
+    }
+    match found(t, " #") { .Some(at) => std.text.trim(t[0..at]).clone(), .None => t.clone() }
+}
+
+/// Where the next character starts.
+pub fn after(s: str, i: u64) -> u64 {
+    let j = i + 1
+    while j < s.len() && (s.byte(j) & 0xC0) == 0x80 { j += 1 }
+    std.num.min(j, s.len())
+}
+
+/// Where the character before `i` starts.
+pub fn before(s: str, i: u64) -> u64 {
+    if i == 0 { return 0 }
+    let j = i - 1
+    while j > 0 && (s.byte(j) & 0xC0) == 0x80 { j -= 1 }
+    j
+}
+
+priv fn yaml(text: str) -> Vec<YLine> {
+    let out: Vec<YLine> = []
+    let lines = std.text.lines(text)
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i].clone()
+        i += 1
+        let ind = leading(raw)
+        let t = raw[ind..raw.len()].clone()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("%") || t == "---" { continue }
+        let y = YLine { ind }
+        if t == "-" || t.starts_with("- ") {
+            y.dash = true
+            let rest = if t.len() > 1 { t[2..t.len()].clone() } else { "" }
+            y.ind = ind + 2 + leading(rest)
+            t = std.text.trim(rest).clone()
+        }
+        let quoted = t.starts_with("'") || t.starts_with("\"") || t.starts_with("[")
+        let colon: Option<u64> = if quoted { .None } else if t.ends_with(":") && found(t, ": ") is .None { .Some(t.len() - 1) } else { match found(t, ": ") { .Some(c) => .Some(c), .None => .None } }
+        match colon {
+            .Some(c) => { y.key = t[0..c].clone(); y.value = std.text.trim(t[std.num.min(c + 2, t.len())..t.len()]).clone() },
+            .None => y.value = t.clone(),
+        }
+        // A block of text: the deeper lines that follow.
+        if y.value == "|" || y.value == ">" || y.value == "|-" || y.value == ">-" {
+            let block: str = ""
+            while i < lines.len() && (std.text.trim(lines[i]).is_empty() || leading(lines[i]) > ind) {
+                block.push(std.text.trim(lines[i]))
+                block.push("\n")
+                i += 1
+            }
+            y.value = block
+        } else {
+            y.value = unquoted(y.value)
+        }
+        out.push(y)
+    }
+    out
+}
+
+/// `(?x)` patterns are written over lines with blanks and comments, which the
+/// engine does not skip by itself.
+priv fn packed(p: str) -> str {
+    let t = std.text.trim_start(p).clone()
+    if !t.starts_with("(?x)") { return p.replace("\n", "") }
+    let out: str = ""
+    let i: u64 = 4
+    let class = false
+    while i < t.len() {
+        let c = t[i..after(t, i)].clone()
+        i = after(t, i)
+        if c == "\\" && i < t.len() { out.push(c); out.push(t[i..after(t, i)]); i = after(t, i); continue }
+        if c == "[" { class = true }
+        if c == "]" { class = false }
+        if !class && (c == " " || c == "\n" || c == "\t") { continue }
+        if !class && c == "#" { while i < t.len() && t.byte(i) != 10 { i = after(t, i) }; continue }
+        out.push(c)
+    }
+    out
+}
+
+priv fn Syntax.filled(s: Syntax, text: str) -> str {
+    let out: str = text.clone()
+    for _ in 0..8 {
+        if found(out, "{{") is .None { break }
+        for (name, value) in s.vars { out = out.replace("{{$name}}", value) }
+    }
+    out
+}
+
+priv fn name_list(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let t = std.text.trim(v)
+    let inner = if t.starts_with("[") && t.ends_with("]") { t[1..t.len() - 1].clone() } else { t.clone() }
+    for part in std.text.split(inner, ",") { let p = unquoted(part); if !p.is_empty() { out.push(p) } }
+    out
+}
+
+/// The rules of the list items in `y[from..to]`, whose items are indented `ind`.
+priv fn Syntax.context(mut s: Syntax, y: Vec<YLine>, from: u64, to: u64, ind: u64, name: str) {
+    let c = Context { name: name.clone() }
+    let prepend = false
+    let append = false
+    let i = from
+    while i < to {
+        let end = i + 1
+        while end < to && !(y[end].dash && y[end].ind == ind) && y[end].ind >= ind { end += 1 }
+        let rule = Rule {}
+        let pattern: str = ""
+        let matched = false
+        let j = i
+        while j < end {
+            if y[j].ind != ind { j += 1; continue }
+            let key = y[j].key.clone()
+            let value = y[j].value.clone()
+            let deeper = j + 1
+            while deeper < end && y[deeper].ind > ind { deeper += 1 }
+            if key == "meta_prepend" { prepend = value == "true" }
+            if key == "meta_append" { append = value == "true" }
+            if key == "match" { matched = true; pattern = value.clone() }
+            if key == "embed" { rule.embed = value.clone() }
+            if key == "escape" { rule.escape = packed(s.filled(value)) }
+            if key == "embed_scope" { rule.inside = value.clone() }
+            if key == "escape_captures" {
+                for k in j + 1..deeper {
+                    let n = std.num.parse_u64(y[k].key) ?? 999; if n < 999 { rule.end_caps.push((n, y[k].value.clone())) }
+                }
+            }
+            if key == "branch_point" { rule.point = value.clone() }
+            if key == "fail" { rule.reject = value.clone() }
+            if key == "branch" {
+                rule.branches = name_list(value)
+                for k in j + 1..deeper { rule.branches.push(y[k].value.clone()) }
+            }
+            if key == "scope" { rule.scope = value.clone() }
+            if key == "include" { rule.include = value.clone() }
+            if key == "meta_scope" || key == "meta_content_scope" { c.meta = value.clone() }
+            if key == "meta_include_prototype" { c.alone = value == "false" }
+            if key == "pop" { rule.pops = if value == "true" { 1 } else { std.num.parse_u64(value) ?? 0 } }
+            if key == "captures" {
+                for k in j + 1..deeper { let n = std.num.parse_u64(y[k].key) ?? 999
+                    if n < 999 { rule.caps.push((n, y[k].value.clone())) } }
+            }
+            if key == "push" || key == "set" {
+                rule.swap = key == "set"
+                if !value.is_empty() { rule.push = name_list(value) } else if deeper > j + 1 {
+                    if y[j + 1].dash && !y[j + 1].key.is_empty() {
+                        // A context written in place of its name.
+                        let own = "$name#${s.contexts.len()}.$j"
+                        s.context(y, j + 1, deeper, y[j + 1].ind, own)
+                        rule.push = [own]
+                    } else {
+                        for k in j + 1..deeper { rule.push.push(y[k].value.clone()) }
+                    }
+                }
+            }
+            j = deeper
+        }
+        if !rule.embed.is_empty() {
+            if rule.escape.is_empty() { s.invalid = true }
+            if !has_backref(rule.escape) {
+                let made = try regex.compile_pcre(rule.escape)
+                if made is .Ok(m) {
+                    rule.end = s.pats.len()
+                    s.pats.push(m)
+                } else { s.invalid = true }
+            }
+        }
+        if matched {
+            let made = try regex.compile_pcre(packed(s.filled(pattern)))
+            if made is .Ok(m) {
+                rule.pat = s.pats.len()
+                s.pats.push(m)
+                c.rules.push(rule)
+            } else { s.invalid = true }
+        } else if !rule.include.is_empty() {
+            c.rules.push(rule)
+        }
+        i = end
+    }
+    if s.named(name) is .Some(index) {
+        if append || prepend {
+            if c.meta.is_empty() { c.meta = s.contexts[index].meta.clone() }
+            let inherited = s.contexts[index].rules.clone()
+            if prepend { c.rules.append_move(inherited) } else {
+                for r in c.rules { inherited.push(r.clone()) }
+                c.rules = inherited
+            }
+        }
+        s.contexts[index] = c
+    } else { s.contexts.push(c) }
+}
+
+/// Look only resolves a parent in the loaded registry. A package reference
+/// cannot cause a file outside the declared syntax folders to be opened.
+priv fn parent_syntax(reference: str, sources: Vec<(str, str)>) -> Option<str> {
+    if reference.starts_with("/") || "/$reference/".contains("/../") { return .None }
+    let file = std.path.file_name(reference) ?? return .None
+    let i = sources.len()
+    while i > 0 {
+        i -= 1
+        if (std.path.file_name(sources[i].0) ?? "") == file { return .Some(sources[i].1.clone()) }
+    }
+    match file {
+        "Rust.sublime-syntax" => .Some(RUST),
+        "Python.sublime-syntax" => .Some(PYTHON),
+        "JavaScript.sublime-syntax" => .Some(JAVASCRIPT),
+        "Shell.sublime-syntax" => .Some(SHELL),
+        "C.sublime-syntax" => .Some(C),
+        "Data.sublime-syntax" => .Some(DATA),
+        "Markdown.sublime-syntax" => .Some(MARKDOWN),
+        _ => .None,
+    }
+}
+
+/// Order parents before children, visiting a shared base only once.
+priv struct Lineage {
+    active: Vec<str> = []
+    loaded: Vec<str> = []
+    layers: Vec<Vec<YLine>> = []
+    base: str = ""
+    version: str = ""
+}
+
+priv fn Lineage.add(mut tree: Lineage, file: str, text: str, sources: Vec<(str, str)>) -> bool {
+    if tree.loaded.contains(file) { return true }
+    if tree.active.len() > 16 || tree.active.contains(file) { return false }
+    tree.active.push(file.clone())
+    let y = yaml(text)
+    let parents: Vec<str> = []
+    for i in 0..y.len() {
+        if y[i].ind != 0 { continue }
+        if y[i].key == "version" {
+            if !tree.version.is_empty() && tree.version != y[i].value { return false }
+            tree.version = y[i].value.clone()
+        }
+        if y[i].key == "extends" {
+            parents = name_list(y[i].value)
+            let j = i + 1
+            while j < y.len() && y[j].dash {
+                parents.push(y[j].value.clone())
+                j += 1
+            }
+            if parents.is_empty() { return false }
+        }
+    }
+    if parents.is_empty() {
+        if !tree.base.is_empty() && tree.base != file { return false }
+        tree.base = file.clone()
+    }
+    for reference in parents {
+        let name = std.path.file_name(reference) ?? return false
+        let .Some(parent) = parent_syntax(reference, sources) else { return false }
+        if !tree.add(name, parent, sources) { return false }
+    }
+    let _ = try tree.active.pop()
+    tree.loaded.push(file.clone())
+    tree.layers.push(y)
+    true
+}
+
+priv fn Syntax.layer(mut s: Syntax, y: Vec<YLine>, child: bool) {
+    let i: u64 = 0
+    while i < y.len() {
+        let end = i + 1
+        while end < y.len() && (y[end].ind > 0 || y[end].dash) { end += 1 }
+        let key = y[i].key.clone()
+        if child && key == "scope" { s.scope = y[i].value.clone() }
+        if child && key == "name" { s.name = y[i].value.clone() }
+        if child && key == "file_extensions" {
+            if !y[i].value.is_empty() { s.ext = name_list(y[i].value) } else { for k in i + 1..end { s.ext.push(y[k].value.clone()) } }
+        }
+        if key == "contexts" {
+            let k = i + 1
+            while k < end {
+                let next = k + 1
+                while next < end && (y[next].ind > y[k].ind || y[next].dash) { next += 1 }
+                if next > k + 1 { s.context(y, k + 1, next, y[k + 1].ind, y[k].key.clone()) }
+                k = next
+            }
+        }
+        i = end
+    }
+}
+
+/// A failed pattern invalidates the grammar so it cannot mask a working syntax.
+pub fn syntax_from(text: str, sources: Vec<(str, str)> = []) -> Syntax {
+    let s = Syntax {}
+    let tree = Lineage {}
+    if !tree.add("", text, sources) { s.invalid = true; return s }
+    // Resolve variables before compiling any inherited pattern. The last
+    // definition has priority, including overrides from a later parent.
+    let n = tree.layers.len()
+    while n > 0 {
+        n -= 1
+        let y = tree.layers[n].clone()
+        for i in 0..y.len() {
+            if y[i].ind != 0 || y[i].key != "variables" { continue }
+            let k = i + 1
+            while k < y.len() && y[k].ind > 0 {
+                s.vars.push((y[k].key.clone(), y[k].value.clone()))
+                k += 1
+            }
+        }
+    }
+    for i in 0..tree.layers.len() { s.layer(tree.layers[i], i + 1 == tree.layers.len()) }
+    s
+}
+
+pub fn Syntax.named(s: Syntax, name: str) -> Option<u64> {
+    for i in 0..s.contexts.len() { if s.contexts[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The rules that apply in a context, with what it includes in their place.
+pub fn Syntax.gather(s: Syntax, at: u64, depth: u64, mut out: Vec<(u64, u64)>) {
+    if depth > 8 { return }
+    for r in 0..s.contexts[at].rules.len() {
+        let inc = s.contexts[at].rules[r].include.clone()
+        if inc.is_empty() { out.push((at, r)) } else if s.named(inc) is .Some(there) { s.gather(there, depth + 1, mut out) }
+    }
+}
+
+/// The terminal's color for a scope.
+pub fn ink_of(scope: str) -> str {
+    if scope.starts_with("comment") { "\u{1b}[90m" }
+    else if scope.starts_with("string") { "\u{1b}[32m" }
+    else if scope.starts_with("constant.numeric") || scope.starts_with("constant.language") { "\u{1b}[35m" }
+    else if scope.starts_with("constant") { "\u{1b}[36m" }
+    else if scope.starts_with("keyword") || scope.starts_with("storage") { "\u{1b}[34m" }
+    else if scope.starts_with("entity.name") { "\u{1b}[33m" }
+    else if scope.starts_with("support") || scope.starts_with("variable.function") { "\u{1b}[36m" }
+    else if scope.starts_with("variable") || scope.starts_with("punctuation") { "\u{1b}[36m" }
+    else if scope.starts_with("markup.inserted") { "\u{1b}[32m" }
+    else if scope.starts_with("markup.deleted") { "\u{1b}[31m" }
+    else if scope.starts_with("markup.heading") { "\u{1b}[1;34m" }
+    else if scope.starts_with("markup.bold") { "\u{1b}[1m" }
+    else if scope.starts_with("markup.italic") { "\u{1b}[3m" }
+    else if scope.starts_with("markup.raw") { "\u{1b}[33m" }
+    else if scope.starts_with("markup.underline") { "\u{1b}[4m" }
+    else if scope.starts_with("invalid") { "\u{1b}[31m" }
+    else { "" }
+}
+
+/// `text`, at most `most` characters of it, with the colors of `inks`; `marks`
+/// are the bytes shown reversed. Controls are shown, never sent.
+pub fn painted(text: str, inks: Vec<Ink>, marks: Vec<u64>, most: u64) -> str {
+    styled(text, inks, marks, most, "")
+}
+
+/// Keep the diff's color and selection when a syntax span ends.
+priv fn styled(text: str, inks: Vec<Ink>, marks: Vec<u64>, most: u64, base: str) -> str {
+    let out = base.clone()
+    let now: str = ""
+    let cols: u64 = 0
+    let i: u64 = 0
+    while i < text.len() && cols < most {
+        let j = after(text, i)
+        let want: str = ""
+        for k in inks { if i >= k.lo && i < k.hi { let c = ink_of(k.scope); if !c.is_empty() { want = c } } }
+        for m in marks { if m == i { want.push("\u{1b}[7m") } }
+        if want != now { out.push("\u{1b}[0m"); out.push(base); out.push(want); now = want.clone() }
+        let c = text[i..j].clone()
+        if c == "\t" {
+            let more = 4 - cols % 4
+            for _ in 0..more { if cols < most { out.push(" "); cols += 1 } }
+        } else {
+            out.push(plain(c))
+            cols += 1
+        }
+        i = j
+    }
+    for m in marks { if m >= text.len() && cols < most { out.push("\u{1b}[0m\u{1b}[7m "); now = "x"; break } }
+    if !now.is_empty() { out.push("\u{1b}[0m") }
+    out
+}
+
+/// Where `needle` first stands in `s`.
+pub fn found(s: str, needle: str) -> Option<u64> {
+    let at: Option<u64> = try std.text.find(s, needle)
+    at
+}
+
+/// Where `needle` last stands in `s`.
+pub fn rfound(s: str, needle: str) -> Option<u64> {
+    let at: Option<u64> = try std.text.rfind(s, needle)
+    at
+}

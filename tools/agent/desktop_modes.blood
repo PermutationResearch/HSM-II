@@ -1,0 +1,112 @@
+namespace agent
+
+// Two of the person's choices: which display a picture of the desktop shows,
+// and whether input to one window stays behind or takes the keyboard.
+
+/// The displays, as `(name, x, y, width, height)`.
+priv fn displays_now() -> Vec<(str, u64, u64, u64, u64)> needs { Machine } fails { Failed } {
+    let names: Vec<str> = []
+    if std.os.linux() {
+        let listed = try desk_run(["xrandr", "--listmonitors"])
+        let .Ok(said) = listed else { return [] }
+        for line in std.text.lines(said) {
+            let w = std.text.split_whitespace(line)
+            // A monitor with no output of its own has three words.
+            if w.len() >= 3 && w[0].ends_with(":") { names.push(std.text.replace(std.text.replace(w[1], "+", ""), "*", "")) }
+        }
+    } else {
+        for line in std.text.lines(desk_run([mac_hands()?, "displays"])?) {
+            if line.contains(":") { names.push(std.text.split(line, ":")[0].clone()) }
+        }
+    }
+    let out: Vec<(str, u64, u64, u64, u64)> = []
+    for name in names {
+        let (x, y, w, h) = display_box(name)?
+        out.push((name.clone(), x, y, w, h))
+    }
+    out
+}
+
+/// The window that has the keyboard, or nothing.
+priv fn front_window() -> str needs { Machine } fails { Failed } {
+    let said = try desk_run(if std.os.linux() { ["xdotool", "getactivewindow"] } else { [mac_hands()?, "front"] })
+    let id = match said { .Ok(x) => std.text.trim(x), .Err(_) => "" }
+    if !id.is_empty() || !std.os.linux() { return id }
+    // Without a window manager there is only the window with the keyboard.
+    let held = try desk_run(["xdotool", "getwindowfocus"])
+    match held { .Ok(x) => std.text.trim(x), .Err(_) => "" }
+}
+
+/// computer.display: `active` is the display with the focused window, `all` is
+/// every display together, else a display's name or number.
+priv fn Shop.chosen_display(s: Shop) -> str needs { Machine } fails { Failed } {
+    let choice = settings(s.root, "")?.word("", "computer", "display", "active")
+    if choice == "all" || wayland() { return "" }
+    if choice != "active" { let _ = display_box(choice)?; return choice }
+    let all = displays_now()?
+    if all.len() < 2 { return "" }
+    let id = front_window()?
+    if id.is_empty() { return all[0].0.clone() }
+    let (x, y, w, h) = window_box(id)?
+    let (cx, cy) = (x + w / 2, y + h / 2)
+    for (name, left, top, wide, high) in all { if cx >= left && cx < left + wide && cy >= top && cy < top + high { return name.clone() } }
+    all[0].0.clone()
+}
+
+/// A picture chooses the display, and x and y after it mean that picture.
+pub fn Shop.pick_display(s: Shop, mut a: Move) needs { Machine } fails { Failed } {
+    if !a.window.is_empty() || !a.display.is_empty() { return }
+    let file = std.path.join(s.desk(), "display")
+    if one_of(["screenshot", "ocr", "frames", "video", "observe"], a.action) {
+        a.display = s.chosen_display()?
+        try { std.sys.Fs.write_atomic(file, a.display)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    } else if one_of(["click", "move", "drag", "scroll", "hold", "zoom"], a.action) {
+        a.display = file_text(file) ?? ""
+    }
+}
+
+pub fn raise_window(id: str) needs { Machine } fails { Failed } {
+    let _ = if std.os.linux() {
+        desk_run(["/bin/bash", "-c", "xdotool windowactivate --sync \"$$1\" 2>/dev/null || xdotool windowraise \"$$1\" windowfocus --sync \"$$1\"", "focus", window_id(id)?])?
+    } else { desk_run([mac_hands()?, "raise", window_id(id)?])? }
+}
+
+/// The action with the window brought forward for it, and the keyboard given
+/// back to the window that had it.
+priv fn Shop.in_front(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let had = front_window()?
+    if had == a.window { return s.act_on_desktop(a)? }
+    raise_window(a.window)?
+    let said = try s.act_on_desktop(a)
+    if !had.is_empty() { let _ = try raise_window(had) }
+    "${said?}\nThe window was brought forward for this${if had.is_empty() { "" } else { "; the one before has the keyboard again" }}."
+}
+
+priv const INPUT: [str; 8] = ["click", "move", "drag", "scroll", "type", "key", "hold", "paste"]
+
+/// computer.takeover: who gets the real mouse and keyboard when input is for
+/// one window. `fallback` (usual) tries behind first and takes over where that
+/// cannot be done, `refuse` never takes over, `foreground` takes over where the
+/// window has the keyboard already, `always` every time. Gives the answer
+/// where it has done the action itself.
+pub fn Shop.takes_over(s: Shop, mut a: Move) -> Option<str> needs { Machine } fails { Failed } {
+    let choice = settings(s.root, "")?.word("", "computer", "takeover", "fallback")
+    if !one_of(["fallback", "refuse", "foreground", "always"], choice) { fail Failed { why: "computer.takeover is fallback, refuse, foreground or always" } }
+    if a.background || !(one_of(INPUT, a.action) || a.action == "focus") { return .None }
+    let can = !a.window.is_empty() && one_of(["click", "type", "key"], a.action) && !wayland()
+    if choice == "refuse" {
+        if !can { fail Failed { why: "computer.takeover is refuse: the person's mouse and keyboard are not taken. Only click, type and key with `window` are made, behind; `tree` and `act` reach more" } }
+        a.background = true
+        return .None
+    }
+    if a.window.is_empty() || a.action == "focus" { return .None }
+    let takes = choice == "always" || choice == "foreground" && front_window()? == a.window
+    // Keys made for one window of an X display are dropped by many programs,
+    // and nothing tells us, so there they are not tried.
+    if !takes && can && (a.action == "click" || !std.os.linux()) {
+        s.show_cursor(a)?
+        let behind = try s.behind(a)
+        if behind is .Ok(said) { return .Some("${said.clone()} (behind; the window was not brought forward)") }
+    }
+    .Some(s.in_front(a)?)
+}

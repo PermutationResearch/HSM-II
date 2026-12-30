@@ -1,0 +1,34 @@
+/// Every setting of Blood Terminal, page by page; Enter changes one and it
+/// applies at once.
+namespace look
+
+priv fn page_of_key(key: str) -> str {
+    for p in ["theme", "font", "cursor", "padding", "window", "opacity", "blur", "color", "line_", "mono", "bold"] { if key.starts_with(p) { return "Appearance" } }
+    for p in ["scroll", "shell", "copy", "paste", "quote", "bell", "option", "clipboard", "file_links"] { if key.starts_with(p) { return "Terminal" } }
+    for p in ["side", "tab", "desk", "quick", "confirm", "restore", "keys"] { if key.starts_with(p) { return "Tabs and windows" } }
+    for p in ["agent", "notif", "auto_fetch"] { if key.starts_with(p) { return "Agents and Git" } }
+    "Other"
+}
+
+pub fn settings_rows() -> Vec<Row> needs { Disk } fails { Failed } {
+    let bterm = std.sys.Env.var("HSM_BTERM") ?? fail Failed { why: "This works inside Blood Terminal" }
+    let all = said_by("/", bterm, ["ctl", "settings"], 0)?
+    let out: Vec<Row> = []
+    for page in ["Appearance", "Terminal", "Tabs and windows", "Agents and Git", "Other"] {
+        out.push(Row { text: page.clone(), tone: .Strong })
+        for line in std.text.lines(all) {
+            let eq = std.text.find(line, " = ") ?? line.len()
+            if eq == line.len() || line.starts_with("[") { continue }
+            let key: str = line[0u64..eq].clone()
+            if page_of_key(key) != page { continue }
+            out.push(Row { text: plain("  $line"), place: .Pref(key) })
+        }
+    }
+    out
+}
+
+pub fn set_pref(key: str, value: str) -> str needs { Disk } fails { Failed } {
+    let bterm = std.sys.Env.var("HSM_BTERM") ?? fail Failed { why: "This works inside Blood Terminal" }
+    let _ = said_by("/", bterm, ["ctl", "set", key.clone(), value.clone()], 0)?
+    "$key is now $value"
+}

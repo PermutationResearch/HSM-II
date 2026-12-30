@@ -1,0 +1,111 @@
+namespace agent
+
+/// Blood's native editor is an output-only TSP dock. Keystrokes still
+/// belong to Line. Drafts never enter the composer status report.
+const OMP_CLOSE_EDITOR: str = "\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}\x1b\\"
+
+@derive(std.Json)
+struct OmpDock {
+    text: str, cursor: u64, ghost: str, chat: bool,
+    busy: bool = false, bar: str = "", events: Vec<OmpEventBlock> = [], event_base: u64 = 0, root: str = "",
+    choices: Vec<str>, selected: u64, hints: Vec<str>
+}
+
+/// TSP offsets count UTF-16 code units, not cells or UTF-8 bytes.
+fn omp_editor_props(line: Line, r: Rows, ghost: str) -> OmpDock {
+    let lines: Vec<str> = []
+    let cursor: u64 = 0
+    for i in 0u64..r.rows.len() {
+        let start = if i == 0 { "› ".len() } else { 2u64 }
+        let text = std.text.replace(plain(no_escapes(r.rows[i][start..r.rows[i].len()])), "\t", " ")
+        if i <= r.row {
+            let prefix = if i == r.row { first_columns(text, r.col.saturating_sub(2u64)) } else { text.clone() }
+            for c: u32 in std.text.chars(prefix) { cursor += if c > 65535u32 { 2u64 } else { 1u64 } }
+            if i < r.row { cursor += 1 }
+        }
+        lines.push(text)
+    }
+    OmpDock { text: std.text.join(lines, "\n"), cursor, ghost: first_columns(ghost, 120u64), chat: line.conversation, choices: [], selected: 0, hints: [] }
+}
+
+fn omp_editor_frame(dock: OmpDock, seq: u64) -> str {
+    let props = std.json.encode(dock)
+    let open = if seq == 1 { "\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\" } else { "" }
+    let ops = if seq == 1 {
+        "[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":$props}]}],[\"focus\",\"input\"]]"
+    } else { "[[\"set\",\"input\",$props]]" }
+    let body = "{\"sf\":\"omp.editor\",\"s\":$seq,\"ops\":$ops}"
+    if body.len() <= 60_000 { return "$open\x1b_tsp;f;$body\x1b\\" }
+    // TSP commits a chunked frame only at the last APC. Split on UTF-8
+    // boundaries and leave room for the chunk header in the 64 KiB limit.
+    let wire = open.clone()
+    let start = 0u64
+    while start < body.len() {
+        let end = std.num.min(start + 60_000u64, body.len())
+        while !std.text.is_char_boundary(body, end) { end -= 1 }
+        let more = if end < body.len() { "m=1;" } else { "" }
+        wire.push("\x1b_tsp;f;c=omp-$seq;$more")
+        wire.push(body[start..end])
+        wire.push("\x1b\\")
+        start = end
+    }
+    wire
+}
+
+/// A turn owns the same dock as the edit that started it. In particular
+/// there is no close between a submit, a tool call and the next prompt.
+fn Line.show_dock(mut l: Line, props: OmpDock) needs { Addons, std.sys.Stdio } fails { std.sys.IoError } {
+    let next = props.clone()
+    if l.events.is_empty() { Addons.note("omp_usage", "") }
+    next.bar = omp_dock_bar()
+    if next.chat {
+        next.event_base = if l.dock_seq == 0 { 0u64 } else { l.event_base }
+        next.events = [e.clone() for e in l.events[next.event_base..l.events.len()]]
+        l.event_base = l.events.len()
+    }
+    l.dock_seq += 1
+    std.sys.Stdio.write_out(omp_editor_frame(next, l.dock_seq))?
+}
+
+fn Line.close_dock(mut l: Line) needs { std.sys.Stdio } {
+    if l.dock_seq == 0 { return }
+    let _ = try std.sys.Stdio.write_out(OMP_CLOSE_EDITOR)
+    l.dock_seq = 0
+}
+
+/// Only the suffix beginning with the oldest live span can still change.
+fn omp_committed(events: Vec<OmpEventBlock>, base: u64) -> u64 {
+    let i = base
+    while i < events.len() && events[i].state != "running" { i += 1 }
+    i
+}
+
+fn View.publish_events(mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if v.dock_seq == 0 { return }
+    let props = OmpDock {
+        text: "", cursor: 0, ghost: "", chat: true, busy: true,
+        bar: omp_dock_bar(), event_base: v.event_base, root: v.root.clone(),
+        events: [e.clone() for e in v.events[v.event_base..v.events.len()]],
+        choices: [], selected: 0, hints: []
+    }
+    v.event_base = omp_committed(v.events, v.event_base)
+    v.dock_seq += 1
+    let wire = omp_editor_frame(props, v.dock_seq)
+    try { std.sys.Stdio.write_out(wire)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
+}
+
+/// The last provider report is a snapshot of the active context. Summing
+/// reports across turns would count the same history repeatedly.
+fn omp_usage_label(used: u64, room: u64) -> str {
+    if used == 0 || room == 0 { return "" }
+    let pct = std.num.min(100.0, used.to_f64() * 100.0 / room.to_f64()).to_u64()
+    "\ncontext_pct\t$pct%"
+}
+
+priv fn omp_dock_bar() -> str needs { Addons } {
+    let bar = Addons.noted("omp_bar")
+    let count = std.num.parse_u64(Addons.noted("omp_usage")) ?? 0u64
+    let window = std.num.parse_u64(Addons.noted("omp_window")) ?? 0u64
+    bar.push(omp_usage_label(count, window))
+    bar
+}

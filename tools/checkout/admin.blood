@@ -1,0 +1,265 @@
+namespace checkout
+
+// ovnfs's admin socket, for a program that keeps one connection open: frames of
+// a length in four bytes, little end first, then that much JSON. Each request is
+// done by `ctl` in a process of its own, so a long one holds up no other and is
+// cancelled by ending it.
+
+/// The longest frame either side sends.
+priv const FRAME: u64 = 16777216
+
+/// The requests there is a verb for; `subscribe` is answered here.
+priv const OPS: [str; 22] = ["status", "ls", "new", "fork", "snap", "diff", "grep", "glob", "apply", "land", "pull", "rm", "prune", "drop", "explain", "plan", "stats", "attach", "push", "share", "subscribe", "stop"]
+
+/// A `ctl` at work: it leads a group of processes of its own, so that
+/// cancelling ends what it started too, and its answer is a line in `out`.
+priv struct Job { pub pid: i32, pub out: str }
+
+priv struct Caller {
+    pub inbox: std.bytes.Bytes
+    pub greeted: bool = false
+    pub jobs: Map<u64, Job>
+    /// How far into the events this one, once subscribed, has been told.
+    pub told: Option<u64> = .None
+}
+
+pub fn Places.admin_socket(p: Places) -> str { std.path.join(p.serve_dir(), "admin.sock") }
+
+/// Has a process answering the admin socket, if there is none.
+pub fn Places.keep_admin(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    if !free(std.path.join(p.serve_dir(), "admin.lock")) { return }
+    let cmd = std.sys.command(program()?)
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "serve", "admin"] { std.sys.arg(mut cmd, a) }
+    let log = std.path.join(p.serve_dir(), "log")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: log, append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(back) => {
+            let std.sys.IoDetachError { child, error } = back
+            child.abort()
+            fail error
+        },
+    }
+}
+
+priv fn send_frame(to: view std.os.Fd, text: str) -> bool needs { std.sys.Net } {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(text.len().to_u32())
+    out.push_bytes(std.bytes.of_str(text).view_of())
+    let sent = try std.sys.Net.send(to, out.view_of())
+    sent is .Ok(_)
+}
+
+priv fn problem(id: u64, code: str, why: str) -> str {
+    "{\"id\":$id,\"error\":{\"code\":\"$code\",\"message\":${std.json.encode(why)}}}"
+}
+
+priv fn Places.welcome(p: Places) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let ops = std.text.join([std.json.encode(op.clone()) for op in OPS], ",")
+    let proto = p.option("proto")? ?? "nfs"
+    let port = match p.status() { .Some(s) => s.port, .None => 0 }
+    "{\"welcome\":{\"version\":5,\"ops\":[$ops],\"features\":[\"new.base\",\"apply.atomic\"],\"proto\":${std.json.encode(proto)},\"port\":$port,\"mount\":${std.json.encode(p.work.clone())},\"state\":${std.json.encode(p.state.clone())}}}"
+}
+
+priv fn Places.begin(p: Places, op: str, args: str, out: str) -> i32 needs { Disk } fails { std.sys.IoError, Refused } {
+    write(out, "")?
+    let cmd = std.sys.command(program()?)
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "ctl", op.clone(), args.clone()] { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: out.clone(), append: true }, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+    let pid = child.pid().to_u64().to_i64().to_i32()
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(back) => {
+            let std.sys.IoDetachError { child, error } = back
+            child.abort()
+            fail error
+        },
+    }
+    pid
+}
+
+priv fn end(job: Job) needs { Disk } {
+    let _: Option<i32> = try Mac.kill(0 - job.pid, 9)
+    let _ = try std.sys.Fs.remove(job.out)
+}
+
+/// The reply, once it is all there, or nothing while `ctl` is still at work.
+priv fn job_reply(id: u64, job: Job) -> Option<str> needs { Disk } {
+    let said: Option<str> = try std.sys.Fs.read_text(job.out)
+    let whole = match said { .Some(t) => t.ends_with("\n"), .None => false }
+    if whole { return .Some(answer_of(id, job.out)) }
+    let alive = try Mac.kill(job.pid, 0)
+    if alive is .Ok(_) { .None } else { .Some(answer_of(id, job.out)) }
+}
+
+/// What a finished `ctl` said, under the id that was asked with.
+priv fn answer_of(id: u64, out: str) -> str needs { Disk } {
+    let said: Option<str> = try std.sys.Fs.read_text(out)
+    let text = match said { .Some(t) => std.text.trim(t), .None => "" }
+    if !text.starts_with("{\"id\":1,") { return problem(id, "io", "the request ended without an answer") }
+    let rest = text[8..text.len()].clone()
+    // The codes are ovnfs's.
+    let named = rest.replace("\"error\":{\"code\":\"bad_request\"", "\"error\":{\"code\":\"invalid\"").replace("\"error\":{\"code\":\"failed\"", "\"error\":{\"code\":\"io\"")
+    let reply = "{\"id\":$id,$named"
+    if reply.len() > FRAME { return problem(id, "too_large", "the reply is longer than a frame") }
+    reply
+}
+
+/// One frame from a caller; false ends the connection.
+priv fn Places.hear(p: Places, to: view std.os.Fd, mut c: Caller, text: str, number: u64) -> bool needs { Disk, std.sys.Net } fails { Refused, std.sys.IoError } {
+    let parsed = try std.json.Value.parse(text)
+    let found: Map<str, std.json.Value> = Map.new()
+    if parsed is .Ok(.Object { keys, values }) { for i in 0..keys.len() { found.insert(keys[i].clone(), values[i].clone()) } }
+    if !c.greeted {
+        if found.len() != 1 || !(found.get_view("hello") is .Some(_)) {
+            let _ = send_frame(to, "{\"error\":{\"code\":\"invalid\",\"message\":\"the first frame is a hello\"}}")
+            return false
+        }
+        c.greeted = true
+        return send_frame(to, p.welcome()?)
+    }
+    if found.len() == 1 && found.shift_remove("cancel") is .Some(.Number { value }) {
+        let id: Option<u64> = try std.num.parse_u64(value.text.clone())
+        if id is .Some(asked) && c.jobs.shift_remove(asked) is .Some(job) {
+            end(job)
+            return send_frame(to, problem(asked, "canceled", "canceled"))
+        }
+        return true
+    }
+    let id: u64 = 0
+    if found.shift_remove("id") is .Some(.Number { value }) {
+        let n: Option<u64> = try std.num.parse_u64(value.text.clone())
+        if n is .Some(given) { id = given } else { return send_frame(to, problem(0, "invalid", "id is a number")) }
+    } else { return send_frame(to, problem(0, "invalid", "a request has an id and one operation")) }
+    if found.len() != 1 { return send_frame(to, problem(0, "invalid", "a request has an id and one operation")) }
+    let op = found.keys_view().to_vec()[0].clone()
+    let args = found.shift_remove(op) ?? return true
+    if c.jobs.contains(id) { return send_frame(to, problem(id, "invalid", "request id already active")) }
+    let known = false
+    for name in OPS { if name == op { known = true } }
+    if !known { return send_frame(to, problem(id, "unsupported", "no such operation: $op")) }
+    if !(args is .Object { .. }) { return send_frame(to, problem(id, "invalid", "the arguments are a JSON object")) }
+    if op == "subscribe" {
+        if c.told is .Some(_) { return send_frame(to, problem(id, "invalid", "already subscribed")) }
+        c.told = .Some(events_size(p)?)
+        return send_frame(to, "{\"id\":$id,\"ok\":{}}")
+    }
+    let out = std.path.join(p.serve_dir(), "admin-$number-$id.out")
+    let pid = p.begin(op, std.json.encode(args), out)?
+    c.jobs.insert(id, Job { pid, out })
+    true
+}
+
+priv fn events_file(p: Places) -> str { std.path.join(p.state, "events.jsonl") }
+
+priv fn events_size(p: Places) -> u64 needs { Disk } fails { std.sys.IoError } {
+    let file = events_file(p)
+    if !std.sys.Fs.exists(file)? { return 0 }
+    let fd = std.sys.Fs.open(file, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.size(fd)?
+}
+
+/// Sends what has happened since this caller was last told.
+priv fn Places.tell_events(p: Places, to: view std.os.Fd, mut c: Caller) -> bool needs { Disk, std.sys.Net } fails { std.sys.IoError } {
+    let .Some(at) = c.told else { return true }
+    if events_size(p)? <= at { return true }
+    let fd = std.sys.Fs.open(events_file(p), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let fresh = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, at, events_size(p)? - at, mut fresh)?
+    let text = fresh.to_str() catch { std.Malformed { .. } => "" }
+    for line in std.text.split(text, "\n") {
+        if line.is_empty() { continue }
+        let parsed: Result<Event, std.json.Bad> = try std.json.decode<Event>(line)
+        let .Ok(e) = parsed else { continue }
+        if !send_frame(to, "{\"event\":{${std.json.encode(e.event.clone())}:$line}}") { return false }
+    }
+    c.told = .Some(at + fresh.len())
+    true
+}
+
+/// `serve admin`: answers the socket while there is a server or someone asking.
+pub fn Places.admin_serve(p: Places) needs { Disk, std.sys.Poll, std.sys.Net, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let lock = hold(std.path.join(p.serve_dir(), "admin.lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let sock = p.admin_socket()
+    let _ = try std.sys.Fs.remove(sock)
+    let listener = std.sys.Unix.listen(sock, 16)?
+    defer std.sys.Net.close_quiet(move listener)
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let callers: Map<i32, Caller> = Map.new()
+    let number: Map<i32, u64> = Map.new()
+    let came: u64 = 0
+    let looked: i64 = 0
+    let gone: u64 = 0
+    while kind_of(p.state).is_some() && gone < 2 {
+        let busy = false
+        for fd in callers.keys_view().to_vec() {
+            let c = callers.shift_remove(fd) ?? continue
+            if !c.jobs.is_empty() || c.told is .Some(_) { busy = true }
+            callers.insert(fd, move c)
+        }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(if busy { 20_000_000 } else { 500_000_000 }))?
+        for i in 0..ready.len() {
+            let token = ready[i].token.raw
+            if token == 0 {
+                let client = try std.sys.Unix.accept(listener)
+                let .Some(f) = accepted(move client) else { continue }
+                let fd = std.os.into_raw(move f)
+                std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
+                came += 1
+                number.insert(fd, came)
+                callers.insert(fd, Caller { inbox: std.bytes.Bytes.new(), jobs: Map.new() })
+                continue
+            }
+            let fd = token.to_i32()
+            let c = callers.shift_remove(fd) ?? continue
+            let f = std.os.from_raw(fd)
+            let got = try std.sys.Net.recv_upto(f, mut c.inbox, 1048576)
+            let open = got is .Ok(n) && n > 0
+            while open && c.inbox.len() >= 4 {
+                let n = std.bytes.load_u32_le(c.inbox.view_of(), 0).to_u64()
+                if n > FRAME { let _ = send_frame(f, problem(0, "invalid", "the frame is longer than allowed")); open = false; break }
+                if c.inbox.len() < 4 + n { break }
+                let text = c.inbox.view_of()[4..4 + n].to_str() catch { std.Malformed { .. } => "" }
+                c.inbox.consume(4 + n)
+                let heard: Option<bool> = try p.hear(f, mut c, text, number.get(fd) ?? 0)
+                open = heard ?? false
+            }
+            let _ = std.os.into_raw(move f)
+            if open { callers.insert(fd, move c) } else { drop_caller(move c, fd, mut poll)? }
+        }
+        for fd in callers.keys_view().to_vec() {
+            let c = callers.shift_remove(fd) ?? continue
+            let f = std.os.from_raw(fd)
+            let told: Option<bool> = try p.tell_events(f, mut c)
+            let open = told ?? false
+            for id in c.jobs.keys_view().to_vec() {
+                let job = c.jobs.shift_remove(id) ?? continue
+                let .Some(reply) = job_reply(id, job) else { c.jobs.insert(id, job); continue }
+                if !send_frame(f, reply) { open = false }
+                let _ = try std.sys.Fs.remove(job.out)
+            }
+            let _ = std.os.into_raw(move f)
+            if open { callers.insert(fd, move c) } else { drop_caller(move c, fd, mut poll)? }
+        }
+        if std.sys.Clock.wall().ns - looked >= 1_000_000_000 {
+            looked = std.sys.Clock.wall().ns
+            gone = if p.status() is .None && callers.is_empty() { gone + 1 } else { 0 }
+        }
+    }
+    let _ = try std.sys.Fs.remove(sock)
+}
+
+priv fn drop_caller(move c: Caller, fd: i32, mut poll: std.sys.Poller) needs { Disk, std.sys.Poll } fails { std.sys.IoError } {
+    let gone = try std.sys.Poll.deregister(mut poll, fd)
+    if gone is .Err(_) {}
+    for id in c.jobs.keys_view().to_vec() {
+        end(c.jobs.shift_remove(id) ?? continue)
+    }
+    close_fd(fd)
+}

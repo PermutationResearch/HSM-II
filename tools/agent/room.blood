@@ -1,0 +1,578 @@
+namespace agent
+
+/// One thing that happens in a shared chat. `kind` is meta, ask, text, thought,
+/// tool, result, note, done, error, question, answered, people, chat, refused or
+/// bye; `pane` says in which chat, when several are shown.
+@derive(std.Json)
+pub struct Fed { kind: str, text: str = "", tool: str = "", who: str = "", id: str = "", choices: Vec<str> = [], pane: str = "" }
+
+/// What a guest sends. `kind` is hello, here, say, stop, answer, chat or bye.
+@derive(std.Json)
+pub struct Came { once: str, id: str, name: str, kind: str, text: str = "", token: str = "", to: str = "" }
+
+/// A chat that is shared now, as the owner of this computer may list it. It is
+/// closed to the tools: the links open the chat.
+@derive(std.Json)
+pub struct Shared { id: str, pid: u64, desk: str, root: str, title: str = "", model: str = "", started: i64 = 0, relay: str = "", web: str = "", full: str = "", look: str = "", access: str = "control", people: Vec<str> = [], open: bool = false, busy: bool = false, asks: str = "", trouble: str = "" }
+
+pub struct RoomWords { desk: str, root: str, look: bool, title: str, relay: str, web: str, bind: str, id: str, stream: bool, me: str, hide: Vec<str> = [] }
+
+/// Closed to the tools, as what is in it opens the chats.
+pub fn rooms_folder() -> str needs { std.sys.Env } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "shared") }
+
+/// The chats this computer shares. What a program left that is gone is removed.
+pub fn shared_now() -> Vec<Shared> needs { Machine } {
+    let out: Vec<Shared> = []
+    for e in std.sys.Fs.list(rooms_folder()) ?? [] {
+        if !e.name.ends_with(".json") { continue }
+        let path = std.path.join(rooms_folder(), e.name)
+        let s = std.json.decode<Shared>(file_text(path) ?? "") ?? continue
+        if Posix.alive(s.pid.to_i32()) { out.push(s) } else { let _ = try std.sys.Fs.remove(path) }
+    }
+    out.sort_by_key(|s| s.started)
+    out
+}
+
+pub fn seal(key: [u8], text: str) -> str needs { std.sys.Random } fails { Failed } {
+    let once = try { std.sys.Random.bytes(12)? } catch { std.os.Errno { .. } => fail Failed { why: "this computer gives no random numbers" } }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(once)
+    if (try std.crypto.aes_gcm_seal(key, once, std.bytes.of_str("agent room 1"), std.bytes.of_str(text), mut out)) is .Err(_) { fail Failed { why: "cannot seal" } }
+    std.enc.base64_str(out.view_of(), .Standard)
+}
+
+pub fn unseal(key: [u8], line: str) -> Option<str> {
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(line), .Standard) ?? return .None
+    if raw.len() < 28 { return .None }
+    let out = std.bytes.Bytes.new()
+    if (try std.crypto.aes_gcm_open(key, raw[0..12], std.bytes.of_str("agent room 1"), raw[12..raw.len()], mut out)) is .Err(_) { return .None }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Sends something with curl; the status, or 0 and why not.
+pub fn put_far(url: str, token: str, body: str) -> (u64, str) needs { Machine } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--connect-timeout", "5", "--max-time", "30", "-w", "\n%{http_code}", "-X", "POST", "-K", "-", "--", url.clone()] { std.sys.arg(mut cmd, a) }
+    let ran = talk(cmd, "${if token.is_empty() { "" } else { "header = \"Authorization: Bearer $token\"\n" }}header = \"Content-Type: text/plain\"\ndata-binary = \"$body\"\n") ?? return (0, "cannot run curl")
+    let cut = std.text.rfind(ran.text, "\n") ?? return (0, std.text.trim(ran.note))
+    let status = std.num.parse_u64(std.text.trim(ran.text[cut + 1..ran.text.len()])) ?? 0
+    (status, if status == 0 { std.text.trim(ran.note) } else { text_at(std.json.Value.parse(ran.text[0..cut]) ?? std.json.Value.Null, "error") })
+}
+
+/// A curl that goes on and gives what a room says from a place on.
+pub fn listen_far(url: str, token: str, from: u64) -> std.sys.IoChild needs { Machine } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sSN", "--fail", "--connect-timeout", "10", "--speed-limit", "1", "--speed-time", "40", "-K", "-", "--", "$url?from=$from"] { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let _ = try child.write_all(std.bytes.of_str(if token.is_empty() { "\n" } else { "header = \"Authorization: Bearer $token\"\n" }))
+    child.close_stdin()
+    child
+}
+
+/// The whole events of what came in, with the place after each.
+pub struct Heard { at: u64, line: str, over: bool = false }
+pub fn heard_in(mut part: str) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    while (try std.text.find(part, "\n\n")) is .Ok(k) {
+        let one = part[0..k].clone()
+        part = part[k + 2..part.len()].clone()
+        let h = Heard { at: 0, line: "" }
+        for l in std.text.lines(one) {
+            if l.starts_with("id: ") { h.at = std.num.parse_u64(l[4..l.len()]) ?? 0 }
+            if l.starts_with("data: ") { h.line = l[6..l.len()].clone() }
+            if l == "event: over" { h.over = true }
+        }
+        if h.over || h.at > 0 { out.push(h) }
+    }
+    out
+}
+
+/// One chat in the room, and how much of it was passed on.
+priv struct Pane { name: str, desk: str, at: u64 = 0, asked: str = "", held: str = "" }
+
+priv struct Person1 { id: str, name: str, writes: bool, last: i64 }
+
+/// The program behind a shared chat: it passes on what happens in it, and what
+/// the guests say back. With `stream` it shows every chat started in a folder
+/// to people who can only watch and talk among themselves.
+pub fn hold_room(w: RoomWords) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+    let owner = Posix.parent()
+    let key = try { std.sys.Random.bytes(32)? } catch { std.os.Errno { .. } => fail Failed { why: "this computer gives no random numbers" } }
+    let token = try { std.sys.Random.bytes(16)? } catch { std.os.Errno { .. } => fail Failed { why: "this computer gives no random numbers" } }
+    let secret = std.bytes.Bytes.new()
+    secret.push_bytes(key)
+    secret.push_bytes(token)
+    let word = std.enc.base64_str(token, .UrlNoPad)
+    let host = chance(40)?
+    let room = chance(16)?
+    let base = w.relay.clone()
+    if base.is_empty() { base = own_relay(w.bind, w.me)? }
+    let shown = if w.web.is_empty() { base.clone() } else { w.web.clone() }
+    // A page of another server has to be told where the relay is; for our own
+    // relay `address` is only what others call it.
+    let front = if w.web.is_empty() || w.relay.is_empty() { "$shown/#" } else { "$shown/#$base/r/" }
+    let look = "$front$room.${std.enc.base64_str(key, .UrlNoPad)}"
+    let me = Shared { id: w.id.clone(), pid: Posix.pid().to_u64(), desk: w.desk.clone(), root: w.root.clone(), title: w.title.clone(), model: "", started: now_ms(), relay: base.clone(), web: shown.clone(), look: look.clone(), full: if w.look { "" } else { "$front$room.${std.enc.base64_str(secret.view_of(), .UrlNoPad)}" }, access: if w.look { "view" } else { "control" } }
+    let path = std.path.join(rooms_folder(), "${w.id}.json")
+    let stop = std.path.join(rooms_folder(), "${w.id}.stop")
+    let _ = try std.sys.Fs.remove(stop)
+    let out: Vec<Fed> = [Fed { kind: "meta", text: w.title.clone(), tool: std.path.file_name(w.root) ?? "", who: if w.stream { "stream" } else if w.look { "view" } else { "control" } }]
+    let panes: Vec<Pane> = []
+    if !w.stream { panes.push(Pane { name: "", desk: w.desk.clone() }); begins(w.desk, "", mut out) }
+    let (first, why) = put_far("$base/r/$room/out", host, seal(key, std.json.encode(out))?)
+    if first != 200 {
+        me.trouble = "the relay does not take the room: ${if why.is_empty() { "$first" } else { why }}"
+        write_shared(path, me)
+        fail Failed { why: me.trouble }
+    }
+    me.open = true
+    write_shared(path, me)
+    if w.stream { std.sys.Stdio.write_out("● $look  \"${plain(w.title)}\"\n  waiting for chats in ${w.root} …\n")? }
+    let r = Hosting { w: w.clone(), base: base.clone(), room: room.clone(), host: host.clone(), word, key: [ b for b in key ], me: me.clone(), path: path.clone(), panes, values: if w.stream { values_in(w.root) } else { [] }, sent: now_ms(), owner }
+    while !r.over {
+        let child = listen_far("$base/r/$room/in", host, r.from)?
+        let went: std.Result<(), Failed> = try r.hears(mut child)
+        child.abort()
+        went?
+        if !r.over { std.sys.Clock.sleep(std.time.millis(300)) }
+    }
+    let _ = put_far("$base/r/$room/end", host, "")
+    for p in r.panes { let _ = try std.sys.Fs.remove(std.path.join(p.desk, "viewers")) }
+    let _ = try std.sys.Fs.remove(path)
+    let _ = try std.sys.Fs.remove(stop)
+    0
+}
+
+/// The host's end of a room.
+priv struct Hosting { w: RoomWords, base: str, room: str, host: str, word: str, key: Vec<u8>, me: Shared, path: str, panes: Vec<Pane>, values: Vec<str>, sent: i64, owner: i32, people: Vec<Person1> = [], out: Vec<Fed> = [], seen: Vec<str> = [], from: u64 = 0, said: Vec<u8> = [], over: bool = false, mark: str = "", crew: Vec<str> = [], looked: i64 = 0, failed: u64 = 0 }
+
+/// Until one connection to the relay ends.
+priv fn Hosting.hears(mut r: Hosting, mut child: std.sys.IoChild) needs { Serving } fails { Failed } {
+    let part: str = ""
+    while !r.over {
+        let got = std.bytes.Bytes.new()
+        let _ = try child.read_stdout_within(mut got, 100_000_000)
+        if got.len() > 0 { part.push(std.text.from_utf8_lossy(got.view_of())) }
+        for h in heard_in(mut part) {
+            if h.over { r.over = true; r.me.trouble = "the relay closed the room"; break }
+            r.from = h.at
+            let c = std.json.decode<Came>(unseal(r.key, h.line) ?? continue) ?? continue
+            // The relay could send something twice.
+            if r.seen.contains(c.once) { continue }
+            r.seen.push(c.once.clone())
+            if r.seen.len() > 4_000 { r.seen = [ x.clone() for x in r.seen[2_000..r.seen.len()] ] }
+            took(r.w, c, r.word, r.panes, mut r.people, mut r.out)
+        }
+        r.gather()
+        r.passes_on()?
+        let now = std.json.encode(r.me)
+        if now != r.mark { write_shared(r.path, r.me); r.mark = now }
+        let done = try child.try_wait()
+        if done is .Ok(.Some(_)) { return }
+    }
+}
+
+/// What has happened here since the last look.
+priv fn Hosting.gather(mut r: Hosting) needs { Serving } {
+    let w = r.w.clone()
+    if w.stream { attach(w.root, mut r.panes, mut r.out) }
+    for k in 0..r.panes.len() { r.reads(k) }
+    if !w.stream && now_ms() - r.looked > 1_000 {
+        r.looked = now_ms()
+        let s = Shop { root: w.root.clone(), scratch: "", network: .None, log: std.path.join(w.desk, "log.jsonl") }
+        let now: Vec<str> = [ s.hand_line(x) for x in s.crew_names() ]
+        if now != r.crew { r.crew = now.clone(); r.out.push(Fed { kind: "crew", choices: now }) }
+    }
+    r.people = [ p.clone() for p in r.people if p.last > now_ms() - 60_000 ]
+    let names: Vec<str> = [ "${p.name}${if p.writes { "" } else { " (looks)" }}" for p in r.people ]
+    if names != r.me.people {
+        r.me.people = names.clone()
+        r.out.push(Fed { kind: "people", choices: names })
+    }
+    for p in r.panes {
+        let at = std.path.join(p.desk, "viewers")
+        let n = "${r.people.len()}"
+        if (file_text(at) ?? "") != n { let _ = try std.sys.Fs.write_atomic(at, n) }
+    }
+    if w.stream && told_by_owner(mut r.said, mut r.out) { r.over = true }
+    let ended = if w.stream { Halt.asked() || Posix.parent() != r.owner } else { !Posix.alive(owner_of(w.desk)) }
+    if ended || (std.sys.Fs.exists(std.path.join(rooms_folder(), "${w.id}.stop")) ?? true) { r.over = true }
+    if r.over { r.out.push(Fed { kind: "bye" }) }
+}
+
+/// What one chat wrote down.
+priv fn Hosting.reads(mut r: Hosting, k: u64) needs { Serving } {
+    let p = r.panes[k].clone()
+    let text = part_of(std.path.join(p.desk, "feed.jsonl"), p.at)
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) != 10 { end -= 1 }
+    p.at += end
+    for l in std.text.lines(text[0..end]) {
+        let f = std.json.decode<Fed>(l) ?? continue
+        f.pane = p.name.clone()
+        if f.kind == "ask" { r.me.busy = true }
+        if f.kind == "done" || f.kind == "error" { r.me.busy = false }
+        if !r.w.stream { r.out.push(f); continue }
+        if f.kind == "thought" { continue }
+        // A key may come in pieces: only whole lines go out.
+        if f.kind == "text" {
+            p.held.push(f.text)
+            let cut = std.text.rfind(p.held, "\n") ?? continue
+            if p.held.contains("-----BEGIN ") && !p.held.contains("-----END ") { continue }
+            f.text = p.held[0..cut + 1].clone()
+            p.held = p.held[cut + 1..p.held.len()].clone()
+        } else if !p.held.is_empty() {
+            r.out.push(covered(Fed { kind: "text", text: p.held.clone(), pane: p.name.clone() }, r.values, r.w.hide))
+            p.held = ""
+        }
+        r.out.push(covered(f, r.values, r.w.hide))
+    }
+    let asks = std.json.decode<Fed>(file_text(std.path.join(p.desk, "asked.json")) ?? "") ?? Fed { kind: "" }
+    if asks.id != p.asked && !r.w.stream {
+        if !p.asked.is_empty() { r.out.push(Fed { kind: "answered", id: p.asked.clone() }) }
+        if !asks.id.is_empty() { r.out.push(asks.clone()) }
+    }
+    p.asked = asks.id.clone()
+    r.me.asks = if asks.id.is_empty() { "" } else if asks.tool == "allow" { "approval" } else { "ask" }
+    r.panes[k] = p
+}
+
+/// Sends what there is, and something now and then so that the relay knows we are here.
+priv fn Hosting.passes_on(mut r: Hosting) needs { Serving } fails { Failed } {
+    if r.out.is_empty() && now_ms() - r.sent < 20_000 { return }
+    if r.w.stream { for f in r.out {
+        let row = match f.kind { "chat" => "${plain(f.who)}: ${plain(f.text)}\n", "meta" if !f.pane.is_empty() => "+ ${plain(f.text)}\n", "bye" if !f.pane.is_empty() => "- ${f.pane}\n", "people" => "${f.choices.len()} looking\n", _ => "" }
+        if !row.is_empty() { let _ = try std.sys.Stdio.write_out(row) }
+    } }
+    while true {
+        // Small enough for one message.
+        let some: Vec<Fed> = []
+        let size: u64 = 0
+        while some.len() < r.out.len() && size < 500_000 { size += r.out[some.len()].text.len() + 200; some.push(r.out[some.len()].clone()) }
+        let (status, why) = put_far("${r.base}/r/${r.room}/out", r.host, seal(r.key, std.json.encode(some))?)
+        if status >= 400 && status < 500 { r.over = true; r.me.trouble = "the relay ended it: $why"; return }
+        if status != 200 {
+            r.failed += 1
+            r.me.open = false
+            if r.failed > 60 { r.over = true }
+            std.sys.Clock.sleep(std.time.millis(1000))
+            return
+        }
+        r.failed = 0
+        r.me.open = true
+        r.sent = now_ms()
+        r.out = [ f.clone() for f in r.out[some.len()..r.out.len()] ]
+        if r.out.is_empty() { return }
+    }
+}
+
+priv fn owner_of(desk: str) -> i32 needs { Machine } { (std.num.parse_i64(std.text.trim(file_text(std.path.join(desk, "open")) ?? "")) ?? 0).to_i32() }
+
+priv fn write_shared(path: str, s: Shared) needs { Machine } {
+    let _ = try std.sys.Fs.make_dir_all(rooms_folder())
+    let _ = try write_secret(path, std.bytes.of_str(std.json.encode(s)))
+}
+
+/// What was said in a chat before it was shared.
+priv fn begins(desk: str, pane: str, mut out: Vec<Fed>) needs { Machine } {
+    let name = std.path.file_name(desk) ?? ""
+    let model = match (try kept_of(name)) { .Ok(k) => k.model.clone(), .Err(_) => "" }
+    out.push(Fed { kind: "meta", text: title_of(name), id: name.clone(), tool: model, pane: pane.clone() })
+    let all = exchanges(name)
+    // What /new forgot is not for those who come later either.
+    let from = std.num.min(std.num.parse_u64(file_text(std.path.join(desk, "forgotten")) ?? "") ?? 0, all.len())
+    for x in all[from..all.len()] {
+        out.push(Fed { kind: "ask", text: clip(x.asked, 20_000), pane: pane.clone() })
+        out.push(Fed { kind: "text", text: x.said.clone(), pane: pane.clone() })
+        out.push(Fed { kind: "done", pane: pane.clone() })
+    }
+}
+
+/// The values in a folder's .env files, whatever their names.
+priv fn values_in(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(root) ?? [] {
+        if e.name != ".env" && !e.name.starts_with(".env.") { continue }
+        for l in std.text.lines(file_text(std.path.join(root, e.name)) ?? "") {
+            let k = std.text.find(l, "=") ?? continue
+            let v = std.text.trim_matches(std.text.trim(l[k + 1..l.len()]), "\"'")
+            if v.len() >= 8 { out.push(v.clone()) }
+        }
+    }
+    out
+}
+
+/// What a terminal shows of it, without what looks like a secret. It hides too
+/// much rather than too little.
+priv fn covered(f: Fed, values: [str], more: [str]) -> Fed needs { std.sys.Env } {
+    let text = f.text.clone()
+    if f.kind == "tool" {
+        let e = std.json.decode<Seen>(text) ?? Seen {}
+        text = std.json.encode(Seen { command: clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600) })
+    }
+    if f.kind == "result" { text = if one_of(["read", "edit", "write"], f.tool) && !text.starts_with("Failed: ") { "" } else { std.text.join(first_lines(text, 8), "\n") } }
+    text = hidden(text)
+    for v in values { text = std.text.replace(text, v, "••••••") }
+    let rows: Vec<str> = []
+    for l in std.text.split(text, "\n") {
+        let row = without_password(l)
+        if names_secret(row) { row = "••••••" }
+        for p in more { if matcher_of(p) is .Some(m) && regex.is_match(m, row) { row = "••••••" } }
+        rows.push(row)
+    }
+    Fed { text: std.text.join(rows, "\n"), ..f.clone() }
+}
+
+/// Whether a line gives something a value whose name sounds secret.
+priv fn names_secret(line: str) -> bool {
+    let low = std.text.lower(line)
+    if low.contains("bearer ") { return true }
+    for w in ["key", "token", "secret", "password", "passwd", "credential"] {
+        let from: u64 = 0
+        while (try std.text.find_from(low, w, from)) is .Ok(k) {
+            let at = k + w.len()
+            from = at
+            while at < low.len() && (low.byte(at) == 34 || low.byte(at) == 39 || low.byte(at) == 32) { at += 1 }
+            if at + 1 < low.len() && (low.byte(at) == 61 || low.byte(at) == 58) && !std.text.trim(low[at + 1..low.len()]).is_empty() { return true }
+        }
+    }
+    false
+}
+
+/// An address without the password in it.
+priv fn without_password(line: str) -> str {
+    let a = std.text.find(line, "://") ?? return line.clone()
+    let b = std.text.find_from(line, "@", a) ?? return line.clone()
+    let k = std.text.find_from(line, ":", a + 3) ?? return line.clone()
+    if k > b || line[a..b].contains(" ") { line.clone() } else { "${line[0..k + 1]}••••••${line[b..line.len()]}" }
+}
+
+/// The chats of a folder that were started since, and those that have ended.
+priv fn attach(root: str, mut panes: Vec<Pane>, mut out: Vec<Fed>) needs { Machine } {
+    for e in std.sys.Fs.list(desk_of("")) ?? [] {
+        if !e.name.starts_with("chat-") { continue }
+        let has = false
+        for p in panes { if p.name == e.name { has = true } }
+        let desk = desk_of(e.name)
+        if has || !(std.sys.Fs.exists(std.path.join(desk, "feed.jsonl")) ?? false) || !Posix.alive(owner_of(desk)) { continue }
+        if (kept_of(e.name) ?? continue).root != root { continue }
+        panes.push(Pane { name: e.name.clone(), desk: desk.clone() })
+        begins(desk, e.name, mut out)
+    }
+    for p in panes { if !Posix.alive(owner_of(p.desk)) { out.push(Fed { kind: "bye", pane: p.name.clone() }) } }
+    panes = [ p.clone() for p in panes if Posix.alive(owner_of(p.desk)) ]
+}
+
+/// What a guest wants. Only who has the whole link may say something to the
+/// model, stop it or answer for the person here.
+priv fn took(w: RoomWords, c: Came, word: str, panes: [Pane], mut people: Vec<Person1>, mut out: Vec<Fed>) needs { Machine } {
+    let name = one_line(plain(c.name), 40)
+    if name.is_empty() { name = "guest" }
+    let writes = !w.look && !w.stream && same_secret(c.token, word)
+    if c.kind == "bye" { people = [ p.clone() for p in people if p.id != c.id ]; return }
+    let new = true
+    for k in 0..people.len() { if people[k].id == c.id { people[k].last = now_ms(); people[k].writes = writes; new = false } }
+    if new { people.push(Person1 { id: c.id.clone(), name: name.clone(), writes, last: now_ms() }) }
+    if one_of(["hello", "here"], c.kind) { return }
+    if c.kind == "chat" { if !std.text.trim(c.text).is_empty() { out.push(Fed { kind: "chat", who: name, text: clip(c.text, 2_000) }) }; return }
+    if c.kind == "look" && !panes.is_empty() && !w.stream {
+        let s = Shop { root: w.root.clone(), scratch: "", network: .None, log: std.path.join(panes[0].desk, "log.jsonl") }
+        if s.crew_names().contains(c.to) { out.push(Fed { kind: "helper", id: c.id.clone(), tool: c.to.clone(), text: s.hand_view(c.to) ?? "" }) }
+        return
+    }
+    if !writes || panes.is_empty() { out.push(Fed { kind: "refused", id: c.id.clone(), text: "this link only lets you look" }); return }
+    let desk = panes[0].desk.clone()
+    let crew = Shop { root: w.root.clone(), scratch: std.path.join(desk, "tmp"), network: .None, log: std.path.join(desk, "log.jsonl"), helpers: Helpers { most: 8, me: w.me.clone() } }
+    match c.kind {
+        "say" => {
+            let words = std.text.trim(c.text)
+            if words.is_empty() { return }
+            // Those are for the person whose computer this is.
+            if words.starts_with("/") || words.starts_with("!") { out.push(Fed { kind: "refused", id: c.id.clone(), text: "commands are only for the person who shares the chat" }); return }
+            let _ = try std.sys.Fs.write_atomic(said_by(desk, c.text), name)
+            let _ = try std.sys.Fs.write_atomic(std.path.join(desk, "mail-${std.sys.Clock.wall().ns}"), c.text)
+        },
+        "stop" => { let _ = try std.sys.Fs.write_atomic(std.path.join(desk, "halt"), name); out.push(Fed { kind: "note", text: "$name stops it" }) },
+        "answer" => {
+            let q = std.json.decode<Fed>(file_text(std.path.join(desk, "asked.json")) ?? "") ?? return
+            // The first answer counts.
+            if q.id == c.to && !(std.sys.Fs.exists(std.path.join(desk, "asked.answer")) ?? true) { let _ = try std.sys.Fs.write_atomic(std.path.join(desk, "asked.answer"), c.text); out.push(Fed { kind: "note", text: "$name answered" }) }
+        },
+        "tell" | "end" => {
+            let went: Result<str, Failed> = if !crew.crew_names().contains(c.to) { .Err(Failed { why: "there is no helper ${c.to}" }) } else if c.kind == "tell" { match (try crew.crew_send(c.to, c.text)) { .Ok(_) => .Ok(""), .Err(e) => .Err(e.clone()) } } else { try crew.crew("{\"action\":\"stop\",\"name\":${std.json.encode(c.to)}}") }
+            match went { .Ok(_) => out.push(Fed { kind: "note", text: "$name ${if c.kind == "tell" { "told" } else { "stopped" }} ${c.to}" }), .Err(e) => out.push(Fed { kind: "refused", id: c.id.clone(), text: e.why.clone() }) }
+        },
+        _ => {},
+    }
+}
+
+/// Which guest said this, if one did.
+pub fn guest_of(desk: str, text: str) -> str needs { std.sys.Fs } {
+    let path = said_by(desk, text)
+    let who = file_text(path) ?? return ""
+    let _ = try std.sys.Fs.remove(path)
+    who
+}
+
+/// Where it is written who of the guests said something.
+pub fn said_by(desk: str, text: str) -> str { std.path.join(desk, "by-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text)))[0..16]}") }
+
+/// Lines the person at the stream types. True when they end it.
+priv fn told_by_owner(mut said: Vec<u8>, mut out: Vec<Fed>) -> bool needs { std.os.Libc } {
+    let bytes = std.bytes.Bytes.new()
+    let read = try std.sys.read_fd_within(0, "the terminal", mut bytes, 0, true)
+    if read is .Err(_) || bytes.len() == 0 { return false }
+    for b in bytes.view_of() { said.push(b) }
+    while true {
+        let end: Option<u64> = .None
+        for k in 0..said.len() { if said[k] == 10 { end = .Some(k); break } }
+        let k = end ?? return false
+        let first: Vec<u8> = [ b for b in said[0..k] ]
+        let line = std.text.trim(std.text.from_utf8_lossy(first))
+        said = [ b for b in said[k + 1..said.len()] ]
+        if line == "/quit" { return true }
+        if line.starts_with("/title ") { out.push(Fed { kind: "meta", text: std.text.trim(line[7..line.len()]), who: "stream" }) } else if !line.is_empty() { out.push(Fed { kind: "chat", who: "host", text: line }) }
+    }
+    false
+}
+
+/// A relay of our own, which ends with us.
+priv fn own_relay(bind: str, me: str) -> str needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(me)
+    for a in ["relay", "--bind", if bind.is_empty() { "127.0.0.1:0" } else { bind.clone() }, "--owner", "${Posix.pid()}"] { std.sys.arg(mut cmd, a) }
+    let note = Failed { why: "cannot start a relay at $bind" }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+        let out = std.bytes.Bytes.new()
+        let until = now_ms() + 10_000
+        while now_ms() < until {
+            let _ = try child.read_stdout_within(mut out, 200_000_000)
+            let text = std.text.from_utf8_lossy(out.view_of())
+            if text.contains("\n") {
+                match child.detach() { .Ok(_) => {}, .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still) }
+                return std.text.trim(text[(std.text.find(text, "http") ?? fail note)..text.len()])
+            }
+        }
+        child.abort()
+    } catch { std.sys.IoError { .. } => fail note, Failed { why } => fail Failed { why } }
+    fail note
+}
+
+/// Shares this chat, or says how it is shared already.
+pub fn Talk.share_live(t: Talk, look: bool, relay: str, wait: bool) -> Shared needs { Machine } fails { Failed } {
+    for s in shared_now() {
+        if s.desk != t.mind.desk || !s.trouble.is_empty() { continue }
+        if look || s.access == "control" { return s.clone() }
+        end_share(s)
+    }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "feed.jsonl"), "")
+    let id = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${t.name} ${Posix.pid()} ${std.sys.Clock.wall().ns}")))[0..8].clone()
+    let cmd = std.sys.command(t.mind.me)
+    let at = if relay.is_empty() { t.set.word("", "collab", "relay", "") } else { relay.clone() }
+    for a in ["room", "--desk", t.mind.desk.clone(), "--root", t.kept.root.clone(), "--id", id.clone(), "--title", title_of(t.name), "--relay", relay_url(at), "--web", t.set.word("", "collab", "address", ""), "--bind", t.set.word("", "collab", "bind", "")] { std.sys.arg(mut cmd, a) }
+    if look { std.sys.arg(mut cmd, "--look") }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+        match child.detach() { .Ok(_) => {}, .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still) }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot share: ${kind.message()}" } }
+    if !wait { return Shared { id, pid: 0, desk: t.mind.desk.clone(), root: t.kept.root.clone() } }
+    let until = now_ms() + 20_000
+    while now_ms() < until && !Halt.asked() {
+        if (try std.json.decode<Shared>(file_text(std.path.join(rooms_folder(), "$id.json")) ?? "")) is .Ok(s) {
+            if !s.trouble.is_empty() { fail Failed { why: s.trouble } }
+            return s
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail Failed { why: "cannot share: no relay answered" }
+}
+
+/// An address as people write it: ws and wss stand for http and https.
+priv fn relay_url(text: str) -> str {
+    let t = std.text.trim(text)
+    if t.is_empty() { return "" }
+    if t.starts_with("ws://") { t = "http://${t[5..t.len()]}" }
+    if t.starts_with("wss://") { t = "https://${t[6..t.len()]}" }
+    if !t.contains("://") { t = "${if t.starts_with("localhost") || t.starts_with("127.") { "http" } else { "https" }}://$t" }
+    while t.ends_with("/") { t = t[0..t.len() - 1].clone() }
+    t
+}
+
+pub fn end_share(s: Shared) needs { Machine } {
+    let _ = try std.sys.Fs.write_atomic(std.path.join(rooms_folder(), "${s.id}.stop"), "")
+    let until = now_ms() + 4_000
+    while Posix.alive(s.pid.to_i32()) && now_ms() < until { std.sys.Clock.sleep(std.time.millis(50)) }
+}
+
+/// Tells the guests that this chat is over for them.
+pub fn Talk.end_live(t: Talk) -> bool needs { Machine } {
+    let any = false
+    for s in shared_now() { if s.desk == t.mind.desk { end_share(s); any = true } }
+    let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "feed.jsonl"))
+    any
+}
+
+/// `agent stream` marks the folder; chats that start there show themselves.
+/// How many watch the live broadcast of this folder; none while there is none.
+pub fn stream_watchers(root: str) -> Option<u64> needs { Machine } {
+    for s in shared_now() { if s.desk.is_empty() && s.root == root { return .Some(s.people.len()) } }
+    .None
+}
+
+pub fn streamed(root: str) -> bool needs { Machine } {
+    for s in shared_now() { if s.desk.is_empty() && s.root == root { return true } }
+    false
+}
+
+/// `/collab` and what follows it.
+pub fn Talk.collab(t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let words = [ x.clone() for x in std.text.split(rest, " ") if !x.is_empty() ]
+    let what = if words.is_empty() { "start" } else { words[0].clone() }
+    let relay = if words.len() > 1 { words[1].clone() } else { "" }
+    match what {
+        "stop" => { if !streamed(t.kept.root) { v.feed = "" }; v.say("$DIM${if t.end_live() { "no longer shared" } else { "this chat is not shared" }}$OFF\n")?; return },
+        "list" => { v.say(shared_rows())?; return },
+        "status" => {
+            for s in shared_now() { if s.desk == t.mind.desk { v.say(shared_links(s, true))?; v.say("${DIM}here: ${if s.people.is_empty() { "nobody" } else { plain(std.text.join(s.people, ", ")) }}$OFF\n")?; return } }
+            v.say("${DIM}this chat is not shared$OFF\n")?
+            return
+        },
+        "start" | "view" => {},
+        _ => { relay = what.clone() },
+    }
+    let s = t.share_live(what == "view", relay, true)?
+    v.feed = std.path.join(t.mind.desk, "feed.jsonl")
+    v.say(shared_links(s, what != "view"))?
+    if v.screen { v.say(qr_text(if what == "view" || s.full.is_empty() { s.look } else { s.full }) ?? "")? }
+    if s.web.starts_with("http://127.") || s.web.starts_with("http://localhost") { v.say("${DIM}only this computer reaches it; for others set collab.relay, or collab.bind and collab.address$OFF\n")? }
+}
+
+priv fn shared_links(s: Shared, all: bool) -> str {
+    if all && !s.full.is_empty() { "to work along:  ${s.full}\nto look:        ${s.look}\n${DIM}in a browser, or: agent join LINK$OFF\n" } else { "to look:  ${s.look}\n${DIM}in a browser, or: agent join LINK$OFF\n" }
+}
+
+priv fn shared_rows() -> str needs { Machine } {
+    let rows: Vec<Vec<str>> = [["ID", "PID", "STATE", "PEOPLE", "ACCESS", "WAITS FOR", "FOLDER", "TITLE"]]
+    for s in shared_now() { rows.push([s.id.clone(), "${s.pid}", if !s.open { "no relay" } else if s.busy { "working" } else { "idle" }, "${s.people.len()}", s.access.clone(), if s.asks.is_empty() { "-" } else { s.asks.clone() }, s.root.clone(), one_line(s.title, 60)]) }
+    if rows.len() == 1 { "no chat is shared\n" } else { in_columns(rows) }
+}
+
+/// `agent collab list|link`. The list has no links in it.
+pub fn collab_cli(what: str, id: str, look: bool, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if what == "list" {
+        if json {
+            let rows = [ "{\"instanceId\":\"${s.id}\",\"pid\":${s.pid},\"sessionId\":${std.json.encode(std.path.file_name(s.desk) ?? "")},\"title\":${std.json.encode(s.title)},\"cwd\":${std.json.encode(s.root)},\"startedAt\":${s.started},\"participants\":${s.people.len()},\"connected\":${s.open},\"busy\":${s.busy},\"inputRequired\":${!s.asks.is_empty()},\"inputKind\":${if s.asks.is_empty() { "null" } else { std.json.encode(s.asks) }},\"access\":\"${s.access}\"}" for s in shared_now() ]
+            std.sys.Stdio.write_out("{\"version\":1,\"hosts\":[${std.text.join(rows, ",")}]}\n")?
+        } else { std.sys.Stdio.write_out(shared_rows())? }
+        return 0
+    }
+    if what != "link" { fail Failed { why: "collab is list or link; a chat is shared from inside, with /collab" } }
+    for s in shared_now() {
+        if s.id != id && "${s.pid}" != id { continue }
+        if !look && s.full.is_empty() { fail Failed { why: "$id is only shared to look; use --view" } }
+        let url = if look { s.look.clone() } else { s.full.clone() }
+        std.sys.Stdio.write_out(if json { "{\"version\":1,\"instanceId\":\"${s.id}\",\"access\":\"${if look { "view" } else { "control" }}\",\"url\":${std.json.encode(url)}}\n" } else { "$url\n" })?
+        return 0
+    }
+    fail Failed { why: "nothing is shared as $id; see: agent collab list" }
+}

@@ -27,11 +27,21 @@ async function turn({ tools, replies, sourceCalls, question = 'Is BTC funding ri
 }
 
 test('source reads in one step run together, land as each is ready, and reach the model in call order', async t => {
-  const started = Date.now();
-  const { calls, events } = await turn({ tools: [slowSearch(120), fastFunding], sourceCalls: sources(t), replies: [twoReads, { content: 'Funding is calm.', tool_calls: [] }] });
+  // Measure the reads themselves. Opening the store and running a second model
+  // turn can take longer than the reads on a busy CI runner.
+  const spans = [];
+  const measured = tool => ({ ...tool, async handler(...args) {
+    const span = { start: performance.now() };
+    spans.push(span);
+    try { return await tool.handler(...args); }
+    finally { span.end = performance.now(); }
+  } });
+  const { calls, events } = await turn({ tools: [slowSearch(120), fastFunding].map(measured), sourceCalls: sources(t), replies: [twoReads, { content: 'Funding is calm.', tool_calls: [] }] });
   const landed = events.filter(e => e.type === 'tool_timing').map(e => e.data.name);
   assert.deepEqual(landed, ['get_funding', 'search_polymarket'], 'the fast read shows first');
-  assert.ok(Date.now() - started < 240, 'the two reads overlap instead of adding up');
+  assert.equal(spans.length, 2);
+  assert.ok(spans[1].start < spans[0].end, 'the second read starts before the first finishes');
+  assert.ok(Math.max(...spans.map(s => s.end)) - spans[0].start < 240, 'the reads finish within 240 ms');
   const read = calls[1].input.messages.filter(m => m.role === 'tool').map(m => m.tool_name);
   assert.deepEqual(read, ['search_polymarket', 'get_funding'], 'the model reads results in the order it asked');
 });

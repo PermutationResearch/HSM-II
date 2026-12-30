@@ -1,0 +1,115 @@
+/// What a plugin's program may take each time it runs out of sight, and the
+/// pause that follows when it takes more. Tern's manual gives the same pause:
+/// five seconds, doubled up to five minutes, forgotten after ten quiet ones.
+namespace bterm
+
+priv const BT_BUDGET_MS: u64 = 2000u64
+/// A command the person asked for by name may take longer than a hook.
+priv const BT_COMMAND_MS: u64 = 20000u64
+priv const BT_BUDGET_KB: u64 = 262144u64
+priv const BT_BUDGET_OUT: u64 = 1048576u64
+priv const BT_BUDGET_CALLS: u64 = 600u64
+
+/// Runs `$1` with `sh`, watching it: `$2` is its time in fiftieths of a second,
+/// `$3` the memory of it and all it started in kilobytes, `$4` its output in bytes.
+/// Ends 91 for time, 92 for memory, 93 for output. From 124 up, codes are kept
+/// for programs that never started, so one of those from the plugin becomes 1.
+priv const BT_WATCH: str = r##"dir=$(mktemp -d) || exit 127
+sh -c "$1" >"$dir/out" 2>"$dir/err" &
+main=$!
+t=0 why=0
+while kill -0 $main 2>/dev/null; do
+  sleep 0.02
+  t=$((t + 1))
+  [ $((t % 5)) = 0 ] || continue
+  tree=$(ps -A -o pid= -o ppid= -o rss= | awk -v top=$main '{ up[$1] = $2; rss[$1] = $3 }
+    END { for (p in up) { q = p; while (q in up) { if (q == top) { print p, rss[p]; break } q = up[q] } } }')
+  used=$(echo "$tree" | awk '{ s += $2 } END { print s + 0 }')
+  if [ "$used" -gt "$3" ]; then why=92
+  elif [ "$(wc -c <"$dir/out")" -gt "$4" ]; then why=93
+  elif [ $t -ge "$2" ]; then why=91
+  else continue
+  fi
+  kill -9 $(echo "$tree" | awk '{ print $1 }') 2>/dev/null
+  break
+done
+wait $main 2>/dev/null
+code=$?
+if [ $why = 0 ] && [ "$(wc -c <"$dir/out")" -gt "$4" ]; then why=93; fi
+if [ $why = 0 ]; then cat "$dir/out"; cat "$dir/err" >&2; [ $code -lt 124 ] || code=1; else code=$why; fi
+rm -rf "$dir"
+exit $code
+"##
+
+@derive(std.Json)
+priv struct BtTrip { key: str = "", until_s: i64 = 0i64, pause_s: i64 = 0i64, minute: i64 = 0i64, calls: u64 = 0u64, said: str = "" }
+
+priv fn bt_budget_file() -> str needs { std.sys.Env } { std.path.join(bt_state_dir(), "budgets.json") }
+
+priv fn bt_trips() -> Vec<BtTrip> needs { std.sys.Env, std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(bt_budget_file()) ?? "[]"
+    let read = try std.json.decode<Vec<BtTrip>>(text)
+    match read { .Ok(all) => all.clone(), .Err(_) => [] }
+}
+
+priv fn bt_keep_trips(all: Vec<BtTrip>) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(bt_state_dir())
+    let _ = try std.sys.Fs.write_atomic(bt_budget_file(), std.json.encode(all))
+}
+
+/// The pause after a budget was passed at `now`, the last pause being `trip`'s.
+priv fn bt_next_pause(trip: BtTrip, now: i64) -> i64 {
+    if trip.pause_s == 0i64 || now - trip.until_s > 600i64 { 5i64 } else { std.num.min(trip.pause_s * 2i64, 300i64) }
+}
+
+/// Counts a call of `key` and says why it may not run now, if it may not; with
+/// `tripped`, notes that the call passed a budget and pauses the hook.
+priv fn bt_budget_note(key: str, tripped: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let now: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let all: Vec<BtTrip> = bt_trips()
+    let at: u64 = all.len()
+    for i in 0u64..all.len() { if all[i].key == key { at = i } }
+    if at == all.len() { all.push(BtTrip { key: key.clone() }) }
+    let t: BtTrip = all[at].clone()
+    let why: str = tripped.clone()
+    if why.is_empty() {
+        if now < t.until_s { return .Some("$key is paused for ${t.until_s - now} s after ${t.said}") }
+        if now / 60i64 != t.minute { t.minute = now / 60i64; t.calls = 0u64 }
+        t.calls += 1u64
+        if t.calls > BT_BUDGET_CALLS { why = "more than $BT_BUDGET_CALLS calls in a minute" }
+    }
+    if !why.is_empty() {
+        t.pause_s = bt_next_pause(t.clone(), now)
+        t.until_s = now + t.pause_s
+        t.said = why.clone()
+    }
+    all[at] = t.clone()
+    bt_keep_trips(all)
+    if why.is_empty() { return .None }
+    let line: str = "plugin hook $key passed its budget: $why; paused for ${t.pause_s} s"
+    bt_log([line.clone()])
+    .Some(line)
+}
+
+/// Runs a plugin's shell line out of sight within its budgets, and gives what it
+/// printed or why it failed. `key` names the plugin and the hook.
+priv fn bt_budgeted(key: str, line: str, ms: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if bt_budget_note(key, "") is .Some(why) { return .Err(why.clone()) }
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    cmd.args = ["-c", BT_WATCH, "plugin", line.clone(), "${ms / 20u64}", "$BT_BUDGET_KB", "$BT_BUDGET_OUT"]
+    cmd.timeout_ns = (ms + 10_000u64) * 1_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    let .Some(out) = ran else { return .Err("it did not run") }
+    let passed: str = match out.status { .Code { code } if code == 91u8 => "its ${ms} ms of time", .Code { code } if code == 92u8 => "its ${BT_BUDGET_KB / 1024u64} MiB of memory", .Code { code } if code == 93u8 => "its ${BT_BUDGET_OUT / 1024u64} KiB of output", _ => "" }
+    if !passed.is_empty() { return .Err(bt_budget_note(key, passed) ?? passed.clone()) }
+    if !(out.status is .Code { code } && code == 0u8) { return .Err(out.stderr.trim().clone()) }
+    .Ok(out.stdout.clone())
+}
+
+/// `ctl plugin budgets`: each hook that has passed one, and how long it rests.
+priv fn bt_budgets_said() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let now: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let out: str = ""
+    for t in bt_trips() { if !t.said.is_empty() { out.push("${t.key}  ${t.said}  ${if now < t.until_s { "paused ${t.until_s - now} s" } else { "running" }}\n") } }
+    out
+}

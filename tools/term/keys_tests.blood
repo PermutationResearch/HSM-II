@@ -1,0 +1,106 @@
+namespace bterm
+
+priv fn bt_press(mods: u32, code: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0i32, t_ns: 0u64 }
+}
+
+test "a recorded press is written the way the settings read it" {
+    let mac = ui.terminal.HostPlatform.MacOs
+    for word in ["cmd+t", "ctrl+shift+left", "alt+f4", "ctrl+b", "cmd+space", "shift+pageup"] {
+        let chord = km_parse_chord(word, mac) ?? BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }
+        assert km_parse_chord(bt_chord_word(chord), mac) == .Some(chord)
+    }
+    assert bt_chord_word(bt_chord_of(bt_press(1u32 | 2u32, 116i32), mac) ?? BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }) == "shift+cmd+t"
+}
+
+test "presses in a row are one shortcut, and `>` alone is still a key" {
+    assert bt_sequence_parts("ctrl+b>c") == ["ctrl+b", "c"]
+    assert bt_sequence_parts("cmd+>") == ["cmd+>"]
+    assert bt_sequence_parts(">") == [">"]
+    let mac = ui.terminal.HostPlatform.MacOs
+    let km = bt_keymap_for(mac, BtConfig { key_preset: "tmux" })
+    let prefix = km_parse_chord("ctrl+b", mac) ?? BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }
+    let c = km_parse_chord("c", mac) ?? prefix
+    let none: Vec<BtChord> = Vec.new<BtChord>()
+    assert bt_sequence_step(km.sequences.view_of(), none.view_of(), prefix) is .More
+    assert bt_sequence_step(km.sequences.view_of(), [prefix], c) is .Done(_)
+    assert bt_sequence_step(km.sequences.view_of(), none.view_of(), c) is .Nothing
+}
+
+test "a new user gets Tern's keys, and keys of one's own stay" {
+    let mac = ui.terminal.HostPlatform.MacOs
+    let other = ui.terminal.HostPlatform.Other
+    let new = bt_keymap_for(mac, BtConfig {})
+    // cmd+k opens the command list and no longer clears; shift+cmd+k does.
+    assert km_match_event(new, bt_press(1u32, 107i32), mac) == .Some(BtAction.OpenPalette)
+    assert km_match_event(new, bt_press(1u32 | 2u32, 107i32), mac) == .Some(BtAction.ClearScrollback)
+    assert km_match_event(new, bt_press(1u32 | 8u32, 98i32), mac) == .Some(BtAction.TypeTogether)
+    // A key of ours that Tern has no use for stays: cmd++ makes the text larger.
+    assert km_match_event(new, bt_press(1u32, 43i32), mac) == .Some(BtAction.FontIncrease)
+    let new_pc = bt_keymap_for(other, BtConfig {})
+    assert km_match_event(new_pc, bt_press(1u32 | 2u32, ui.engine.HOST_KEY_ENTER), other) == .Some(BtAction.SplitRight)
+    for kept in [BtConfig { key_preset: "ghostty" }, BtConfig { keys: [BtKeybind { chord: "cmd+y", action: "new_tab" }] }] {
+        assert km_match_event(bt_keymap_for(mac, kept), bt_press(1u32, 107i32), mac) == .Some(BtAction.ClearScrollback)
+    }
+    // Every line of the table is a key and an action.
+    for (on_mac, elsewhere, action) in BT_TERN_KEYS {
+        let texts: Vec<str> = Vec.new<str>()
+        let here: bool = km_parse_chord(on_mac, mac) is .Some(_)
+        let there: bool = km_parse_chord(elsewhere, other) is .Some(_)
+        assert here && there
+        let known: bool = km_parse_action(action, mut texts) is .Some(_)
+        assert known
+    }
+}
+
+test "another terminal's keys stand in for ours, and the file's own win" {
+    let mac = ui.terminal.HostPlatform.MacOs
+    let kitty = bt_keymap_for(mac, BtConfig { key_preset: "kitty" })
+    // ctrl+shift+t: kitty's new tab.
+    assert km_match_event(kitty, bt_press(2u32 | 8u32, 116i32), mac) == .Some(BtAction.NewTab)
+    let own = bt_keymap_for(mac, BtConfig { key_preset: "kitty", keys: [BtKeybind { chord: "ctrl+shift+t", action: "new_window" }] })
+    assert km_match_event(own, bt_press(2u32 | 8u32, 116i32), mac) == .Some(BtAction.NewWindow)
+}
+
+test "a theme file is read as Ghostty writes it and as Alacritty does" {
+    let ghostty = bt_parse_theme("background = 1d2021\nforeground = #ebdbb2\ncursor-color = #fe8019\npalette = 1=#cc241d\npalette = 9=#fb4934\n")
+    let alacritty = bt_parse_theme("[colors.primary]\nbackground = '#1d2021'\nforeground = '0xebdbb2'\n[colors.cursor]\ncursor = \"#fe8019\"\n[colors.normal]\nred = '#cc241d'\n[colors.bright]\nred = '#fb4934'\n")
+    for got in [ghostty, alacritty] {
+        let t = got ?? ui.terminal.Theme.light()
+        assert t.bg == bt_hex(0x1d2021u32) && t.fg == bt_hex(0xebdbb2u32) && t.cursor == bt_hex(0xfe8019u32)
+        assert t.ansi[1u64] == bt_hex(0xcc241du32) && t.ansi[9u64] == bt_hex(0xfb4934u32)
+        // What the file leaves out is the dark theme's.
+        assert t.ansi[2u64] == ui.terminal.Theme.dark().ansi[2u64]
+    }
+    assert bt_parse_theme("foreground = #ffffff\n") is .None
+}
+
+test "a pasted theme page or file page becomes the address of the file" {
+    assert bt_theme_url("https://terminalcolors.com/themes/tomorrow/night-eighties/") == "https://terminalcolors.com/downloads/ghostty/tomorrow-night-eighties"
+    assert bt_theme_name_of("https://terminalcolors.com/themes/tomorrow/night-eighties/") == "tomorrow-night-eighties"
+    assert bt_theme_url("https://github.com/o/r/blob/main/a/b.toml") == "https://raw.githubusercontent.com/o/r/main/a/b.toml"
+    assert bt_theme_name_of("/x/y/gruvbox.toml") == "gruvbox"
+}
+
+test "a modifier tapped alone is a key; one that goes with another key is not" {
+    let held: str = ""
+    let mods = vt.KeyMods { super_key: true }
+    let none = vt.KeyMods {}
+    assert bt_tapped(mut held, mods) == ""
+    assert bt_tapped(mut held, none) == "tap:cmd"
+    assert bt_tapped(mut held, mods) == ""
+    held = "spoiled"
+    assert bt_tapped(mut held, none) == ""
+    let mac = ui.terminal.HostPlatform.MacOs
+    let km = bt_keymap_for(mac, BtConfig { keys: [BtKeybind { chord: "tap:cmd>tap:cmd", action: "open_config" }] })
+    let tap = km_parse_chord("tap:cmd", mac) ?? BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }
+    assert bt_chord_word(tap) == "tap:cmd"
+    assert bt_sequence_step(km.sequences.view_of(), [tap], tap) is .Done(_)
+}
+
+test "a CSS theme changes a built-in one through the terminal's variables" {
+    let t = bt_parse_theme("@import \"blood dark\";\n:root {\n\t--tv-bg: #1d2021;\n\t--ansi1: #cc241d;\n}\n") ?? ui.terminal.Theme.light()
+    assert t.bg == bt_hex(0x1d2021u32) && t.ansi[1u64] == bt_hex(0xcc241du32)
+    let base = bt_theme_by_name("blood dark") ?? ui.terminal.Theme.light()
+    assert t.ansi[2u64] == base.ansi[2u64] && t.fg == base.fg
+}

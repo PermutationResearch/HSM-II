@@ -1,0 +1,85 @@
+namespace agent
+
+/// An MCP server at an address. Each question is a request of its own; the
+/// answer comes as JSON, or as events of which one is the answer.
+pub struct Site { pub name: str, priv url: str, priv headers: str, priv desk: str, priv session: str = "", priv sent: u64 = 0 }
+
+/// `$NAME` and `${NAME}` in a header stand for our environment, so that a file
+/// of servers need not hold the key itself.
+pub fn from_env(text: str) -> str needs { std.sys.Env } {
+    let out: str = ""
+    let k: u64 = 0
+    while k < text.len() {
+        if text.byte(k) == 36 {
+            let brace = k + 1 < text.len() && text.byte(k + 1) == 123
+            let from = k + if brace { 2 } else { 1 }
+            let to = from
+            while to < text.len() && letter(text.byte(to)) && text.byte(to) < 128 { to += 1 }
+            if to > from { out.push(std.sys.Env.var(text[from..to].clone()) ?? ""); k = if brace { to + 1 } else { to }; continue }
+        }
+        let end = k + 1
+        while !std.text.is_char_boundary(text, end) { end += 1 }
+        out.push(text[k..end])
+        k = end
+    }
+    out
+}
+
+pub fn site(name: str, url: str, headers: std.Map<str, str>, desk: str) -> Site needs { Machine } fails { Failed } {
+    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") && !url.starts_with("http://[::1]") { fail Failed { why: "MCP server $name is not at an https address" } }
+    let all: str = "header = \"Content-Type: application/json\"\nheader = \"Accept: application/json, text/event-stream\"\nheader = \"MCP-Protocol-Version: 2025-06-18\"\n"
+    let signed = false
+    for h in headers.keys() {
+        let line = "$h: ${from_env(headers.get_cloned(h) ?? "")}"
+        if line.contains("\"") || line.contains("\n") || line.contains("\\") { fail Failed { why: "a header of MCP server $name has characters no header has" } }
+        if std.text.lower(h) == "authorization" { signed = true }
+        all.push("header = \"$line\"\n")
+    }
+    if !signed { let token = token_for(url)?; if !token.is_empty() { all.push("header = \"Authorization: Bearer $token\"\n") } }
+    Site { name: name.clone(), url: url.clone(), headers: all, desk: desk.clone() }
+}
+
+/// Sends a message; gives back what the server says, or nothing.
+priv fn Site.post(mut x: Site, body: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+    let data = std.path.join(x.desk, ".mcp-${std.sys.Clock.wall().ns}")
+    try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "-i", "--http1.1", "--max-time", "$seconds", "-K", "-", "--data-binary", "@$data", "--", x.url.clone()] { std.sys.arg(mut cmd, a) }
+    let session = if x.session.is_empty() { "" } else { "header = \"Mcp-Session-Id: ${x.session}\"\n" }
+    let went = try talk(cmd, "${x.headers}$session")
+    let _ = try std.sys.Fs.remove(data)
+    let ran = match went { .Ok(r) => r, .Err(e) => fail Failed { why: "cannot run curl: ${e.kind.message()}" } }
+    let text = ran.text
+    let head = place(text, "\r\n\r\n", 0) ?? fail Failed { why: "MCP server ${x.name}: ${clip(std.text.trim(ran.note), 400)}" }
+    while text[head + 4..text.len()].starts_with("HTTP/") { head = place(text, "\r\n\r\n", head + 4) ?? break }
+    let code: str = ""
+    for l in std.text.lines(text[0..head]) {
+        if l.starts_with("HTTP/") { let w = std.text.split(l, " "); code = if w.len() > 1 { w[1].clone() } else { "" } }
+        if std.text.lower(l).starts_with("mcp-session-id:") {
+            let id = std.text.trim(l[15..l.len()])
+            if !id.contains("\"") && !id.contains("\\") { x.session = id }
+        }
+    }
+    let rest = text[head + 4..text.len()].clone()
+    if code == "401" { fail Failed { why: "MCP server ${x.name} wants you to sign in: agent mcp login ${x.name}" } }
+    if !code.starts_with("2") { fail Failed { why: "MCP server ${x.name} answered $code: ${clip(std.text.trim(rest), 400)}" } }
+    rest
+}
+
+pub fn Site.tell(mut x: Site, method: str) needs { Machine } fails { Failed } { let _ = x.post("{\"jsonrpc\":\"2.0\",\"method\":\"$method\"}", 30)? }
+
+pub fn Site.request(mut x: Site, method: str, params: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+    x.sent += 1
+    let id = x.sent
+    let said = x.post("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}", seconds)?
+    let tries: Vec<str> = [said.clone()]
+    for l in std.text.lines(said) { if l.starts_with("data:") { tries.push(l[5..l.len()].clone()) } }
+    for t in tries {
+        let v = std.json.Value.parse(std.text.trim(t)) ?? continue
+        if dig(v, ["id"]).as_u64() != .Some(id) || !text_at(v, "method").is_empty() { continue }
+        let bad = dig(v, ["error"])
+        if !(bad is .Null) { fail Failed { why: "MCP server ${x.name}: ${clip(text_at(bad, "message"), 2_000)}" } }
+        return dig(v, ["result"]).encode()
+    }
+    fail Failed { why: "MCP server ${x.name} did not answer $method" }
+}

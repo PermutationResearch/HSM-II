@@ -1,0 +1,83 @@
+/// The managed omp lives only in this terminal's state directory. The user
+/// explicitly opts in with install. A check never opts them in again.
+namespace bterm
+
+priv fn bt_omp_dir() -> str needs { std.sys.Env } { std.path.join(bt_state_dir(), "omp") }
+
+priv fn bt_omp_bin() -> str needs { std.sys.Env } { std.path.join(bt_omp_dir(), "bin") }
+
+/// Resolve the stable tag once. Check the matching asset before replacing
+/// the command so shells already running omp keep their current executable.
+priv const BT_OMP: str = r##"set -eu
+umask 077
+cd "$1"
+case $2 in
+  status)
+    if test -x bin/omp; then cat version; else echo 'unmanaged'; fi
+    exit 0 ;;
+  stop)
+    if test -f bin/omp; then mv -f bin/omp previous; fi
+    exit 0 ;;
+  check)
+    test -x bin/omp || { echo 'bterm: install omp first' >&2; exit 1; } ;;
+  install) ;;
+  *) exit 2 ;;
+esac
+case $(uname -s) in
+  Darwin) os=darwin ;;
+  Linux) os=linux; if ldd --version 2>&1 | grep -qi musl; then os=linux-musl; fi ;;
+  *) echo 'bterm: omp supports macOS and Linux' >&2; exit 1 ;;
+esac
+case $(uname -m) in
+  arm64|aarch64) arch=arm64 ;;
+  x86_64|amd64) arch=x64 ;;
+  *) echo 'bterm: no omp build for this CPU' >&2; exit 1 ;;
+esac
+asset=omp-$os-$arch
+releases=https://github.com/can1357/oh-my-pi/releases
+get() { curl -q --proto '=https' -fsSL --max-time 300 "$@"; }
+latest=$(get -o /dev/null -w '%{url_effective}' "$releases/latest")
+tag=${latest##*/}
+printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo 'bterm: invalid omp release' >&2; exit 1; }
+if test -x bin/omp && test "$(cat version)" = "$tag"; then echo "$tag"; exit 0; fi
+stage=$(mktemp -d ./download.XXXXXXXX)
+trap 'rm -f "$stage/sums" "$stage/omp" "$stage/version"; rmdir "$stage"' EXIT
+get -o "$stage/sums" "$releases/download/$tag/SHA256SUMS.txt"
+expected=$(awk -v name="$asset" '$2==name {print $1}' "$stage/sums")
+test "${#expected}" = 64 || { echo 'bterm: missing omp checksum' >&2; exit 1; }
+get -o "$stage/omp" "$releases/download/$tag/$asset"
+if command -v sha256sum >/dev/null; then
+  got=$(sha256sum "$stage/omp")
+else
+  got=$(shasum -a 256 "$stage/omp")
+fi
+test "${got%% *}" = "$expected" || { echo 'bterm: omp checksum mismatch' >&2; exit 1; }
+if test "$2" = check && ! test -x bin/omp; then exit 0; fi
+chmod 700 "$stage/omp"
+mkdir -p bin
+printf '%s\n' "$tag" > "$stage/version"
+mv -f "$stage/omp" bin/omp
+mv -f "$stage/version" version
+echo "$tag"
+"##
+
+priv fn bt_ctl_omp(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let what = if words.len() == 1u64 { "status" } else { words[1u64].clone() }
+    if words.len() > 2u64 || (what != "install" && what != "check" && what != "stop" && what != "status") {
+        std.sys.Stdio.eprintln("usage: bterm ctl omp [install|check|stop|status]")
+        return 2u8
+    }
+    let dir = bt_omp_dir()
+    if !bt_make_state_dir(bt_state_dir()) { return 1u8 }
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return 1u8 }
+    if bt_update_run(dir, ["/bin/sh", "-c", BT_OMP, "bterm-omp", ".", what]) { 0u8 } else { 1u8 }
+}
+
+priv fn bt_omp_watch(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now < app.extra.omp_check_ns { return }
+    app.extra.omp_check_ns = now.saturating_add(21_600_000_000_000u64)
+    if std.sys.Fs.exists(std.path.join(bt_omp_bin(), "omp")) ?? false {
+        bt_in_background(BT_OMP, ["bterm-omp", bt_omp_dir(), "check"])
+    }
+}

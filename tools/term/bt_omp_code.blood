@@ -1,0 +1,50 @@
+namespace bterm
+
+/// Copy source lines before display wrapping and tab expansion. Only the
+/// header stores the source, including while a fence is still streaming.
+priv fn bt_code_finish(mut rows: Vec<BtOmpRow>, header: u64, raw: Vec<str>) {
+    if raw.is_empty() { return }
+    rows[header].event = .Some(BtOmpEvent { kind: "language", text: std.text.join(raw, "\n") })
+    let last = rows.len() - 1
+    rows[header + 1].first = true
+    rows[header + 1].height += 10.0
+    rows[last].last = true
+    rows[last].height += 10.0
+}
+
+const BT_COPY_WIDTH: f32 = 62.0
+
+priv fn bt_code_at(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<str> {
+    let right = (w + bt_omp_chat_width(w)) * 0.5
+    if x < right - BT_COPY_WIDTH || x >= right || y >= chat.box.top - 40.0 { return .None }
+    if chat.box.count > 0 && y >= chat.box.top - chat.box.count.to_f32() * 32.0 - 18.0 { return .None }
+    let (logo, space) = bt_thread_origin(chat)
+    let top = if logo { 56.0 + 2.0 * space } else { space }
+    for i in chat.start..chat.end {
+        let row = chat.rows[i]
+        if y >= top && y < top + row.height {
+            let detail = row.event ?? return .None
+            if detail.kind == "language" && !detail.text.is_empty() { return .Some(detail.text.clone()) }
+            return .None
+        }
+        top += row.height
+    }
+    .None
+}
+
+priv fn bt_code_header(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, detail: BtOmpEvent, at: u64) {
+    let muted = ch_tone(pal, 0xB2B1C3, 0x585965)
+    let style = v.style(ui.Style { clip_children: true, radii: .Some(ui.CornerRadii { tl: 10.0, tr: 10.0 }), bg: .Some(ch_tone(pal, 0x1C1C25, 0xEDEDF0)) })
+    v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: row.height }, align: .Center, style, pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("language", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
+        if !detail.text.is_empty() {
+            let button = v.style(ui.Style { radius: 6.0, hover_bg: .Some(ch_tone(pal, 0x2F2F39, 0xDEDEE5)), transition: .Curve(ui.motion.LEAD.enter) })
+            v.row("copy", ui.Box { w: .Fixed { pt: BT_COPY_WIDTH }, h: .Fill, style: button, justify: .Center, align: .Center }) { mut v =>
+                bt_omp_button(mut v, .Content)
+                v.describe(ch_selection(false), "Copy code")
+                let ink = if v.hover_within(v.scope_id()) { ch_ink(pal) } else { muted }
+                v.text("label", "Copy", ch_text_style(mut v, ink, 12.0, ui.FACE_MEDIUM))
+            }
+        }
+    }
+}

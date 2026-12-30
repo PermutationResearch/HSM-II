@@ -1,0 +1,160 @@
+namespace checkout
+
+// Moving bytes between pairs of sockets, for the relay and for the mesh's own
+// end of it. Nothing blocks: what one side cannot take yet waits here, and the
+// other side is not read while much is waiting.
+
+/// Most that waits for one side.
+priv const MOST: u64 = 1048576
+
+pub struct Side {
+    /// What is still to be written to it.
+    pub out: std.bytes.Bytes
+    /// The socket its bytes go to; none yet while it waits.
+    pub peer: i32 = -1
+    /// Nothing more will come from it.
+    pub ended: bool = false
+    /// Its peer was told that nothing more will come.
+    pub told: bool = false
+}
+
+pub fn close_socket(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+/// The client a door gave. One that has gone again is passed over, never a
+/// reason to end: macOS says so by failing `accept` itself. The wait keeps a
+/// door that fails for good, with no file numbers left, from being tried
+/// without pause.
+pub fn accepted(move got: Result<std.os.Fd, std.sys.IoError>) -> Option<std.os.Fd> needs { Disk, std.sys.Stdio } {
+    match move got {
+        .Ok(client) => .Some(move client),
+        .Err(e) => {
+            std.sys.Stdio.eprintln("a connection was lost: ${e.kind.message()}")
+            std.sys.Clock.sleep(std.time.millis(50))
+            .None
+        },
+    }
+}
+
+/// Makes a socket ours to poll, and gives its number.
+pub fn adopt(move f: std.os.Fd, mut poll: std.sys.Poller, mut sides: Map<i32, Side>) -> i32 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.os.into_raw(move f)
+    let f2 = std.os.from_raw(fd)
+    let set = try std.sys.Net.set_nonblocking(f2, true)
+    let _ = std.os.into_raw(move f2)
+    if set is .Err(_) { close_socket(fd); fail std.sys.io(std.sys.IoKind.Invalid, "nonblocking") }
+    std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
+    sides.insert(fd, Side { out: std.bytes.Bytes.new() })
+    fd
+}
+
+pub fn drop_side(fd: i32, mut poll: std.sys.Poller, mut sides: Map<i32, Side>) needs { std.sys.Net, std.sys.Poll } {
+    if sides.shift_remove(fd) is .None { return }
+    let gone = try std.sys.Poll.deregister(mut poll, fd)
+    if gone is .Err(_) {}
+    close_socket(fd)
+}
+
+/// Ends a side and the one it is paired with.
+pub fn drop_pair(fd: i32, mut poll: std.sys.Poller, mut sides: Map<i32, Side>) needs { std.sys.Net, std.sys.Poll } {
+    let peer: i32 = match sides.get_view(fd) { .Some(s) => s.peer, .None => return }
+    drop_side(fd, mut poll, mut sides)
+    if peer >= 0 { drop_side(peer, mut poll, mut sides) }
+}
+
+/// Waits for what there is room to take: more to read, or room to write.
+priv fn watch(fd: i32, mut poll: std.sys.Poller, sides: Map<i32, Side>) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let s = sides.get_view(fd) ?? return
+    let full: bool = if s.peer >= 0 { match sides.get_view(s.peer) { .Some(p) => p.out.len() >= MOST, .None => false } } else { false }
+    let want = std.sys.Interest.empty()
+    if !s.ended && !full { want = want.with(.Readable) }
+    if !s.out.is_empty() { want = want.with(.Writable) }
+    std.sys.Poll.modify(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, want)?
+}
+
+/// Writes what waits for `fd`, as far as it goes.
+priv fn flush(fd: i32, mut sides: Map<i32, Side>) -> bool needs { std.sys.Net } {
+    let s = sides.shift_remove(fd) ?? return false
+    let f = std.os.from_raw(fd)
+    let alive = true
+    while !s.out.is_empty() {
+        let sent = try std.sys.Net.send_from(f, s.out, 0)
+        match sent {
+            .Ok(n) => { if n == 0 { break }; s.out.consume(n) },
+            .Err(e) => { alive = e.kind is .WouldBlock; break },
+        }
+    }
+    let _ = std.os.into_raw(move f)
+    sides.insert(fd, move s)
+    alive
+}
+
+/// Reads what `fd` has into what waits for its peer, or for nobody yet.
+/// False when the socket is broken.
+pub fn take(fd: i32, mut into: std.bytes.Bytes) -> (bool, bool) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got = try std.sys.Net.recv_upto(f, mut into, 65536)
+    let _ = std.os.into_raw(move f)
+    match got {
+        .Ok(n) => (true, n == 0),
+        .Err(e) => (e.kind is .WouldBlock, false),
+    }
+}
+
+/// Pairs two sides; `early` is what `a` had sent already.
+pub fn join_sides(a: i32, b: i32, early: std.bytes.Bytes, mut poll: std.sys.Poller, mut sides: Map<i32, Side>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let one = sides.shift_remove(a) ?? return
+    one.peer = b
+    sides.insert(a, move one)
+    let two = sides.shift_remove(b) ?? return
+    two.peer = a
+    two.out.push_bytes(early.view_of())
+    sides.insert(b, move two)
+    pump(a, mut poll, mut sides)?
+    pump(b, mut poll, mut sides)?
+}
+
+/// Does all that can be done for a paired side and its peer now.
+pub fn pump(fd: i32, mut poll: std.sys.Poller, mut sides: Map<i32, Side>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let peer: i32 = match sides.get_view(fd) { .Some(s) => s.peer, .None => return }
+    if peer < 0 { return }
+    let ended: bool = match sides.get_view(fd) { .Some(s) => s.ended, .None => true }
+    let room: bool = match sides.get_view(peer) { .Some(p) => p.out.len() < MOST, .None => false }
+    if !ended && room {
+        let got = std.bytes.Bytes.new()
+        let state = take(fd, mut got)
+        if !state.0 { drop_pair(fd, mut poll, mut sides); return }
+        let other = sides.shift_remove(peer) ?? return
+        other.out.push_bytes(got.view_of())
+        sides.insert(peer, move other)
+        if state.1 {
+            let me = sides.shift_remove(fd) ?? return
+            me.ended = true
+            sides.insert(fd, move me)
+        }
+    }
+    for side in [fd, peer] {
+        if !flush(side, mut sides) { drop_pair(fd, mut poll, mut sides); return }
+    }
+    // Pass the end on once all before it has gone.
+    let done: u64 = 0
+    for side in [fd, peer] {
+        let s = sides.shift_remove(side) ?? return
+        let to: i32 = s.peer
+        let empty: bool = match sides.get_view(to) { .Some(p) => p.out.is_empty(), .None => true }
+        if s.ended && !s.told && empty {
+            s.told = true
+            let f = std.os.from_raw(to)
+            let shut = try std.sys.Net.shutdown_write(f)
+            if shut is .Err(_) {}
+            let _ = std.os.into_raw(move f)
+        }
+        if s.told { done += 1 }
+        sides.insert(side, move s)
+    }
+    if done == 2 { drop_pair(fd, mut poll, mut sides); return }
+    watch(fd, mut poll, sides)?
+    watch(peer, mut poll, sides)?
+}

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Local harness artifact outcome",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "execution_id",
+    "command",
+    "started_at",
+    "duration_ms",
+    "exit_status",
+    "outcome"
+  ],
+  "properties": {
+    "schema": { "const": "hsm.company_os.harness_artifact_receipt.v1" },
+    "execution_id": { "type": "string", "format": "uuid" },
+    "command": { "type": "string", "pattern": "^company_os_[a-z_]+\\.py$" },
+    "started_at": { "type": "string", "format": "date-time" },
+    "duration_ms": { "type": "integer", "minimum": 0 },
+    "exit_status": { "type": "integer" },
+    "outcome": { "enum": ["succeeded", "failed", "timeout"] }
+  },
+  "oneOf": [
+    { "properties": { "exit_status": { "const": 0 }, "outcome": { "const": "succeeded" } } },
+    { "properties": { "exit_status": { "const": 124 }, "outcome": { "const": "timeout" } } },
+    {
+      "properties": {
+        "exit_status": { "not": { "enum": [0, 124] } },
+        "outcome": { "const": "failed" }
+      }
+    }
+  ]
+}

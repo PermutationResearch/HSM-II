@@ -1,0 +1,134 @@
+namespace checkout
+
+/// What a checkout gets besides the files Git knows of.
+pub struct Brought {
+    pub count: u64
+    /// Folders and files shared with the source, which Git must not count.
+    pub live: Vec<str>
+    /// What a lazy checkout reads from where it is.
+    pub borrowed: Vec<Borrow>
+}
+
+/// Whether `local` paths of a mounted checkout are copied when it opens rather
+/// than read from the folder until written: `local: frozen`, in the folder's
+/// `ovnfs.yml` or the settings.
+priv fn frozen(source: str) -> bool needs { Disk } fails { Refused } {
+    let own = std.path.join(source, ".o2/ovnfs.yml")
+    if kind_of(own) is .Some(_) {
+        for line in std.text.lines(read(own)?) {
+            if line.starts_with("local:") { return std.text.trim(line[6..line.len()]) == "frozen" }
+        }
+    }
+    (own_settings()?.local ?? "virtual") == "frozen"
+}
+
+/// Brings the ignored files and folders a checkout is to have: package folders,
+/// what the rules name, `--with` and `--take`.
+pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str, bool>) -> Brought needs { Disk } fails { Refused } {
+    let out = Brought { count: 0, live: [], borrowed: [] }
+    let found: Vec<str> = []
+    if ask(r.source, ["rev-parse", "--git-dir"])? is .Some(_) || kind_of(std.path.join(from.store, "HEAD")) is .Some(_) {
+        for path in items(from.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?) {
+            found.push(std.text.trim_matches(path, "/"))
+        }
+    }
+    // A rule may name something inside an ignored folder, which git does not list.
+    for rule in r.rules {
+        let named = std.text.trim_matches(rule.pattern, "/")
+        if rule.class != "hidden" && !named.contains("*") && !named.contains("?") && !found.contains(named) && kind_of(std.path.join(r.source, named)) is .Some(_) {
+            if from.git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", named.clone()])?.is_empty() { found.push(named) }
+        }
+    }
+    let hiding = !([x.pattern.clone() for x in r.rules if x.class == "hidden"]).is_empty()
+    for path in found {
+        let real = std.path.join(r.source, path)
+        let kind = kind_of(real) ?? continue
+        let dir = kind is .Dir
+        let class = class_of(r.rules, path, dir)
+        let package = dir && is_cache(path)
+        // An ignored environment is not brought either.
+        let venv = dir && deciding(r.rules, path, dir) is .None && kind_of(std.path.join(real, "pyvenv.cfg")) is .Some(_)
+        if class == "hidden" || venv { continue }
+        let to = std.path.join(r.path, path)
+        // A folder belongs beside its project, which this revision may not have.
+        if dir && class == "source" && kind_of(std.path.parent(to) ?? "") is .None { continue }
+        if kind_of(to) is .Some(_) { continue }
+        make_above(r.path, path, mut made)?
+        // `local` on a package folder is what it gets anyway.
+        let asked = deciding(r.rules, path, dir) is .Some(_)
+        if asked && class == "cache" {
+            link(real, to)?
+            out.live.push(path.clone())
+        } else if r.lazy && !(class == "local" && frozen(r.source)?) {
+            out.borrowed.push(Borrow { path: path.clone(), from: real.clone(), hide: hiding || !package })
+        } else {
+            clone(real, to)?
+            if hiding || !package { hide(r, path)? }
+        }
+        out.count += 1
+    }
+    for given in w.with {
+        let path = inside_path(given, "--with")?
+        if kind_of(std.path.join(r.source, path)) is .None { fail Refused { why: "--with $given: not in ${r.source}" } }
+        if class_of(r.rules, path, false) == "hidden" { fail Refused { why: "--with cannot bring $given" } }
+        if kind_of(std.path.join(r.path, path)) is .Some(_) { continue }
+        make_above(r.path, path, mut made)?
+        if r.lazy {
+            if !([b.path.clone() for b in out.borrowed if b.path == path]).is_empty() { continue }
+            out.borrowed.push(Borrow { path: path.clone(), from: std.path.join(r.source, path), hide: true })
+        } else {
+            clone(std.path.join(r.source, path), std.path.join(r.path, path))?
+            hide(r, path)?
+        }
+        out.count += 1
+    }
+    for given in w.take {
+        let take = take_of(r.source, given)?
+        let path = take.path.clone()
+        if take.version {
+            make_above(r.path, path, mut made)?
+            p.take_version(r, from, take)?
+            out.count += 1
+            continue
+        }
+        if is_secret(take.source) { fail Refused { why: "--take cannot bring a secret: ${take.source}" } }
+        let to = std.path.join(r.path, path)
+        if kind_of(to) is .Some(had) {
+            // What `--with` brought along may be replaced: it is ignored by Git.
+            let brought = false
+            for x in w.with { if path.starts_with("${std.text.trim_matches(x, "/")}/") { brought = true } }
+            if had is .Dir || !brought { fail Refused { why: "--take $given: the checkout has $path already" } }
+            if (try std.sys.Fs.remove(to)) is .Err(_) { fail Refused { why: "--take $given: cannot replace $path" } }
+        }
+        make_above(r.path, path, mut made)?
+        clone(take.source, std.path.join(r.path, path))?
+        hide(r, path)?
+        out.count += 1
+    }
+    out
+}
+
+/// A path that stays inside the checkout.
+pub fn inside_path(given: str, option: str) -> str fails { Refused } {
+    let path = std.text.trim_matches(given, "/")
+    if path.is_empty() || has_part(path, "..") || has_part(path, ".git") || is_secret(path) { fail Refused { why: "$option cannot bring $given" } }
+    path
+}
+
+/// Takes the secrets and hidden paths out of a folder that was copied whole.
+pub fn hide(r: Record, path: str) needs { Disk } fails { Refused } {
+    let full = std.path.join(r.path, path)
+    let kind = kind_of(full) ?? return
+    if class_of(r.rules, path, kind is .Dir) == "hidden" {
+        let gone = if kind is .Dir { try std.sys.Fs.remove_tree(full) } else { try std.sys.Fs.remove(full) }
+        if gone is .Err(_) { fail Refused { why: "cannot keep $path out of the checkout" } }
+        return
+    }
+    if !(kind is .Dir) { return }
+    let listed = try std.sys.Fs.list(full)
+    if listed is .Ok(entries) { for e in entries { hide(r, "$path/${e.name}")? } } else { fail Refused { why: "cannot read $full" } }
+}
+
+priv fn link(target: str, at: str) needs { Disk } fails { Refused } {
+    try { std.sys.Fs.symlink(target, at)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot link $at: ${kind.message()}" } }
+}

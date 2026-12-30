@@ -1,0 +1,56 @@
+namespace agent
+
+// An example call for each tool, shown by `render-system --tool-prompts`. The
+// model is not sent them.
+
+priv const START_EXAMPLES: [(str, str); 30] = [
+    ("bash", r#"{"command":"npm test","timeout_seconds":120}"#),
+    ("read", r#"{"path":"src/main.rs","from":40,"lines":60}"#),
+    ("edit", r#"{"input":"[src/main.rs#1a2b]\nPUT 4.=4:\n+    println!(\"hello\");"}"#),
+    ("write", r#"{"path":"notes.txt","content":"first line\n"}"#),
+    ("apply_patch", r#"{"input":"*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch"}"#),
+    ("code_search", r#"{"query":"where the session is saved","limit":10}"#),
+    ("code_grep", r#"{"pattern":"fn main","path":"src"}"#),
+    ("papercut", r#"{"summary":"npm test hangs on a fresh clone","category":"broken-tool"}"#),
+    ("glob", r#"{"path":"src/**/*.rs","newest":true}"#),
+    ("conflicts", r#"{"path":"src/main.rs","at":1,"take":"ours"}"#),
+    ("job", r#"{"action":"output","name":"server"}"#),
+    ("eval", r#"{"language":"py","code":"total = sum(range(10))\nprint(total)"}"#),
+    ("todo", r#"{"op":"done","task":"Add the test"}"#),
+    ("wait", r#"{}"#),
+    ("context_notes", r#"{"text":"Tests run with npm test."}"#),
+    ("skill", r#"{"name":"release"}"#),
+    ("lsp", r#"{"action":"references","path":"src/main.rs","symbol":"parse","line":12}"#),
+    ("debug", r#"{"action":"start","program":"./app","args":["--port","0"]}"#),
+    ("ast_grep", r#"{"pat":"console.log($$$A)","path":"src","lang":"js"}"#),
+    ("ast_edit", r#"{"ops":[{"pat":"var $N = $V","out":"let $N = $V"}],"paths":["src"]}"#),
+    ("resolve", r#"{"reason":"Only the three intended calls change."}"#),
+    ("reject", r#"{"reason":"It also matches the test fixtures."}"#),
+    ("memory", r#"{"action":"keep","text":"The release branch is release/v2."}"#),
+    ("make_speech", r#"{"text":"The build is done.","path":"done.wav"}"#),
+    ("dsm", r#"{"action":"list","path":"App.ipa"}"#),
+    ("ask", r#"{"question":"Which database?","choices":["sqlite","postgres"]}"#),
+    ("find", r#"{"query":"retry a failed request","grep_keywords":["retry","backoff"]}"#),
+    ("browser", r#"{"action":"open","url":"https://example.com"}"#),
+    ("computer", r#"{"action":"screenshot"}"#),
+    ("github", r#"{"op":"search_issues","repo":"owner/name"}"#),
+]
+
+/// The example of a tool, or nothing where it does not fit the schema the tool
+/// has now, as after a change of edit mode.
+pub fn start_example(name: str, schema: std.json.Value) -> str {
+    for (tool, call) in START_EXAMPLES {
+        if tool != name { continue }
+        let given = std.json.Value.parse(call) ?? std.json.Value.Null
+        for need in parts_of(dig(schema, ["required"])) {
+            if dig(given, [need.as_str() ?? ""]).is_null() { return "" }
+        }
+        let fields: Vec<str> = []
+        match given { .Object { keys, .. } => for k in 0..keys.len() { fields.push(keys[k].clone()) }, _ => {} }
+        for key in fields {
+            if dig(schema, ["properties", key.clone()]).is_null() { return "" }
+        }
+        return call.clone()
+    }
+    ""
+}

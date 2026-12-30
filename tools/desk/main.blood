@@ -16,23 +16,35 @@ priv enum Command {
     Find { @cli.Command(positional: true) words: str },
 }
 
-priv fn window(me: str) -> u8 needs { Desk, ui.WindowHost } {
+priv fn window(me: str, daemon: bool) -> u8 needs { Desk, ui.WindowHost } {
     let s = State { board: load_board(), at: when_read(load_board()), me: me.clone() }
+    // Even Runner.open_headless needs a native surface. Without a window host,
+    // a daemon still runs the same board polling handler on the system clock.
+    if daemon && ui.host_capabilities().is_empty() {
+        while true {
+            std.sys.Clock.sleep(std.time.millis(500))
+            on(mut s, .Poll)
+        }
+    }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     while r.next(mut s, |_s, mut sh| {
         sh.window(ui.app.MAIN, "Company OS", 860.0, 720.0)
         // The first one starts the first reading.
         sh.every("poll", std.time.millis(500), .Poll)
-    }, |_w, s, mut v| { draw(s, mut v) }, |mut s, move msg, mut _cmds| { on(mut s, move msg) }) {}
+    }, |_w, s, mut v| { draw(s, mut v) }, |mut s, move msg, mut _cmds| { on(mut s, move msg) }) {
+        if r.open_error_count() > 0 { return 2 }
+    }
     if r.open_error_count() > 0 { 2 } else { 0 }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "desk" }
     let words = std.os.args()
-    // The toolkit reads these two itself: draw to a picture, or run unseen. Both are for tests.
-    if words.len() == 0 || words[0] == "--headless-render" || words[0] == "--headless-daemon" { return provide { ui.WindowHost } { window(me) } }
+    let mode = words.get(0u64) ?? ""
+    if words.len() == 0 || mode == "--headless-render" || mode == "--headless-daemon" {
+        return provide { ui.WindowHost } { window(me, mode == "--headless-daemon") }
+    }
     try {
         match cli.parse<Cli>(words)?.command {
             .Read { json, save } => {

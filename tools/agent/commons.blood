@@ -1,0 +1,325 @@
+namespace agent
+
+// One MCP server for all chats in a folder. A keeper runs beside them: it starts
+// the server with the first who comes, passes on what each of them asks, and
+// ends it when the last of their chats is gone.
+
+pub fn commons() -> str needs { std.sys.Env } { std.path.join(rooms_folder(), "mcp") }
+
+/// The servers of a chat, with those that are programs behind a keeper. What
+/// they are started with is kept where no tool reads.
+pub fn in_common(all: str, root: str, me: str, owner: i32) -> str needs { Machine } fails { Failed } {
+    let v = std.json.Value.parse(all) ?? return all.clone()
+    let set = settings(root, "")?
+    if !((set.value("mcp", "shared") ?? std.json.Value.Null).as_bool() ?? true) { return all.clone() }
+    let out: Vec<str> = []
+    for name in names_in(dig(v, ["mcpServers"])) {
+        let s = dig(v, ["mcpServers", name.clone()])
+        if start_mcp_replaced(root, text_at(s, "command")) { continue }
+        if text_at(s, "command").is_empty() || (dig(s, ["disabled"]).as_bool() ?? false) || !(dig(s, ["shared"]).as_bool() ?? true) {
+            out.push("${std.json.encode(name)}:${s.encode()}")
+            continue
+        }
+        // A server that says where it runs is the same one for every project.
+        let dir = if text_at(s, "cwd").is_empty() { root.clone() } else { text_at(s, "cwd") }
+        let spec = "{\"dir\":${std.json.encode(dir)},\"server\":${s.encode()}}"
+        let key = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(spec)))[0..24].clone()
+        let folder = std.path.join(commons(), key)
+        try {
+            std.sys.Fs.make_dir_all(commons())?
+            if !(std.sys.Fs.exists(folder) ?? false) { std.sys.Fs.create_dir_mode(folder, 448)? }
+            // Not part of the key: changing it does not make another server.
+            let idle = (set.value("mcp", "idleStopMinutes") ?? std.json.Value.Null).as_f64() ?? 5.0
+            std.sys.Fs.write_atomic(std.path.join(folder, "spec.json"), changed(std.json.Value.parse(spec) ?? std.json.Value.Null, "idle", .Some("$idle")))?
+            std.sys.Fs.write_atomic(std.path.join(folder, "chat-$owner"), "")?
+        } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+        out.push("${std.json.encode(name)}:{\"command\":${std.json.encode(me)},\"args\":[\"mcp-share\",\"$key\"]}")
+    }
+    "{\"mcpServers\":{${std.text.join(out, ",")}}}"
+}
+
+/// Keeps the servers of a chat in its folder: as they were given, and as the
+/// tools reach them. Without new ones, those it had.
+pub fn keep_chat_servers(desk: str, all: Option<str>, root: str, me: str) needs { Machine } fails { Failed } {
+    let (plain_file, file) = (std.path.join(desk, "servers.json"), std.path.join(desk, "mcp.json"))
+    let have = match all { .Some(x) => x.clone(), .None => file_text(plain_file) ?? return }
+    try {
+        if have.is_empty() { for f in [plain_file, file] { let _ = try std.sys.Fs.remove(f) }; return }
+        std.sys.Fs.write_atomic(plain_file, have)?
+        std.sys.Fs.write_atomic(file, in_common(have, root, me, Posix.pid())?)?
+    } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot write $path: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+}
+
+/// Whether one of the chats it is for still runs.
+priv fn wanted_still(folder: str) -> bool needs { Machine } {
+    let any = false
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if !e.name.starts_with("chat-") { continue }
+        if Posix.alive((std.num.parse_i64(e.name[5..e.name.len()]) ?? 0).to_i32()) { any = true } else { let _ = try std.sys.Fs.remove(std.path.join(folder, e.name)) }
+    }
+    any
+}
+
+priv fn reach_keeper(folder: str) -> Option<i32> needs { Machine, std.sys.Net } {
+    let at = std.text.split(std.text.trim(file_text(std.path.join(folder, "at")) ?? return .None), " ")
+    if at.len() != 3 || !Posix.alive((std.num.parse_i64(at[2]) ?? 0).to_i32()) { return .None }
+    let sock = dialled("127.0.0.1", (std.num.parse_u64(at[0]) ?? 0).to_u16()) ?? return .None
+    if !give_all(sock, "${at[1]}\n") { shut(sock); return .None }
+    .Some(sock)
+}
+
+/// Sends all of it, however long that takes; false if they are gone.
+priv fn give_all(sock: i32, text: str) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(std.bytes.of_str(text))
+    let from: u64 = 0
+    while from < b.len() {
+        let n = gave(sock, b, from) ?? return false
+        from += n
+        if n == 0 { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    true
+}
+
+/// `agent mcp-share KEY`: to whoever starts it, this is the server.
+pub fn share_server(key: str, keep: bool, me: str) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+    if key.is_empty() || !room_name(key) { fail Failed { why: "there is no such server" } }
+    let folder = std.path.join(commons(), key)
+    if keep { return keep_server(folder)? }
+    let sock: i32 = -1
+    if reach_keeper(folder) is .Some(s) { sock = s } else {
+        let lock = hold_lock("mcp-$key", 20)?
+        let went = try begin_keeper(folder, key, me)
+        let _ = try std.sys.Fs.remove_tree(lock)
+        sock = went?
+    }
+    let other = Posix.copy()
+    if other == 0 {
+        let got = std.bytes.Bytes.new()
+        while true {
+            match came(sock, mut got) {
+                .Some => { std.sys.Stdio.write_out(std.text.from_utf8_lossy(got.view_range(0, whole_lines(got))))?; let n = whole_lines(got); got.consume(n) },
+                .End => break,
+                .Nothing => std.sys.Clock.sleep(std.time.millis(2)),
+            }
+        }
+        // They waited for an answer that will not come.
+        let _ = Posix.kill(Posix.parent(), 15)
+        std.sys.Process.exit(0)
+    }
+    let said = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut said) ?? 0) > 0 {
+        let n = whole_lines(said)
+        if n == 0 { continue }
+        if !give_all(sock, std.text.from_utf8_lossy(said.view_range(0, n))) { break }
+        said.consume(n)
+    }
+    let _ = Posix.kill(other, 15)
+    shut(sock)
+    0
+}
+
+/// How many bytes make whole lines.
+priv fn whole_lines(b: std.bytes.Bytes) -> u64 {
+    let n = b.len()
+    while n > 0 && b.view_of()[n - 1] != 10 { n -= 1 }
+    n
+}
+
+priv fn begin_keeper(folder: str, key: str, me: str) -> i32 needs { Serving } fails { Failed } {
+    // Somebody may have done it while we waited.
+    if reach_keeper(folder) is .Some(s) { return s }
+    let _ = try std.sys.Fs.remove(std.path.join(folder, "at"))
+    let _ = try std.sys.Fs.remove(std.path.join(folder, "trouble"))
+    let cmd = std.sys.command(me)
+    for a in ["mcp-share", key.clone(), "--keep"] { std.sys.arg(mut cmd, a) }
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })
+    match move made {
+        .Err(e) => fail Failed { why: "cannot start its keeper: ${e.kind.message()}" },
+        .Ok(child) => match child.detach() { .Ok(_) => {}, .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot start its keeper" } } },
+    }
+    let until = std.sys.Clock.wall().ns + 15_000_000_000
+    while std.sys.Clock.wall().ns < until {
+        if reach_keeper(folder) is .Some(s) { return s }
+        if file_text(std.path.join(folder, "trouble")) is .Some(why) { fail Failed { why } }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail Failed { why: "its keeper did not start" }
+}
+
+/// Someone who uses the server.
+priv struct Guest3 { sock: i32, got: std.bytes.Bytes = std.bytes.Bytes.new(), out: std.bytes.Bytes = std.bytes.Bytes.new(), let_in: bool = false, gone: bool = false, since: i64 }
+/// A question on its way: whose it is, and what they call it.
+priv struct Pending { ours: u64, guest: i32, theirs: str, greeting: bool = false }
+
+priv struct Common { word: str, guests: Vec<Guest3> = [], pending: Vec<Pending> = [], next: u64 = 0, to: std.bytes.Bytes = std.bytes.Bytes.new(), hello: str = "", greeted: bool = false, told: bool = false, early: Vec<(i32, str)> = [] }
+
+priv fn keep_server(folder: str) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+    std.sys.Process.ignore_sigpipe()
+    let trouble = std.path.join(folder, "trouble")
+    let spec = std.json.Value.parse(file_text(std.path.join(folder, "spec.json")) ?? "") ?? fail Failed { why: "no server" }
+    let s = std.json.decode<Server>(dig(spec, ["server"]).encode()) ?? { std.sys.Fs.write_atomic(trouble, "its settings are not understood")?; return 1 }
+    let cmd = std.sys.command(s.command)
+    for a in s.args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, text_at(spec, "dir"))
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars() { if !s.env.contains(pair.0) { env.push("${pair.0}=${pair.1}") } }
+    for key in s.env.keys() { env.push("$key=${s.env.get(key) ?? ""}") }
+    cmd.env = .Some(env)
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+    let port = std.sys.Net.local_port(door) ?? 0u16
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
+    match move made {
+        .Err(e) => { std.sys.Net.close_quiet(move door); std.sys.Fs.write_atomic(trouble, "${s.command}: ${e.kind.message()}")?; 1 },
+        .Ok(child) => {
+            let c = Common { word: std.enc.hex_str(std.sys.Random.bytes(16) ?? []) }
+            let raw = loose(move door)
+            let went = try { std.sys.Fs.write_atomic(std.path.join(folder, "at"), "$port ${c.word} ${Posix.pid()}")?; c.run_for(folder, raw, mut child, dig(spec, ["idle"]).as_f64() ?? 0.0)? } catch { std.sys.IoError { kind, .. } => kind.message() }
+            for g in c.guests { shut(g.sock) }
+            shut(raw)
+            // It may put its things in order first.
+            child.close_stdin()
+            let _ = try child.wait_within(3_000_000_000)
+            child.abort()
+            let _ = try std.sys.Fs.remove(std.path.join(folder, "at"))
+            if went.is_empty() { let _ = try std.sys.Fs.remove_tree(folder) }
+            0
+        },
+    }
+}
+
+/// Passes on until nobody is left (then it says nothing), or the server ends.
+priv fn Common.run_for(mut c: Common, folder: str, door: i32, mut child: std.sys.IoChild, idle: f64) -> str needs { Serving } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let look = std.sys.Clock.wall().ns + 5_000_000_000
+    let used = std.sys.Clock.wall().ns
+    while true {
+        let moved = false
+        let fd = std.os.from_raw(door)
+        let new = try std.sys.Net.accept_nonblocking(fd)
+        let _ = std.os.into_raw(move fd)
+        match move new { .Ok(l) => { c.guests.push(Guest3 { sock: loose(move l), since: std.sys.Clock.wall().ns }); moved = true }, .Err(_) => {} }
+        for k in 0..c.guests.len() { if c.hears_guest(k) { moved = true } }
+        if c.to.len() > 0 {
+            let n = try child.write_some(c.to.view_of())
+            if n is .Ok(x) { if x > 0 { c.to.consume(x); moved = true } }
+        }
+        let n = try child.read_stdout_within(mut got, if moved { 0 } else { 3_000_000 })
+        if n is .Ok(x) {
+            if x == 0 { return "it has ended" }
+            let end = whole_lines(got)
+            for line in std.text.lines(std.text.from_utf8_lossy(got.view_range(0, end))) { start_mcp_heard(folder, line); c.hears_server(line) }
+            got.consume(end)
+        }
+        let _ = try child.read_stderr_within(mut err, 0)
+        if err.len() > 8_000 { err.consume(err.len() - 8_000) }
+        let i = c.guests.len()
+        while i > 0 {
+            i -= 1
+            if c.guests[i].out.len() > 0 {
+                let sent = gave(c.guests[i].sock, c.guests[i].out, 0) ?? { c.guests[i].gone = true; 0 }
+                if sent > 0 { c.guests[i].out.consume(sent) }
+            }
+            if !c.guests[i].gone { continue }
+            let sock = c.guests[i].sock
+            // What they asked for and did not get need not go on.
+            for p in c.pending { if p.guest == sock && !p.greeting { c.tell("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":${p.ours}}}") } }
+            let left = [ if p.guest == sock { Pending { guest: -1, ..p.clone() } } else { p.clone() } for p in c.pending ]
+            c.pending = left
+            shut(sock)
+            let _ = try c.guests.remove(i)
+        }
+        let now = std.sys.Clock.wall().ns
+        if now > look {
+            look = now + 1_000_000_000
+            let done = try child.try_wait()
+            if done is .Ok(.Some(_)) { return "it has ended" }
+            if c.guests.is_empty() && !wanted_still(folder) { return "" }
+            // Stopped when unused; its settings stay, so the next who asks starts it.
+            if !c.guests.is_empty() { used = now } else if idle > 0.0 && (now - used).to_f64() > idle * 60_000_000_000.0 { return "idle" }
+        }
+    }
+    ""
+}
+
+priv fn Common.tell(mut c: Common, line: str) { c.to.push_bytes(std.bytes.of_str("$line\n")) }
+
+priv fn Common.answers(mut c: Common, sock: i32, line: str) {
+    for g in mut c.guests { if g.sock == sock { g.out.push_bytes(std.bytes.of_str("$line\n")) } }
+}
+
+priv fn Common.hears_guest(mut c: Common, k: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let said = came(c.guests[k].sock, mut c.guests[k].got)
+    if said is .End { c.guests[k].gone = true; return true }
+    if said is .Nothing {
+        if !c.guests[k].let_in && std.sys.Clock.wall().ns - c.guests[k].since > 10_000_000_000 { c.guests[k].gone = true }
+        return false
+    }
+    let end = whole_lines(c.guests[k].got)
+    let text = std.text.from_utf8_lossy(c.guests[k].got.view_range(0, end))
+    c.guests[k].got.consume(end)
+    if c.guests[k].got.len() > MOST_OUTPUT { c.guests[k].gone = true }
+    for line in std.text.lines(text) {
+        if !c.guests[k].let_in {
+            if !same_secret(line, c.word) { c.guests[k].gone = true; return true }
+            c.guests[k].let_in = true
+            continue
+        }
+        c.passes(c.guests[k].sock, line)
+    }
+    true
+}
+
+/// A line of a guest, with their numbers for ours.
+priv fn Common.passes(mut c: Common, sock: i32, line: str) {
+    let v = std.json.Value.parse(line) ?? return
+    let method = text_at(v, "method")
+    let id = v.get("id") ?? std.json.Value.Null
+    if method.is_empty() { return }
+    if method == "initialize" {
+        // It is greeted once; who comes later hears what it said then.
+        if !c.hello.is_empty() { c.answers(sock, "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},${c.hello}}"); return }
+        if c.greeted { c.early.push((sock, id.encode())); return }
+        c.greeted = true
+    }
+    if id is .Null {
+        if method == "notifications/initialized" { if c.told { return }; c.told = true }
+        if method == "notifications/cancelled" {
+            let which = dig(v, ["params", "requestId"]).encode()
+            let ours: u64 = 0
+            for p in c.pending { if p.guest == sock && p.theirs == which { ours = p.ours } }
+            if ours == 0 { return }
+            c.tell(changed(v, "params", .Some(changed(dig(v, ["params"]), "requestId", .Some("$ours")))))
+            return
+        }
+        c.tell(v.encode())
+        return
+    }
+    c.next += 1
+    c.pending.push(Pending { ours: c.next, guest: sock, theirs: id.encode(), greeting: method == "initialize" })
+    c.tell(changed(v, "id", .Some("${c.next}")))
+}
+
+/// A line of the server: an answer for one, a question, or news for all.
+priv fn Common.hears_server(mut c: Common, line: str) {
+    let v = std.json.Value.parse(line) ?? return
+    let id = v.get("id") ?? std.json.Value.Null
+    if !text_at(v, "method").is_empty() {
+        if id is .Null { for k in 0..c.guests.len() { if c.guests[k].let_in { c.answers(c.guests[k].sock, line) } }; return }
+        c.tell("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},${if text_at(v, "method") == "ping" { "\"result\":{}" } else { "\"error\":{\"code\":-32601,\"message\":\"method not found\"}" }}}")
+        return
+    }
+    let n = id.as_u64() ?? return
+    let k = std.Vec.find_index(c.pending) { p => p.ours == n } ?? return
+    let p = c.pending[k].clone()
+    let _ = try c.pending.remove(k)
+    if p.greeting {
+        let failed = (v.get("result") ?? std.json.Value.Null) is .Null
+        let hello = if failed { "\"error\":${(v.get("error") ?? std.json.Value.Null).encode()}" } else { "\"result\":${(v.get("result") ?? std.json.Value.Null).encode()}" }
+        for e in c.early.clone() { c.answers(e.0, "{\"jsonrpc\":\"2.0\",\"id\":${e.1},$hello}") }
+        c.early = []
+        if failed { c.greeted = false } else { c.hello = hello }
+    }
+    if p.guest >= 0 { c.answers(p.guest, changed(v, "id", .Some(p.theirs.clone()))) }
+}

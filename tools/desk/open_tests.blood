@@ -33,6 +33,13 @@ fn issue_chat() needs { std.sys.Host } {
     assert s.start_agent(TITLE, "").run.is_empty()
     let agent = s.start_agent("--dir / $TITLE", "npm test && true")
     assert std.text.join(agent.run, "\n") == "code-agent\nrun\n--dir\n$dir\n--check\nnpm test && true\n--\n--dir / $TITLE"
+    s.bterm = s.tern.clone()
+    assert (try s.terminal(agent.run)) is .Ok(_)
+    assert (std.sys.Fs.read_text("$dir/words") ?? "") == "ctl\nnew\ntab\n--cwd\n$dir\n--keep-open\n--\n${std.text.join(agent.run, "\n")}\n"
+    // An installed terminal may have no running window.
+    s.bterm = "/usr/bin/false"
+    assert (try s.terminal(chat.run)) is .Ok(_)
+    assert (std.sys.Fs.read_text("$dir/words") ?? "").starts_with("new\ntab\n--cwd\n$dir\n")
     assert !(std.sys.Fs.exists("$dir/ran") ?? true)
 }
 

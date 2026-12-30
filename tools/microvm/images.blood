@@ -1,0 +1,528 @@
+/// Systems to start machines from: pulled from a registry as a container image,
+/// or built with a recipe (`recipe.blood`). Each is an ext4 disk and how its
+/// commands are to run.
+namespace microvm
+
+@derive(std.Json)
+pub struct Image {
+    /// Where it came from.
+    pub of: str = ""
+    /// The same key, the same contents.
+    pub key: str = ""
+    pub env: Vec<str> = []
+    pub folder: str = ""
+    pub user: str = ""
+    pub entry: Vec<str> = []
+    pub command: Vec<str> = []
+    /// It has a partition table and starts from a firmware.
+    pub uefi: bool = false
+}
+
+priv fn images() -> str needs { std.sys.Env } { std.path.join(main_home(), "images") }
+priv fn steps() -> str needs { std.sys.Env } { std.path.join(main_home(), "steps") }
+
+priv fn image_in(dir: str) -> Option<Image> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "about.json"))
+    let .Some(text) = read else { return .None }
+    let made = try std.json.decode<Image>(text)
+    match made { .Ok(i) => .Some(i.clone()), .Err(_) => .None }
+}
+
+// Registries --------------------------------------------------------------------
+
+pub struct Ref { pub host: str, pub path: str, pub tag: str }
+
+/// NAME[:TAG], USER/NAME, HOST/PATH:TAG or with @sha256:…; without a host it is
+/// Docker Hub's.
+pub fn ref_of(text: str) -> Option<Ref> {
+    for b in std.bytes.of_str(text) { if !std.text.is_ascii_alnum(b) && !std.text.contains("./:-_@", std.text.from_utf8_lossy([b])) { return .None } }
+    let host = "registry-1.docker.io"
+    let rest = text.clone()
+    if (try std.text.split_once(text, "/")) is .Ok(p) {
+        if std.text.contains(p.before, ".") || std.text.contains(p.before, ":") || p.before == "localhost" { host = if p.before == "docker.io" { host } else { p.before.clone() }; rest = p.after.clone() }
+    }
+    let tag = "latest"
+    if (try std.text.split_once(rest, "@")) is .Ok(p) { tag = p.after.clone(); rest = p.before.clone() }
+    if (try std.text.rfind(rest, ":")) is .Ok(at) { if tag == "latest" { tag = rest[at + 1..rest.len()].clone() }; rest = rest[0..at].clone() }
+    if rest.is_empty() || tag.is_empty() || std.text.contains(rest, "..") { return .None }
+    if host == "registry-1.docker.io" && !std.text.contains(rest, "/") { rest = "library/$rest" }
+    .Some(Ref { host, path: rest, tag })
+}
+
+/// The name an image gets by itself: `node:22` becomes `node-22`.
+pub fn name_from(text: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(std.text.lower(text)) { out.push(if std.text.is_ascii_alnum(b) { b } else { 45u8 }) }
+    let whole = std.text.from_utf8_lossy(out.view_of())
+    if whole.len() <= 40 { whole } else { "${whole[0..31]}-${hash_of(text)[0..8]}" }
+}
+
+priv fn hash_of(text: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(text))
+    hex_end(h)
+}
+
+priv fn hex_end(h: std.crypto.Sha256) -> str {
+    let out: Vec<u8> = zeros(32)
+    h.finish_into(mut out)
+    std.text.to_hex(out)
+}
+
+priv fn hash_into(mut h: std.crypto.Sha256, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while true {
+        let b = piece_of(path, at, 1_048_576)?
+        if b.len() == 0 { return }
+        h.update(b.view_of())
+        at += b.len()
+    }
+}
+
+@derive(std.Json)
+priv struct Item { mediaType: str = "", digest: str = "", size: u64 = 0, platform: Platform = Platform {} }
+@derive(std.Json)
+priv struct Platform { architecture: str = "", os: str = "", variant: str = "" }
+@derive(std.Json)
+priv struct Manifest { manifests: Vec<Item> = [], config: Item = Item {}, layers: Vec<Item> = [] }
+@derive(std.Json)
+priv struct Settings { config: Setting = Setting {} }
+@derive(std.Json)
+priv struct Setting { Env: Option<Vec<str>> = .None, WorkingDir: str = "", User: str = "", Entrypoint: Option<Vec<str>> = .None, Cmd: Option<Vec<str>> = .None }
+@derive(std.Json)
+priv struct Token { token: str = "", access_token: str = "" }
+
+priv struct Registry { at: Ref, work: str, login: str = "", leave: str = "", asked: bool = false }
+
+/// Fetches into a file and says the status. A registry may send us on: each
+/// place is looked at before it is asked, and leave to read stays with the one
+/// it was for.
+priv fn fetch(url: str, header: str, accept: str, to: str, about: str) -> u64 needs { Stay } fails { Refused } {
+    let at = url.clone()
+    let leave = header.clone()
+    for _ in 0..10u64 {
+        let code = fetch_one(at, leave, accept, to, about)?
+        if !sends_on(code) { return code }
+        let next = next_place(at, sent_to(about))?
+        if !next.1 { leave = "" }
+        at = next.0.clone()
+    }
+    fail Refused { why: "$url sends on too many times" }
+}
+
+priv fn sends_on(code: u64) -> bool { code == 301u64 || code == 302u64 || code == 303u64 || code == 307u64 || code == 308u64 }
+
+/// The address that `at` sends on to, and whether it is at the same place, so
+/// that the leave to read may go with it.
+priv fn next_place(at: str, said: str) -> (str, bool) fails { Refused } {
+    let next = said.clone()
+    let scheme = if at.starts_with("https://") { "https" } else { "http" }
+    let after = std.text.split_once(at, "://") ?? fail Refused { why: "$at is not an address" }
+    let origin = "$scheme://${(std.text.split_once(after.after, "/") ?? std.text.Pair { before: after.after.clone(), after: "" }).before}"
+    if next.starts_with("//") { next = "$scheme:$next" } else if next.starts_with("/") { next = "$origin$next" }
+    if !(next.starts_with("https://") || (scheme == "http" && next.starts_with("http://"))) { fail Refused { why: "$at sends on to an address that is not $scheme" } }
+    let same = next.starts_with("$origin/")
+    (next, same)
+}
+
+/// Where the last answer says to go instead.
+priv fn sent_to(about: str) -> str needs { std.sys.Fs } {
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(about)
+    let .Some(head) = read else { return "" }
+    let out = ""
+    for l in std.text.split(std.text.from_utf8_lossy(head.view_of()), "\n") { if std.text.lower(l).starts_with("location:") { out = std.text.trim(l[9..l.len()].clone()) } }
+    out
+}
+
+/// One request. The leave to read goes in on the input, as other programs can
+/// see a command's words.
+priv fn fetch_one(url: str, header: str, accept: str, to: str, about: str) -> u64 needs { Stay } fails { Refused } {
+    // It is written into curl's settings, where a quote or a new line would let
+    // whoever chose it give curl more to do.
+    for b in std.bytes.of_str(header) { if b < 32u8 || b == 34u8 || b == 92u8 { fail Refused { why: "the registry's token is not one" } } }
+    let held = outward(url)?
+    let cmd = std.sys.command("/usr/bin/curl")
+    let local = url.starts_with("http://")
+    for a in ["-sSg", "--retry", "5", "--retry-max-time", "60", "--proto", if local { "=http" } else { "=https" }, "-K", "-", "-D", about.clone(), "-o", to.clone(), "-w", "%{http_code}", "-H", "Accept: $accept"] { std.sys.arg(mut cmd, a) }
+    for a in held { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, url.clone())
+    let ran: Option<std.sys.Output> = try with_input(cmd, if header.is_empty() { "" } else { "header = \"Authorization: $header\"\n" })
+    let .Some(o) = ran else { fail Refused { why: "cannot run curl" } }
+    if !(o.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot fetch $url: ${std.text.trim(o.stderr)}" } }
+    std.num.parse_u64(std.text.trim(o.stdout)) ?? 0
+}
+
+priv fn with_input(cmd: std.sys.Command, input: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let _ = try child.write_all(std.bytes.of_str(input))
+    child.close_stdin()
+    child.close()?
+}
+
+/// What `docker login` keeps in its settings for a registry, if it is there in
+/// plain. It is the operator's, so a team's builds do not use it.
+priv fn login_for(host: str) -> str needs { Stay } {
+    if home() != main_home() { return "" }
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(std.sys.Env.var("HOME") ?? "", ".docker/config.json"))
+    let .Some(text) = read else { return "" }
+    let all = std.json.Value.parse(text) ?? std.json.Value.Null
+    let name = if host == "registry-1.docker.io" { "https://index.docker.io/v1/" } else { host }
+    let one = (all.get("auths") ?? std.json.Value.Null).get(name) ?? std.json.Value.Null
+    (one.get("auth") ?? std.json.Value.Null).as_str() ?? ""
+}
+
+/// key="value" in the header with which a registry asks for a token.
+priv fn part_of(header: str, key: str) -> str {
+    let p = std.text.split_once(header, "$key=\"") ?? return ""
+    (std.text.split_once(p.after, "\"") ?? return "").before
+}
+
+priv fn get(mut r: Registry, what: str, accept: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let scheme = if r.at.host.starts_with("localhost") || r.at.host.starts_with("127.0.0.1") { "http" } else { "https" }
+    let url = "$scheme://${r.at.host}/v2/${r.at.path}/$what"
+    let about = std.path.join(r.work, "headers")
+    let code = fetch(url, r.leave, accept, to, about)?
+    if code == 401 && !r.asked {
+        r.asked = true
+        let ask = ""
+        for l in std.text.split(std.text.from_utf8_lossy(std.sys.Fs.read(about)?.view_of()), "\n") { if std.text.lower(l).starts_with("www-authenticate:") { ask = l.clone() } }
+        let login = if r.login.is_empty() { login_for(r.at.host) } else { r.login.clone() }
+        let realm = part_of(ask, "realm")
+        if std.text.contains(std.text.lower(ask), "bearer") && (realm.starts_with("https://") || scheme == "http") && !std.text.contains(realm, " ") {
+            let into = std.path.join(r.work, "token")
+            let asked = part_of(ask, "scope")
+            let scope = if asked.is_empty() { "repository:${r.at.path}:pull" } else { uri_part(asked, false) }
+            let went = fetch("$realm${if std.text.contains(realm, "?") { "&" } else { "?" }}service=${uri_part(part_of(ask, "service"), false)}&scope=$scope", if login.is_empty() { "" } else { "Basic $login" }, "application/json", into, about)?
+            if went != 200 { fail Refused { why: "${r.at.host} gives no leave to read ${r.at.path} (status $went)" } }
+            let t = std.json.decode<Token>(std.sys.Fs.read_text(into) ?? "") ?? Token {}
+            std.sys.Fs.remove(into)?
+            r.leave = "Bearer ${if t.token.is_empty() { t.access_token } else { t.token }}"
+        } else if !login.is_empty() { r.leave = "Basic $login" }
+        return get(mut r, what, accept, to)?
+    }
+    if code == 429 {
+        let said = std.text.trim(std.sys.Fs.read_text(to) ?? "").clone()
+        fail Refused { why: "registry rate limit exceeded (HTTP 429) for $url: ${if said.len() > 512u64 { "" } else { said }}. Configure registry credentials or a pull-through mirror (MICROVM_MIRROR) to raise the limit" }
+    }
+    if code != 200 { fail Refused { why: if code == 404 || code == 401 { "${r.at.host} has no ${r.at.path} ($what) that can be read" } else { "${r.at.host} answers with status $code" } } }
+}
+
+priv fn manifest_of(mut r: Registry, tag: str, file: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if tag.starts_with("sha256:") { get_exactly(mut r, "manifests", tag, MANIFESTS, file)? } else { get(mut r, "manifests/$tag", MANIFESTS, file)? }
+    if std.sys.Fs.read(file)?.len() > 4194304u64 { fail Refused { why: "${r.at.host} sent a manifest larger than 4 MiB" } }
+}
+
+/// Fetches something named by its hash, and checks that.
+priv fn get_exactly(mut r: Registry, what: str, digest: str, accept: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    get(mut r, "$what/$digest", accept, to)?
+    let h = std.crypto.Sha256.new()
+    hash_into(mut h, to)?
+    if "sha256:${hex_end(h)}" != digest { fail Refused { why: "what ${r.at.host} sent for $digest is something else" } }
+}
+
+/// The layers that can be unpacked, as vibemon lists them.
+priv const LAYERS: str = "application/vnd.docker.image.rootfs.diff.tar.gzip application/vnd.docker.image.rootfs.foreign.diff.tar.gzip application/vnd.oci.image.layer.v1.tar application/vnd.oci.image.layer.v1.tar+gzip application/vnd.oci.image.layer.v1.tar+zstd application/vnd.oci.image.layer.nondistributable.v1.tar+gzip"
+
+priv const MANIFESTS: str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+
+/// As many layers come at once, as in vibemon, and as often is one asked for.
+priv const AT_ONCE: u64 = 3u64
+priv const ATTEMPTS: u64 = 6u64
+
+/// A layer on its way.
+priv struct Part { digest: str, to: str, about: str, url: str, leave: str, tries: u64 = 0, hops: u64 = 0, had: u64 = 0, here: bool = false }
+
+/// A value in curl's settings, where a quote or a new line would let whoever
+/// chose it give curl more to do.
+priv fn curl_quoted(value: str) -> str fails { Refused } {
+    for b in std.bytes.of_str(value) { if b < 32u8 || b == 34u8 || b == 92u8 { fail Refused { why: "the registry said something that is no address" } } }
+    "\"$value\""
+}
+
+/// Fetches the layers, some at once, each into `work/packed-N`. One that broke
+/// off goes on from what is here of it, and each is checked against its hash.
+priv fn get_layers(r: Registry, digests: Vec<str>, work: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let scheme = if r.at.host.starts_with("localhost") || r.at.host.starts_with("127.0.0.1") { "http" } else { "https" }
+    let parts: Vec<Part> = []
+    for i in 0..digests.len() {
+        parts.push(Part { digest: digests[i].clone(), to: std.path.join(work, "packed-$i"), about: std.path.join(work, "about-$i"), url: "$scheme://${r.at.host}/v2/${r.at.path}/blobs/${digests[i]}", leave: r.leave.clone() })
+    }
+    while true {
+        let asked: Vec<u64> = []
+        let text = ""
+        let wait: u64 = 0
+        for i in 0..parts.len() {
+            if parts[i].here { continue }
+            let p = "${if asked.is_empty() { "" } else { "next\n" }}url = ${curl_quoted(parts[i].url)?}\noutput = ${curl_quoted(parts[i].to)?}\ndump-header = ${curl_quoted(parts[i].about)?}\n"
+            p = "${p}globoff\nfail\nproto = \"=${if parts[i].url.starts_with("https://") { "https" } else { "http" }}\"\nwrite-out = \"%{urlnum} %{http_code} %{exitcode}\\n\"\nheader = \"Accept: */*\"\n"
+            if !parts[i].leave.is_empty() { p = "${p}header = ${curl_quoted("Authorization: ${parts[i].leave}")?}\n" }
+            let held = outward(parts[i].url)?
+            let k = 0u64
+            while k + 1u64 < held.len() { p = "$p${held[k][2..held[k].len()]} = ${curl_quoted(held[k + 1u64])?}\n"; k += 2u64 }
+            parts[i].had = size_of(parts[i].to)?
+            if parts[i].had > 0u64 { p = "${p}continue-at = -\n" }
+            text = "$text$p"
+            wait = std.num.max(wait, parts[i].tries)
+            asked.push(i)
+        }
+        if asked.is_empty() { break }
+        if wait > 0u64 { std.sys.Clock.sleep(std.time.millis((1000u64 << std.num.min(wait - 1u64, 5u64)).to_i64())) }
+        let cmd = std.sys.command("/usr/bin/curl")
+        for a in ["-sS", "--parallel", "--parallel-immediate", "--parallel-max", "$AT_ONCE", "-K", "-"] { std.sys.arg(mut cmd, a) }
+        let ran: Option<std.sys.Output> = try with_input(cmd, text)
+        let .Some(o) = ran else { fail Refused { why: "cannot run curl" } }
+        let answered: u64 = 0
+        for line in std.text.split(std.text.trim(o.stdout), "\n") {
+            let w: Vec<str> = []
+            for x in std.text.split(line.clone(), " ") { w.push(x.clone()) }
+            if w.len() != 3u64 { continue }
+            let n = std.num.parse_u64(w[0]) ?? asked.len()
+            if n >= asked.len() { continue }
+            let i = asked[n]
+            let code = std.num.parse_u64(w[1]) ?? 0u64
+            let went = std.num.parse_u64(w[2]) ?? 1u64
+            answered += 1u64
+            after_answer(mut parts, i, code, went)?
+        }
+        if answered == 0u64 { fail Refused { why: "cannot fetch from ${r.at.host}: ${std.text.trim(o.stderr)}" } }
+    }
+}
+
+/// What one answer of curl means for a layer: it is here, is to be asked for
+/// again or elsewhere, or cannot be had.
+priv fn after_answer(mut parts: Vec<Part>, i: u64, code: u64, went: u64) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let digest = parts[i].digest.clone()
+    if sends_on(code) {
+        parts[i].hops += 1u64
+        if parts[i].hops > 10u64 { fail Refused { why: "${parts[i].url} sends on too many times" } }
+        let next = next_place(parts[i].url, sent_to(parts[i].about))?
+        if !next.1 { parts[i].leave = "" }
+        parts[i].url = next.0.clone()
+        // What came with the answer is no part of the layer.
+        if size_of(parts[i].to)? > parts[i].had {
+            let fd = std.sys.Fs.open(parts[i].to, .ReadWriteCreate)?
+            let cut = try std.sys.Fs.truncate(fd, parts[i].had)
+            std.sys.Fs.close(move fd)?
+            cut?
+        }
+        return
+    }
+    if went == 0u64 && (code == 200u64 || code == 206u64) {
+        let h = std.crypto.Sha256.new()
+        hash_into(mut h, parts[i].to)?
+        if "sha256:${hex_end(h)}" != digest { fail Refused { why: "what the registry sent for $digest is something else" } }
+        parts[i].here = true
+        return
+    }
+    // The registry does not go on from the middle: from the start, then.
+    let again = went == 33u64 || code == 416u64
+    if again && there(parts[i].to) { std.sys.Fs.remove(parts[i].to)? }
+    let broken = went == 7u64 || went == 16u64 || went == 18u64 || went == 28u64 || went == 52u64 || went == 55u64 || went == 56u64 || went == 92u64
+    parts[i].tries += 1u64
+    if !(again || broken || code == 408u64 || code == 429u64 || code >= 500u64) || parts[i].tries >= ATTEMPTS { fail Refused { why: "the layer $digest cannot be had (status $code, curl $went)" } }
+    std.sys.Stdio.eprintln("microvm: a layer broke off (status $code, curl $went); asking again (${parts[i].tries + 1u64} of $ATTEMPTS)")
+}
+
+/// How much of a file is here.
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { if there(path) { std.sys.Fs.stat(path)?.len } else { 0u64 } }
+
+/// Whether `FROM text` is an image of a registry, and not one made here.
+pub fn from_registry(text: str) -> bool needs { Stay } {
+    let own = keyed(text)
+    if !good_name(own) { return true }
+    match image_in(std.path.join(images(), own)) { .Some(i) => i.of == text, .None => true }
+}
+
+/// Makes sure that an image is here, and says its name.
+pub fn image_named(text: str, size: u64, me: str, auth: str) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    // What a login fetches is asked for again each time, so that no one gets it
+    // without one, and is kept apart from what others name.
+    if !auth.is_empty() {
+        let name = "private-${hash_of("${home()}\n$text")[0..24]}"
+        pull(text, name, size, me, auth)?
+        return name
+    }
+    let own = keyed(text)
+    if good_name(own) && there(std.path.join(images(), own)) { return own }
+    let name = name_from(text)
+    if image_in(std.path.join(images(), name)) is .Some(i) { if i.of == text { return name } }
+    pull(text, name, size, me, "")?
+    name
+}
+
+pub fn pull(text: str, name: str, size: u64, me: str, auth: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let at = ref_of(text) ?? fail Refused { why: "$text is not the name of an image" }
+    let to = named(images(), name)?
+    if image_in(to) is .Some(i) && i.of != text { fail Refused { why: "there is an image $name already, from ${i.of}" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let login = if auth.is_empty() { "" } else { login_of(auth, work)? }
+    let r = Registry { at: at.clone(), work: work.clone(), login }
+    let file = std.path.join(work, "manifest")
+    // A mirror of Docker Hub is asked first, for what needs no login.
+    let mirror = env_of("MIRROR") ?? ""
+    let mirrored = false
+    if !mirror.is_empty() && at.host == "registry-1.docker.io" && auth.is_empty() && login_for(at.host).is_empty() {
+        r.at.host = mirror.clone()
+        let went = try { manifest_of(mut r, at.tag, file)?; true } catch {
+            Refused { why } => { std.sys.Stdio.eprintln("microvm: the mirror: $why"); false },
+            std.sys.IoError { .. } => false,
+        }
+        mirrored = went
+        if !went { r = Registry { at: at.clone(), work: work.clone() } }
+    }
+    if !mirrored { manifest_of(mut r, at.tag, file)? }
+    let m = std.json.decode<Manifest>(std.sys.Fs.read_text(file) ?? "") ?? fail Refused { why: "${at.host} sent no list of layers" }
+    if !m.manifests.is_empty() {
+        let pick = ""
+        // A plain or v8 entry wins over other variants.
+        let plain = false
+        for x in m.manifests {
+            if x.platform.os != "linux" || x.platform.architecture != "arm64" || plain { continue }
+            plain = x.platform.variant.is_empty() || x.platform.variant == "v8"
+            if plain || pick.is_empty() { pick = x.digest.clone() }
+        }
+        if pick.is_empty() { fail Refused { why: "$text has no version for 64-bit ARM Linux" } }
+        get_exactly(mut r, "manifests", pick, MANIFESTS, file)?
+        m = std.json.decode<Manifest>(std.sys.Fs.read_text(file) ?? "") ?? fail Refused { why: "${at.host} sent no list of layers" }
+    }
+    if m.config.digest.is_empty() { fail Refused { why: "$text is not an image" } }
+    for l in m.layers { if !l.mediaType.is_empty() && !std.text.split(LAYERS, " ").contains(l.mediaType) { fail Refused { why: "unsupported layer media type ${l.mediaType}" } } }
+    let about = std.path.join(work, "config")
+    get_exactly(mut r, "blobs", m.config.digest, "*/*", about)?
+    let s = std.json.decode<Settings>(std.sys.Fs.read_text(about) ?? "") ?? fail Refused { why: "the settings of $text cannot be read" }
+    let image = Image {
+        of: text.clone(), key: hash_of("$size ${m.config.digest}"), env: s.config.Env ?? [], folder: s.config.WorkingDir.clone(),
+        user: s.config.User.clone(), entry: s.config.Entrypoint ?? [], command: s.config.Cmd ?? [],
+    }
+    let digests: Vec<str> = []
+    for l in m.layers { digests.push(l.digest.clone()) }
+    get_layers(r, digests, work)?
+    let whole = std.path.join(work, "image")
+    std.sys.Fs.create_dir_mode(whole, 448)?
+    let disk = std.path.join(whole, "disk")
+    blank_disk(disk, size)?
+    let machine = "run-${std.sys.Clock.wall().ns}"
+    begin(machine, Kind { disk: disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 1024, quiet: true }, me)?
+    defer { let _ = try std.sys.Fs.remove(std.path.join(work, "layer")); quietly_stop(machine) }
+    let n: u64 = 0
+    for l in m.layers {
+        n += 1
+        std.sys.Stdio.eprintln("$text: layer $n of ${m.layers.len()}, ${l.size / 1_048_576} MiB")
+        let packed = std.path.join(work, "packed-${n - 1u64}")
+        unpack_into(machine, packed, std.path.join(work, "layer"), "/", me)?
+    }
+    keep_disk(machine, disk, me)?
+    std.sys.Fs.write_atomic(std.path.join(whole, "about.json"), std.bytes.of_str(std.json.encode(image)))?
+    place(whole, to)?
+}
+
+priv fn quietly_stop(machine: str) needs { Stay } { let _ = try { stop(machine)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false } }
+
+/// Puts a finished folder where it belongs, instead of one that is there.
+pub fn place(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if there(to) { std.sys.Fs.remove_tree(to)? }
+    std.sys.Fs.rename(from, to)?
+}
+
+/// A new folder to work in, which the caller removes.
+priv fn work_folder() -> str needs { Stay } fails { std.sys.IoError } {
+    for d in [images(), steps(), machines(), snapshots()] { if !there(d) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.make_dir_all(main_home())?; std.sys.Fs.create_dir_mode(d, 448)? } }
+    let work = std.path.join(home(), "work-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.create_dir_mode(work, 448)?
+    work
+}
+
+priv fn blank_disk(path: str, gib: u64) needs { Stay } fails { Refused, std.sys.IoError } {
+    let tool = ""
+    for t in ["/opt/homebrew/opt/e2fsprogs/sbin/mke2fs", "/usr/local/opt/e2fsprogs/sbin/mke2fs"] { if tool.is_empty() && there(t) { tool = t.clone() } }
+    if tool.is_empty() { fail Refused { why: "making a disk needs mke2fs: brew install e2fsprogs" } }
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate)?
+    let sized = try std.sys.Fs.truncate(fd, gib << 30)
+    std.sys.Fs.close(move fd)?
+    sized?
+    let cmd = std.sys.command(tool)
+    for a in ["-q", "-F", "-t", "ext4", "-m", "0", "-E", "root_owner=0:0,lazy_itable_init=1,lazy_journal_init=1", path.clone()] { std.sys.arg(mut cmd, a) }
+    let ran = with_input(cmd, "")?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "mke2fs: ${std.text.trim(ran.stderr)}" } }
+}
+
+/// Unpacks an archive, packed with gzip or zstd or not at all, in a machine.
+priv fn unpack_into(machine: str, packed: str, plain: str, to: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let head = piece_of(packed, 0, 4)?.view_of()
+    let from = packed.clone()
+    // zstd is unpacked in the machine, for which a Mac has no tool.
+    let words: Vec<str> = ["\x01unpack", to.clone()]
+    if head.len() == 4 && head[0] == 40u8 && head[1] == 181u8 { words.push("zstd") }
+    if head.len() == 4 && head[0] == 31u8 && head[1] == 139u8 {
+        let cmd = std.sys.command("/bin/sh")
+        for a in ["-c", "exec /usr/bin/gzip -dc <\"$$0\" >\"$$1\"", packed.clone(), plain.clone()] { std.sys.arg(mut cmd, a) }
+        let ran = with_input(cmd, "")?
+        if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot unpack: ${std.text.trim(ran.stderr)}" } }
+        std.sys.Fs.remove(packed)?
+        from = plain.clone()
+    }
+    let c = command_in(machine, Order { words, user: "root", folder: "/" }, me)?
+    defer { leave(c.line) }
+    let at: u64 = 0
+    while !c.over {
+        let b = piece_of(from, at, 65_536)?
+        if b.len() == 0 { break }
+        at += b.len()
+        ahead_of(mut c, 131_072)?
+        let _ = give_input(mut c, b.view_of())
+    }
+    let _ = send(c.line, IN, [])
+    while !c.over { ahead_of(mut c, 0)? }
+    std.sys.Fs.remove(from)?
+    if c.code != 0u8 { fail Refused { why: "an archive could not be unpacked" } }
+}
+
+/// Copies a machine's disk as it is now to `to`.
+pub fn keep_disk(machine: str, to: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if exec(machine, Order { words: ["\x01sync"], user: "root", folder: "/" }, false, 60u32, me)? != 0u8 { fail Refused { why: "the machine's disk could not be written" } }
+    copy_disk(machine, to)?
+}
+
+/// The copy alone, of a disk that has been written out.
+pub fn copy_disk(machine: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    whole_disk(std.path.join(machines(), machine), machine)?
+    if there(to) { std.sys.Fs.remove(to)? }
+    if !Machine.clone(std.bytes.of_str(std.path.join(std.path.join(machines(), machine), "disk")), std.bytes.of_str(to)) { fail Refused { why: "cannot copy the machine's disk to $to" } }
+}
+
+/// How a machine from an image is to run.
+priv fn from_image(name: str, mut k: Kind) needs { Stay } fails { Refused } {
+    let dir = named(images(), name)?
+    let i = image_in(dir) ?? fail Refused { why: "there is no image $name" }
+    k.disk = std.path.join(dir, "disk")
+    k.own_disk = true
+    if k.uefi && !i.uefi { fail Refused { why: "$name was not built with --boot-mode uefi" } }
+    k.uefi = i.uefi
+    k.env = i.env.clone()
+    k.user = i.user.clone()
+    if i.folder != "/" { k.place = i.folder.clone() }
+    let all = i.entry.clone()
+    for w in i.command { all.push(w.clone()) }
+    k.command = all
+}
+
+pub fn list_images(json: bool) needs { Stay } fails { std.sys.IoError } {
+    let all = std.sys.Fs.list(images()) ?? []
+    all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    let out: Vec<Image> = []
+    for e in all {
+        let .Some(i) = image_in(std.path.join(images(), e.name)) else { continue }
+        // A team's own name for it, where it is kept under another.
+        let t = template_info(e.name)
+        let shown = if t.alias.is_empty() { e.name.clone() } else { "${team_of(t.team).name}/${t.alias}" }
+        if json { i.key = e.name.clone(); out.push(move i) } else { std.sys.Stdio.write_out("$shown  ${i.of}\n")? }
+    }
+    if json { std.sys.Stdio.write_out("${std.json.encode(out)}\n")? }
+}
+
+pub fn remove_image(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = named(images(), name)?
+    if !there(dir) { fail Refused { why: "there is no image $name" } }
+    std.sys.Fs.remove_tree(dir)?
+}

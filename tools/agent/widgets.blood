@@ -1,0 +1,281 @@
+namespace agent
+
+// `async.widgets`: a small model writes rules that turn a job's output into
+// live figures. The rules only read that output; nothing is run.
+
+/// Seconds a job runs before rules are asked for.
+priv const WIDGET_AFTER: i64 = 15
+priv const MOST_ASKED: u64 = 3
+/// Lines in a row no rule matches before they are written again.
+priv const DRIFT: u64 = 200
+priv const MOST_VALUES: u64 = 32
+priv const MOST_KEYS: u64 = 8
+
+@derive(std.Json)
+priv struct Block { kind: str = "", title: str = "", field: str = "", total: f64 = 0.0, totalField: str = "", target: f64 = 0.0, fields: Vec<str> = [] }
+@derive(std.Json)
+priv struct Count { name: str = "", pattern: str = "" }
+@derive(std.Json)
+priv struct Spec { skip: str = "", rules: Vec<str> = [], key: str = "", count: Vec<Count> = [], blocks: Vec<Block> = [] }
+/// The values one field had, for one key.
+@derive(std.Json)
+priv struct Series { field: str, key: str = "", values: Vec<str> = [] }
+@derive(std.Json)
+priv struct Widget { asked: u64 = 0, spec: Spec = Spec {}, at: u64 = 0, unmatched: u64 = 0, series: Vec<Series> = [] }
+
+priv const WIDGET_RULES: str = r#"A command runs in the background. You are given it and distinct sample lines of its output. Write rules that turn its output into live figures for the person watching. Answer with JSON only, either {"skip":"why"} when there is nothing worth watching, or {"rules":[...],"key":"name","count":[{"name":"...","pattern":"..."}],"blocks":[...]}. `rules` are regular expressions tried on each line; each named group (?P<name>...) feeds the field of that name. `key` names a group that splits the figures into one series for each of its values. `count` counts the lines a pattern matches into a field. At most four `blocks`, each {"kind":...,"title":...}: "chart" of the numbers of `field`, with an optional `target`; "bars", the latest `field` of each key; "meter" of `field` out of `total` (a number the command or the output states) or out of the field `totalField`; "stats" of the latest of each of `fields`; "status", the latest text of `field` for each key; "text", the latest line of `field`. Short titles. Never invent a figure."#
+
+priv fn figure_of(text: str) -> Option<f64> {
+    let digits = std.text.replace(std.text.trim(text), ",", "")
+    .Some(std.num.parse_f64(digits) ?? return .None)
+}
+
+fn Widget.put(mut w: Widget, field: str, key: str, value: str) {
+    let k = std.Vec.find_index(w.series) { s => s.field == field && s.key == key }
+    let at: u64 = match k {
+        .Some(n) => n,
+        .None => {
+            let keys = [s.key.clone() for s in w.series if s.field == field].len()
+            if keys >= MOST_KEYS { return }
+            w.series.push(Series { field: field.clone(), key: key.clone(), values: [] })
+            w.series.len() - 1
+        },
+    }
+    w.series[at].values.push(clip(value, 120))
+    while w.series[at].values.len() > MOST_VALUES { if (try w.series[at].values.remove(0)) is .Err(_) { return } }
+}
+
+fn Widget.latest(w: Widget, field: str, key: str) -> str {
+    for s in w.series { if s.field == field && s.key == key && !s.values.is_empty() { return s.values[s.values.len() - 1].clone() } }
+    ""
+}
+
+/// Reads the lines of `new` by the rules; false where a rule does not compile.
+fn Widget.read(mut w: Widget, new: str) -> Option<bool> {
+    let rules: Vec<regex.PcreMatcher> = []
+    for r in w.spec.rules { rules.push(regex.compile_pcre(r) ?? return .None) }
+    let counts: Vec<regex.PcreMatcher> = []
+    for c in w.spec.count { counts.push(regex.compile_pcre(c.pattern) ?? return .None) }
+    for line in std.text.lines(new) {
+        let shown = clip(plain(line), 500)
+        let hit = false
+        for r in rules {
+            let got = r.captures_at(shown, 0) ?? continue
+            let names = r.capture_names()
+            hit = true
+            let key: str = ""
+            for k in 0..names.len() {
+                if names[k] != w.spec.key || w.spec.key.is_empty() || k + 1 >= got.len() { continue }
+                if got[k + 1] is .Some(span) { key = shown[span.lo..span.hi].clone() }
+            }
+            for k in 0..names.len() {
+                if names[k].is_empty() || names[k] == w.spec.key || k + 1 >= got.len() { continue }
+                if got[k + 1] is .Some(span) { w.put(names[k], key, shown[span.lo..span.hi].clone()) }
+            }
+        }
+        for k in 0..counts.len() {
+            if !counts[k].is_match(shown) { continue }
+            hit = true
+            let so_far = std.num.parse_u64(w.latest(w.spec.count[k].name, "")) ?? 0u64
+            w.put(w.spec.count[k].name, "", "${so_far + 1}")
+        }
+        w.unmatched = if hit { 0u64 } else { w.unmatched + 1 }
+    }
+    .Some(true)
+}
+
+priv fn Widget.numbers(w: Widget, field: str, key: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for s in w.series { if s.field == field && s.key == key { for v in s.values { if figure_of(v) is .Some(n) { out.push(n) } } } }
+    out
+}
+
+priv fn bar(part: f64, width: u64) -> str {
+    let full = (std.num.clamp(part, 0.0, 1.0) * width.to_f64()).to_i64().to_u64()
+    let out: str = ""
+    for k in 0..width { out.push(if k < full { "█" } else { "░" }) }
+    out
+}
+
+/// The key of the series of `field`, the first one seen.
+priv fn Widget.keys(w: Widget, field: str) -> Vec<str> { [s.key.clone() for s in w.series if s.field == field] }
+
+/// The rows of the figures; a block with nothing to show yet has none.
+fn Widget.rows(w: Widget) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in w.spec.blocks {
+        let title = clip(plain(b.title), 30)
+        if b.kind == "stats" {
+            let said: Vec<str> = []
+            for f in b.fields { for k in w.keys(f) { said.push("$f${if k.is_empty() { "" } else { " $k" }} ${w.latest(f, k)}") } }
+            if !said.is_empty() { out.push("$title: ${std.text.join(said, " · ")}") }
+            continue
+        }
+        let keys = w.keys(b.field)
+        if keys.is_empty() { continue }
+        if b.kind == "bars" {
+            let most: f64 = 0.0
+            for k in keys { most = std.num.max(most, figure_of(w.latest(b.field, k)) ?? 0.0) }
+            out.push(title)
+            for k in keys {
+                let v = figure_of(w.latest(b.field, k)) ?? continue
+                out.push("  $k ${bar(if most > 0.0 { v / most } else { 0.0 }, 12)} ${w.latest(b.field, k)}")
+            }
+            continue
+        }
+        let said: Vec<str> = []
+        for k in keys {
+            let tag = if k.is_empty() { "" } else { "$k " }
+            let last = w.latest(b.field, k)
+            if b.kind == "meter" {
+                let now = figure_of(last) ?? continue
+                let total = if b.totalField.is_empty() { b.total } else { figure_of(w.latest(b.totalField, k)) ?? 0.0 }
+                said.push(if total > 0.0 { "$tag${bar(now / total, 16)} $last/${total}" } else { "$tag$last" })
+            } else if b.kind == "chart" {
+                let all = w.numbers(b.field, k)
+                if all.is_empty() { continue }
+                let most = b.target
+                for v in all { most = std.num.max(most, v) }
+                let marks = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+                let drawn: str = ""
+                for v in all { let at = if most > 0.0 { (std.num.clamp(v / most, 0.0, 1.0) * 7.0).to_i64().to_u64() } else { 0u64 }; drawn.push(marks[at]) }
+                said.push("$tag$drawn $last${if b.target > 0.0 { " (target ${b.target})" } else { "" }}")
+            } else { said.push("$tag$last") }
+        }
+        if !said.is_empty() { out.push("$title: ${std.text.join(said, " · ")}") }
+    }
+    out
+}
+
+/// Distinct lines by their shape: up to three of each, from both ends.
+priv fn samples(text: str) -> str {
+    let lines = std.text.lines(text)
+    let out: Vec<str> = []
+    let shapes: Vec<str> = []
+    for k in 0..lines.len() {
+        if k >= 60 && k + 60 < lines.len() { continue }
+        let line = clip(plain(lines[k]), 200)
+        let shape: str = ""
+        for c in line.chars() { if c >= '0' && c <= '9' { if !shape.ends_with("#") { shape.push("#") } } else { shape.push_char(c) } }
+        let seen: u64 = 0
+        for x in shapes { if x == shape { seen += 1 } }
+        if seen >= 3 { continue }
+        shapes.push(shape.clone())
+        out.push(line.clone())
+        if out.len() >= 60 { break }
+    }
+    std.text.join(out, "\n")
+}
+
+/// What is wrong with rules, tried on the sample. A meter whose total nothing
+/// states becomes a figure, and a block that names no group is left out.
+priv fn checked_rules(said: Spec, command: str, sample: str) -> Result<Spec, str> {
+    let spec = said.clone()
+    if !spec.skip.is_empty() { return .Ok(spec) }
+    if spec.rules.len() > 8 || spec.count.len() > 4 { return .Err("too many rules") }
+    let trial = Widget { spec: spec.clone() }
+    if trial.read(sample) is .None { return .Err("a pattern does not compile") }
+    let named: Vec<str> = [c.name.clone() for c in spec.count]
+    for r in spec.rules { if (try regex.compile_pcre(r)) is .Ok(m) { for n in m.capture_names() { if !n.is_empty() { named.push("$n") } } } }
+    let kept: Vec<Block> = []
+    for b in spec.blocks {
+        if kept.len() >= 4 || !one_of(["chart", "bars", "meter", "stats", "status", "text"], b.kind) { continue }
+        let block = b.clone()
+        if block.kind == "stats" {
+            block.fields = [f.clone() for f in b.fields if named.contains(f)]
+            if block.fields.is_empty() { continue }
+        } else {
+            if !named.contains(block.field) { continue }
+            if !block.totalField.is_empty() && !named.contains(block.totalField) { block.totalField = "" }
+            if block.total > 0.0 && !command.contains("${block.total}") && !sample.contains("${block.total}") { block.total = 0.0 }
+            let counted = std.Vec.find_index(spec.count) { c => c.name == block.field } is .Some(_)
+            let numbered = false
+            for k in trial.keys(block.field) { numbered = numbered || !trial.numbers(block.field, k).is_empty() }
+            if !counted && !numbered && one_of(["chart", "bars", "meter"], block.kind) { return .Err("the field ${block.field} captures no number in the sample") }
+        }
+        kept.push(block)
+    }
+    if kept.is_empty() { return .Err("no block names a field the rules capture") }
+    spec.blocks = kept
+    .Ok(spec)
+}
+
+priv fn kept_widget(base: str) -> Widget needs { std.sys.Fs } { std.json.decode<Widget>(file_text("$base.widget") ?? "{}") ?? Widget {} }
+
+priv fn keep_widget(base: str, w: Widget) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic("$base.widget", std.json.encode(w)) }
+
+/// The figures with what the job printed since they were last read.
+priv fn refreshed(base: str) -> Widget needs { std.sys.Fs } {
+    let w = kept_widget(base)
+    let log = file_text("$base.log") ?? ""
+    // Only whole lines are read.
+    let end: u64 = std.text.rfind(log, "\n") ?? 0u64
+    if !w.spec.blocks.is_empty() && end > w.at {
+        let _ = w.read(log[w.at..end].clone())
+        w.at = end + 1
+        keep_widget(base, w)
+    }
+    w
+}
+
+/// Asks the small model for rules, once a job has run a while and printed,
+/// and again where its output no longer matches them.
+pub fn Shop.widget_author(s: Shop, base: str) needs { Machine } {
+    let .Ok(set) = try settings(s.root, "") else { return }
+    if !set.yes("async", "widgets") || !job_goes(base) { return }
+    let errand = std.json.Value.parse(file_text("$base.json") ?? "") ?? return
+    if std.sys.Clock.wall().ns - (dig(errand, ["at"]).as_i64() ?? 0) < WIDGET_AFTER * 1_000_000_000 { return }
+    let w = refreshed(base)
+    if w.asked >= MOST_ASKED || !w.spec.skip.is_empty() || !w.spec.blocks.is_empty() && w.unmatched < DRIFT { return }
+    let log = file_text("$base.log") ?? ""
+    let sample = samples(if w.spec.blocks.is_empty() { log.clone() } else { "${log[std.num.min(w.at, log.len())..log.len()]}\n$log" })
+    if sample.is_empty() { return }
+    let command = text_at(errand, "command")
+    let named = set.role_list("widget")
+    if named.is_empty() { named = set.role_list("smol") }
+    let model = if named.is_empty() { s.helpers.model.clone() } else { named[0].clone() }
+    let how = ways_at(s.root)
+    how.retry.on = false
+    let judge = Mind { engine: .Local, model, url: s.helpers.url.clone(), rules: "", desk: s.desk(), me: s.helpers.me.clone(), how }
+    let asked: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(WIDGET_RULES)}}", "{\"role\":\"user\",\"content\":${std.json.encode("$$ ${clip(command, 2_000)}\n\n$sample")}}"]
+    let tried: u64 = 0
+    while tried < 2 && w.asked < MOST_ASKED {
+        tried += 1
+        w.asked += 1
+        keep_widget(base, w)
+        let .Ok(answer) = try judge.post(asked, "", 30) else { return }
+        judge.pay(answer.usage)
+        let said = answer.said
+        let from = std.text.find(said, "{") ?? 0
+        let until: u64 = std.text.rfind(said, "}") ?? 0u64
+        let why = match (try std.json.decode<Spec>(said[from..std.num.max(from, std.num.min(until + 1, said.len()))].clone())) {
+            .Ok(spec) => match checked_rules(spec, command, sample) {
+                .Ok(good) => {
+                    // The new rules start on what is already there.
+                    w = Widget { asked: w.asked, spec: good.clone() }
+                    keep_widget(base, w)
+                    let _ = refreshed(base)
+                    return
+                },
+                .Err(why) => why.clone(),
+            },
+            .Err(_) => "that was not the JSON asked for",
+        }
+        asked.push("{\"role\":\"assistant\",\"content\":${std.json.encode(said)}}")
+        asked.push("{\"role\":\"user\",\"content\":${std.json.encode("$why. Answer again.")}}")
+    }
+}
+
+/// The figures of this chat's running jobs, a few rows each.
+pub fn Shop.widget_rows(s: Shop) -> Vec<str> needs { Machine } {
+    let own = s.jobs_folder()
+    let out: Vec<str> = []
+    for k in known_jobs(s.root) {
+        if !k.base.starts_with("$own/") || !job_goes(k.base) || !(std.sys.Fs.exists("${k.base}.widget") ?? false) { continue }
+        let rows = refreshed(k.base).rows()
+        if rows.is_empty() { continue }
+        out.push("▪ ${plain(k.name)}")
+        for row in rows { out.push("  $row") }
+    }
+    out
+}

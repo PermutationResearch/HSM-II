@@ -1,0 +1,195 @@
+namespace agent
+
+/// The Chrome DevTools Protocol, on the browser's own connection, with one tab
+/// attached at a time.
+pub struct Cdp {
+    priv ws: Ws
+    priv sent: u64 = 0
+    /// The attached tab, or empty for the browser itself.
+    pub tab: str = ""
+    /// What the browser told us unasked.
+    pub events: Vec<std.json.Value> = []
+    /// Close an alert or a page's question before it goes; off where the keeper does.
+    pub alerts: bool = true
+    /// Yes or no to a `confirm` or `prompt`; none leaves it open.
+    pub answer: Option<bool> = .Some(false)
+    /// What a `prompt` is told.
+    pub said: str = ""
+    /// Give up on a call that an open dialog holds.
+    pub gives_up: bool = false
+    pub stuck: bool = false
+    /// Keep the answers to what was only told, among the events.
+    pub keeps_answers: bool = false
+    pub dialogs: Vec<str> = []
+    /// Inside a frame: its document, its accessibility id, the session the
+    /// mouse goes to, and where it stands there.
+    pub root: str = "document"
+    pub frame_id: str = ""
+    pub over: str = ""
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+    /// Calls a script made of us, not yet done.
+    pub calls: Vec<std.json.Value> = []
+    /// An answer to keep for later, and it once it is here.
+    pub wanted: u64 = 0
+    pub got: Option<std.json.Value> = .None
+    /// The session of a script that listens to requests, the pages it listens
+    /// to, and the requests held until it says what becomes of them.
+    pub listener: str = ""
+    pub watched: Vec<Watched> = []
+    pub paused: Vec<Paused> = []
+}
+
+/// A page a script listens to; `held`, its requests wait for the script.
+pub struct Watched { pub session: str, pub page: str, pub held: bool = false }
+
+pub struct Paused { pub id: str, pub session: str, pub url: str }
+
+pub fn cdp_open(url: str) -> Cdp needs { Machine } fails { Failed } { Cdp { ws: ws_open(url)? } }
+
+pub fn Cdp.close(c: Cdp) needs { std.sys.Net } { shut(c.ws.sock) }
+
+priv fn Cdp.send(mut c: Cdp, session: str, method: str, params: str) -> u64 needs { Machine } fails { Failed } {
+    c.sent += 1
+    let tab = if session.is_empty() { "" } else { ",\"sessionId\":${std.json.encode(session)}" }
+    c.ws.send("{\"id\":${c.sent},\"method\":\"$method\",\"params\":$params$tab}")?
+    c.sent
+}
+
+/// Tells a session something without waiting to hear of it.
+pub fn Cdp.tell(mut c: Cdp, session: str, method: str, params: str = "{}") -> u64 needs { Machine } fails { Failed } { c.send(session, method, params)? }
+
+priv fn Cdp.post(mut c: Cdp, method: str, params: str) -> u64 needs { Machine } fails { Failed } {
+    let tab = if c.tab.is_empty() || method.starts_with("Target.") || method.starts_with("Browser.") { "" } else { c.tab.clone() }
+    c.send(tab, method, params)?
+}
+
+/// Takes one message. A dialog stops the page, so it is answered at once, or
+/// left open for the `dialog` action.
+pub fn Cdp.hear(mut c: Cdp, until: i64) -> std.json.Value needs { Machine } fails { Failed } {
+    let text = c.ws.read(until)?
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    let method = text_at(v, "method")
+    if method == "Page.javascriptDialogOpening" {
+        let p = dig(v, ["params"])
+        let kind = text_at(p, "type")
+        let plain = kind == "alert" || kind == "beforeunload"
+        let accept: Option<bool> = if plain { .Some(true) } else { c.answer }
+        let what = "${kind} \"${clip(text_at(p, "message"), 300)}\""
+        if accept is .Some(yes) {
+            c.dialogs.push("$what was ${if yes { "accepted" } else { "dismissed" }}")
+            if c.alerts || !plain { let _ = c.send(text_at(v, "sessionId"), "Page.handleJavaScriptDialog", "{\"accept\":$yes,\"promptText\":${std.json.encode(c.said)}}")? }
+        } else {
+            c.dialogs.push("$what is open and waits for the `dialog` action")
+            if c.gives_up { c.stuck = true }
+        }
+    }
+    if c.wanted != 0 && dig(v, ["id"]).as_u64() == .Some(c.wanted) { c.got = .Some(v.clone()) }
+    if method == "Runtime.bindingCalled" && !c.decided(v)? { c.calls.push(v.clone()) }
+    if method == "Fetch.requestPaused" || method == "Network.requestWillBeSent" { c.heard_request(v)? }
+    if (!method.is_empty() || c.keeps_answers) && c.events.len() < 4_000 { c.events.push(v.clone()) }
+    v
+}
+
+/// Starts listening to the attached page, and holds its requests or lets them
+/// go again where that is said.
+pub fn Cdp.watch(mut c: Cdp, page: str, held: Option<bool>) needs { Machine } fails { Failed } {
+    let at = c.watched.len()
+    for k in 0..c.watched.len() { if c.watched[k].session == c.tab { at = k } }
+    if at == c.watched.len() {
+        c.watched.push(Watched { session: c.tab.clone(), page: page.clone() })
+        let _ = c.ask("Network.enable")?
+    }
+    if held is .Some(h) {
+        c.watched[at].held = h
+        let _ = c.ask(if h { "Fetch.enable" } else { "Fetch.disable" }, if h { "{\"patterns\":[{\"urlPattern\":\"*\"}]}" } else { "{}" })?
+    }
+}
+
+/// Lets go of what a script listened to and held.
+pub fn Cdp.unwatch(mut c: Cdp) needs { Machine } fails { Failed } {
+    c.listener = ""
+    let at = c.tab.clone()
+    for w in c.watched.clone() {
+        c.tab = w.session.clone()
+        if w.held { let _ = try c.ask("Fetch.disable") }
+    }
+    c.tab = at
+    c.watched = []
+    c.paused = []
+}
+
+/// Hands a request to the script's listeners, while what asked for it waits.
+priv fn Cdp.heard_request(mut c: Cdp, v: std.json.Value) needs { Machine } fails { Failed } {
+    if c.listener.is_empty() { return }
+    let session = text_at(v, "sessionId")
+    let held = text_at(v, "method") == "Fetch.requestPaused"
+    let p = dig(v, ["params"])
+    for w in c.watched.clone() {
+        if w.session != session || w.held != held { continue }
+        if held { c.paused.push(Paused { id: text_at(p, "requestId"), session: session.clone(), url: text_at(dig(p, ["request"]), "url") }) }
+        let _ = c.tell(c.listener.clone(), "Runtime.evaluate", "{\"expression\":${std.json.encode("__request(${std.json.encode(w.page)},${p.encode()},$held)")}}")?
+    }
+}
+
+/// What a listener says of a held request is done at once: the step that waits
+/// for the request is the one we are in.
+priv fn Cdp.decided(mut c: Cdp, v: std.json.Value) -> bool needs { Machine } fails { Failed } {
+    let asked = std.json.Value.parse(text_at(dig(v, ["params"]), "payload")) ?? std.json.Value.Null
+    if text_at(asked, "name") != "__decide" { return false }
+    let method = text_at(dig(asked, ["args"]), "method")
+    let params = dig(asked, ["args", "params"])
+    let why = "there is no such held request"
+    for k in 0..c.paused.len() {
+        if c.paused[k].id != text_at(params, "requestId") || !one_of(["Fetch.continueRequest", "Fetch.failRequest", "Fetch.fulfillRequest"], method) { continue }
+        let session = c.paused[k].session.clone()
+        let to = text_at(params, "url")
+        // Another origin would pass what the tab may and may not reach.
+        if !to.is_empty() && origin(to) != origin(c.paused[k].url) {
+            let _ = c.tell(session, "Fetch.failRequest", "{\"requestId\":${std.json.encode(c.paused[k].id)},\"errorReason\":\"BlockedByClient\"}")?
+            why = "continue keeps the request's origin; answer it with `respond` instead"
+        } else {
+            let _ = c.tell(session, method, params.encode())?
+            why = ""
+        }
+        let _ = try c.paused.remove(k)
+        break
+    }
+    let _ = c.tell(c.listener.clone(), "Runtime.evaluate", "{\"expression\":${std.json.encode("__done(${dig(asked, ["n"]).encode()},${why.is_empty()},${std.json.encode(why)})")}}")?
+    true
+}
+
+priv fn origin(url: str) -> str {
+    let parts = std.text.split(url, "/")
+    std.text.lower(std.text.join([parts[k].clone() for k in 0..std.num.min(3u64, parts.len())], "/"))
+}
+
+/// Asks, and waits for the answer to just that. Gives back its `result`.
+pub fn Cdp.ask(mut c: Cdp, method: str, params: str = "{}", seconds: u64 = 30) -> std.json.Value needs { Machine } fails { Failed } {
+    if c.stuck { return std.json.Value.Null }
+    let id = c.post(method, params)?
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    while !c.stuck {
+        let v = c.hear(until)?
+        if dig(v, ["id"]).as_u64() != .Some(id) { continue }
+        if v.get_view("error") is .Some(e) { fail Failed { why: "$method: ${clip(text_at(e.clone(), "message"), 600)}" } }
+        return dig(v, ["result"])
+    }
+    std.json.Value.Null
+}
+
+/// Lets events come in for a while.
+pub fn Cdp.listen(mut c: Cdp, millis: u64) needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + millis.to_i64() * 1_000_000
+    while std.sys.Clock.wall().ns < until && !c.stuck {
+        let heard = try c.hear(until)
+        if heard is .Err(e) { if std.sys.Clock.wall().ns >= until { return }; fail Failed { why: e.why.clone() } }
+    }
+}
+
+/// Goes on to a tab; what follows is for it.
+pub fn Cdp.attach(mut c: Cdp, target: str) needs { Machine } fails { Failed } {
+    c.tab = ""
+    c.tab = text_at(c.ask("Target.attachToTarget", "{\"targetId\":${std.json.encode(target)},\"flatten\":true}")?, "sessionId")
+    let _ = c.ask("Page.enable")?
+}

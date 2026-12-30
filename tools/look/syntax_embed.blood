@@ -1,0 +1,107 @@
+/// A context from an embedded grammar can push ordinary contexts of its own.
+/// The host's escape remains active underneath them, even inside a guest string.
+namespace look
+
+priv struct Guard {
+    host: u64, context: u64, rule: u64, dynamic: str = "",
+}
+
+pub struct SyntaxFrame {
+    lang: u64, context: u64, guard: Option<Guard> = .None,
+}
+
+priv struct Exit {
+    depth: u64, span: regex.Span, captures: Vec<Ink>,
+}
+
+priv fn has_backref(pattern: str) -> bool {
+    let i: u64 = 0
+    while i + 1 < pattern.len() {
+        if pattern.byte(i) != 92 { i += 1; continue }
+        if pattern.byte(i + 1) >= 49 && pattern.byte(i + 1) <= 57 { return true }
+        i += 2
+    }
+    false
+}
+
+/// An escape can refer to a delimiter captured by the opening pattern. Treat
+/// its contents as literal text even when the delimiter has regex operators.
+priv fn escape_pattern(pattern: str, text: str, groups: Vec<Option<regex.Span>>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < pattern.len() {
+        let j = after(pattern, i)
+        if pattern.byte(i) == 92 && j < pattern.len() {
+            let next = after(pattern, j)
+            if pattern.byte(j) >= 49 && pattern.byte(j) <= 57 {
+                let n = (pattern.byte(j) - 48).to_u64()
+                if n < groups.len() && groups[n] is .Some(span) {
+                    for ch in std.text.chars(text[span.lo..span.hi]) {
+                        if "\\^$.|?*+()[]{}-".contains(std.text.from_scalar(ch)) { out.push("\\") }
+                        std.text.push_char(mut out, ch)
+                    }
+                }
+            } else { out.push(pattern[i..next]) }
+            i = next
+        } else { out.push(pattern[i..j]); i = j }
+    }
+    out
+}
+
+priv fn embedded_context(g: Grammars, lang: u64, target: str) -> Option<(u64, u64)> {
+    if g.all[lang].named(target) is .Some(c) { return .Some((lang, c)) }
+    let parts = std.text.splitn(target, "#", 2)
+    let name = if parts.len() == 2 { parts[1].clone() } else { "main" }
+    let path = parts[0].clone()
+    let file = std.path.file_name(path) ?? path
+    let i = g.all.len()
+    while i > 0 {
+        i -= 1
+        let s: view Syntax = g.all[i]
+        if path == "scope:${s.scope}" && !s.scope.is_empty() || file == s.file && !s.file.is_empty() || file == "${s.name}.sublime-syntax" || path == "scope:source.${std.text.lower(s.name)}" {
+            if s.named(name) is .Some(c) { return .Some((i, c)) }
+        }
+        for ext in s.ext {
+            if path == "scope:source.$ext" && s.named(name) is .Some(c) { return .Some((i, c)) }
+        }
+    }
+    .None
+}
+
+priv fn capture_inks(m: regex.PcreMatcher, caps: Vec<(u64, str)>, bytes: [u8], start: u64, length: u64) -> Vec<Ink> {
+    let out: Vec<Ink> = []
+    if caps.is_empty() { return out }
+    if m.captures_at(bytes, start) is .Some(groups) {
+        for (n, name) in caps {
+            if n < groups.len() && groups[n] is .Some(span) && span.hi > span.lo && span.lo < length {
+                out.push(Ink { lo: span.lo, hi: std.num.min(span.hi, length), scope: name.clone() })
+            }
+        }
+    }
+    out
+}
+
+priv fn match_exit(m: regex.PcreMatcher, caps: Vec<(u64, str)>, bytes: [u8], at: u64, depth: u64) -> Option<Exit> {
+    let .Some(span) = m.find_at(bytes, at) else { return .None }
+    .Some(Exit { depth, span, captures: capture_inks(m, caps, bytes, span.lo, bytes.len() - 1) })
+}
+
+priv fn next_exit(g: Grammars, stack: Vec<SyntaxFrame>, bytes: [u8], at: u64) -> Option<Exit> {
+    let best: Option<Exit> = .None
+    for i in 0..stack.len() {
+        let .Some(guard) = stack[i].guard else { continue }
+        let host: view Syntax = g.all[guard.host]
+        let rule: view Rule = host.contexts[guard.context].rules[guard.rule]
+        let found: Option<Exit> = if guard.dynamic.is_empty() {
+            match_exit(host.pats[rule.end], rule.end_caps, bytes, at, i)
+        } else {
+            let made = try regex.compile_pcre(guard.dynamic)
+            if made is .Ok(m) { match_exit(m, rule.end_caps, bytes, at, i) } else { .None }
+        }
+        if found is .Some(e) {
+            if best is .Some(b) && b.span.lo <= e.span.lo { continue }
+            best = found
+        }
+    }
+    best
+}

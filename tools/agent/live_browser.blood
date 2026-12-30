@@ -1,0 +1,114 @@
+namespace agent
+
+// A live call over WebRTC, with no media code of our own: a page in a Chrome
+// that runs out of sight is the peer. Chrome does ICE and DTLS, takes the echo
+// and the noise out of the microphone, levels it and plays the answer. We post
+// the page's offer to the server and hold the call's control socket.
+
+const PEER_PAGE: str = r#"<!doctype html><meta charset="utf-8"><title>live call</title><audio autoplay></audio><script>
+async function offer(want) {
+  const sound = { echoCancellation: want.echo, noiseSuppression: want.noise, autoGainControl: want.gain };
+  let mic = await navigator.mediaDevices.getUserMedia({ audio: sound });
+  const found = await navigator.mediaDevices.enumerateDevices();
+  const named = (kind, name) => found.find((d) => d.kind === kind && (d.deviceId === name || d.label.includes(name)));
+  const input = want.input && named("audioinput", want.input);
+  if (input) {
+    for (const track of mic.getTracks()) track.stop();
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { ...sound, deviceId: { exact: input.deviceId } } });
+  }
+  const speaker = want.output && named("audiooutput", want.output);
+  const audio = document.querySelector("audio");
+  if (speaker) await audio.setSinkId(speaker.deviceId);
+  const pc = (window.pc = new RTCPeerConnection());
+  for (const track of mic.getTracks()) pc.addTrack(track, mic);
+  pc.createDataChannel("oai-events");
+  pc.ontrack = (event) => { audio.srcObject = event.streams[0]; };
+  await pc.setLocalDescription(await pc.createOffer());
+  if (pc.iceGatheringState !== "complete")
+    await new Promise((done) => {
+      pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && done();
+      setTimeout(done, 2000);
+    });
+  return pc.localDescription.sdp;
+}
+</script>
+"#
+
+/// What the page gave and the server answered.
+pub struct Peered { pub answer: str, pub call: str }
+
+/// Starts the page, has the server take its offer, and gives the page the
+/// answer. The browser is the caller's to end; the call lasts while it runs.
+pub fn live_peer(set: Settings, desk: str, url: str, model: str, key: str) -> (std.sys.IoChild, Peered) needs { Machine } fails { Failed } {
+    let chrome = chrome_program(set)?
+    let folder = std.path.join(desk, "live-browser")
+    let page = std.path.join(folder, "peer.html")
+    let port = std.path.join(folder, "DevToolsActivePort")
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(page, PEER_PAGE)?
+        let _ = try std.sys.Fs.remove(port)
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in $folder: ${kind.message()}" } }
+    let cmd = std.sys.command(chrome)
+    for a in ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=$folder", "--no-first-run", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"] { std.sys.arg(mut cmd, a) }
+    for a in set.list("browser", "args") { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, "about:blank")
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })
+    match move made {
+        .Err(e) => fail Failed { why: "cannot start the browser: ${e.kind.message()}" },
+        .Ok(browser) => {
+            let met = try meet(set, desk, url, model, key, port, page)
+            match met {
+                .Ok(p) => return (browser, p),
+                .Err(e) => { browser.abort(); fail Failed { why: e.why.clone() } },
+            }
+        },
+    }
+}
+
+priv fn meet(set: Settings, desk: str, url: str, model: str, key: str, port: str, page: str) -> Peered needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + 20_000_000_000
+    let at: str = ""
+    while at.is_empty() {
+        let lines = std.text.lines(file_text(port) ?? "")
+        if lines.len() >= 2 { at = "ws://127.0.0.1:${lines[0]}${lines[1]}" } else if std.sys.Clock.wall().ns > until { fail Failed { why: "the browser did not start" } } else { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+    let c = cdp_open(at)?
+    let tab = text_at(c.ask("Target.createTarget", "{\"url\":${std.json.encode("file://$page")}}")?, "targetId")
+    c.attach(tab)?
+    // Until the page's script is there.
+    while page_says(mut c, "typeof offer")? != "function" {
+        if std.sys.Clock.wall().ns > until { fail Failed { why: "the browser did not load the page" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let want = "{\"echo\":${set.on_or("live", "echoCancellation", true)},\"noise\":${set.on_or("live", "noiseSuppression", true)},\"gain\":${set.on_or("live", "autoGain", true)},\"input\":${std.json.encode(set.word("", "voice", "input", ""))},\"output\":${std.json.encode(set.word("", "live", "outputDevice", ""))}}"
+    let offer = page_says(mut c, "offer($want)")?
+    if offer.is_empty() { fail Failed { why: "the browser gave no offer" } }
+    let got = live_signal(url, model, key, desk, offer)?
+    let _ = page_says(mut c, "window.pc.setRemoteDescription({ type: 'answer', sdp: ${std.json.encode(got.0)} }).then(() => 'set')")?
+    c.close()
+    Peered { answer: got.0.clone(), call: got.1.clone() }
+}
+
+/// Has the page send silence in place of the microphone, or the sound again.
+pub fn live_peer_mute(desk: str, muted: bool) needs { Machine } fails { Failed } {
+    let lines = std.text.lines(file_text(std.path.join(desk, "live-browser/DevToolsActivePort")) ?? "")
+    if lines.len() < 2 { fail Failed { why: "the browser of the call is gone" } }
+    let c = cdp_open("ws://127.0.0.1:${lines[0]}${lines[1]}")?
+    let tabs = dig(c.ask("Target.getTargets", "{}")?, ["targetInfos"])
+    for x in parts_of(tabs) {
+        if !text_at(x, "url").ends_with("/peer.html") { continue }
+        c.attach(text_at(x, "targetId"))?
+        let _ = page_says(mut c, "window.pc.getSenders().forEach((s) => s.track && (s.track.enabled = ${!muted})) ?? 'set'")?
+        c.close()
+        return
+    }
+    fail Failed { why: "the page of the call is gone" }
+}
+
+/// The string an expression of the page comes to.
+priv fn page_says(mut c: Cdp, expression: str) -> str needs { Machine } fails { Failed } {
+    let r = c.ask("Runtime.evaluate", "{\"expression\":${std.json.encode(expression)},\"awaitPromise\":true,\"returnByValue\":true}", 15)?
+    thrown(r)?
+    text_at(dig(r, ["result"]), "value")
+}

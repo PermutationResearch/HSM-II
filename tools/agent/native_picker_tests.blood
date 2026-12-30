@@ -1,0 +1,108 @@
+namespace agent
+
+test "omp picker searches the actual labels and details and clicks the filtered row" {
+    let rows: Vec<OmpRow> = [
+        OmpRow { label: "Ollama", detail: "Local", value: "ollama" },
+        OmpRow { label: "Studio/Small", detail: "Current", value: "Studio/Small" },
+        OmpRow { label: "Studio/Pro", detail: "Configured", value: "Studio/Pro" },
+    ]
+    let found = omp_matches(rows, "STUdIo")
+    assert found.len() == 2
+    assert found[0] == 1 && found[1] == 2
+    assert omp_matches(rows, "current small").len() == 1
+    assert omp_matches(rows, "absent").is_empty()
+    assert omp_point("\x1b[98;0~", 1, 8, found.len()) == .Some(1)
+    assert omp_point("\x1b[98;1~", 1, 8, found.len()) == .None
+    assert omp_point("\x1b[98;8~", 4, 8, 14) == .None
+    assert omp_point("\x1b[98;7~", 4, 8, 14) == .Some(11)
+    assert omp_point("\x1b[98;~", 0, 8, 12) == .None
+    assert omp_point("\x1b[B", 0, 8, 12) == .None
+}
+
+test "omp picker exposes only display fields and a single screen line per row" {
+    let rows: Vec<OmpRow> = [
+        OmpRow { label: "Account\n| one", detail: "Local\x1b", value: "undisplayed", action: "ready" },
+        OmpRow { label: "studio/alpha", detail: "Current", value: "studio/alpha", size: "32k", price: "free", title: "Large | one" },
+    ]
+    let frame = omp_frame("model", rows, "al", [0, 1], 1, 0, 8, 80)
+    assert frame.starts_with("\x1b[H\x1b[2Jomp · Blood | model | 2\r\nSearch: al\r\n")
+    assert frame.contains("- Account / one | Local |  |  |  |!\r\n> studio/alpha | Current | 32k | free | Large / one |!\r\n")
+    assert !omp_frame("models", rows, "", [0, 1], 0, 0, 8, 80).contains("|!")
+    assert !frame.contains("undisplayed") && !frame.contains("ready")
+    assert omp_frame("start", [], "", [], 0, 0, 8, 80).contains("Press Enter to begin")
+}
+
+test "omp model rows distinguish explicit zero cost from unknown pricing" {
+    let model = std.json.Value.parse("{\"contextWindow\":32000,\"cost\":{\"input\":0,\"output\":0}}") ?? std.json.Value.Null
+    let (size, price) = omp_info(model)
+    assert size == "32k" && price == "free"
+    let (unknown, unpriced) = omp_info(.Null)
+    assert unknown.is_empty() && unpriced.is_empty()
+}
+
+test "omp import shows disabled accounts only during login and keeps nested model ids intact" {
+    let imported = std.json.Value.parse(r#"{
+        "providers":[{"id":"studio","accounts":2,"disabled":1},{"id":"gone","accounts":0,"disabled":2},{"id":"local","local":true}],
+        "models":[{"id":"studio/team/fast","name":"Fast","contextWindow":32000},{"id":"gone/hidden"},{"id":"local/small"},{"id":"studio/team/fast"}],
+        "recent":["gone/hidden","local/small"]
+    }"#) ?? std.json.Value.Null
+    let accounts = omp_accounts(imported, [])
+    assert accounts[0].detail == "2 accounts · 1 disabled" && accounts[0].action == "ready"
+    assert accounts[1].detail.contains("2 disabled") && accounts[1].action == "omp"
+    assert accounts[2].detail == "Local" && accounts[2].action == "ready"
+    assert accounts[3].value.is_empty() && accounts[3].action == "omp"
+    let rows = omp_import_models(imported, "", "studio/team/fast", [], [])
+    assert rows.len() == 2 && rows[0].provider == "studio" && rows[0].value == "studio/team/fast"
+    assert rows[0].detail == "Current" && rows[0].title == "Fast" && rows[0].size == "32k"
+    let sorted = omp_promote(rows, words_in(dig(imported, ["recent"])))
+    assert sorted[0].recent && sorted[0].value == "local/small" && sorted.len() == 2
+    assert omp_import_models(imported, "studio", "", [], ["studio"]).is_empty()
+    assert omp_import_models(imported, "studio", "", ["local/small"], []).is_empty()
+    assert omp_import_models(imported, "studio", "", ["studio/team/fast"], []).len() == 1
+}
+
+test "omp model search combines role prefix, display name and provider without adding stale ids" {
+    let rows: Vec<OmpRow> = [
+        OmpRow { label: "local/base", value: "local/base", detail: "Configured", provider: "local", title: "One" },
+        OmpRow { label: "cloud/fast", value: "cloud/fast", detail: "Current", provider: "cloud", title: "Two", roles: ["default", "tiny"] },
+        OmpRow { label: "local/fast", value: "local/fast", detail: "Configured", provider: "local", title: "Three", roles: ["task"] },
+    ]
+    let sorted = omp_promote(rows, ["cloud/fast", "removed/old", "local/fast"])
+    assert sorted.len() == 3 && sorted[0].recent && sorted[1].recent && !sorted[2].recent
+    assert omp_matches(sorted, "@").len() == 2
+    assert omp_matches(sorted, "@ti two").len() == 1
+    assert omp_matches(sorted, "two @ti", "local").is_empty()
+    let local = omp_matches(sorted, "fast", "local")
+    assert local.len() == 1 && sorted[local[0]].value == "local/fast"
+    let scope = omp_scope(sorted, "high")
+    let frame = omp_frame("model", sorted, "", [0, 1, 2], 1, 1, 2, 80, scope)
+    assert frame.contains("Scope: 2|1|high|0|cloud,local\r\nRoles: task|\r\nNames: Three|One\r\n")
+}
+
+test "omp model controls cycle providers and effort and reject out of range clicks" {
+    let scope = OmpScope { providers: ["one", "two"] }
+    assert omp_scope_key(mut scope, "\t") && scope.active == 1
+    assert omp_scope_key(mut scope, "\x1b[Z") && scope.active == 0
+    assert omp_scope_key(mut scope, "\x1b[97;2~") && scope.active == 2
+    assert !omp_scope_key(mut scope, "\x1b[97;3~") && scope.active == 2
+    assert omp_scope_key(mut scope, "\x1b[96;4~") && scope.effort == "high"
+    assert !omp_scope_key(mut scope, "\x1b[96;6~") && scope.effort == "high"
+    assert omp_scope_key(mut scope, "\x14") && scope.effort == "xhigh"
+    assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
+    assert omp_scope_key(mut scope, "\x1b[D") && scope.effort == "high"
+    assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
+    assert omp_scope_key(mut scope, "\x14") && scope.effort == "default"
+}
+
+test "imported effort names stay unchanged until the next slider adjustment" {
+    let rows: Vec<OmpRow> = []
+    let scope = omp_scope(rows, "max")
+    assert scope.effort == "max" && omp_effort_tick(scope.effort) == 5
+    assert omp_scope_key(mut scope, "\x1b[D") && scope.effort == "high"
+    scope.effort = "persistent"
+    assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
+    for name in ["auto", "off", "none"] {
+        scope.effort = name.clone()
+        assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "minimal"
+    }
+}

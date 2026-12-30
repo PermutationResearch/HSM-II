@@ -1,0 +1,324 @@
+namespace agent
+
+/// The companies and programs we know by name: where each listens, how it
+/// wants to be spoken to, and the variables that hold its key.
+///
+/// `{NAME}` in an address is filled from that variable. The last column names a
+/// variable that puts another address in its place.
+priv const MAKERS: [(str, str, Tongue, str, str); 92] = [
+    ("anthropic", "https://api.anthropic.com/v1", .Claude, "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+    ("openai", "https://api.openai.com/v1", .Replies, "OPENAI_API_KEY", "OPENAI_BASE_URL"),
+    ("google", "https://generativelanguage.googleapis.com/v1beta", .Gemini, "GEMINI_API_KEY", ""),
+    ("azure", "https://{AZURE_OPENAI_RESOURCE_NAME}.openai.azure.com/openai/v1", .Replies, "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_BASE_URL"),
+    ("deepseek", "https://api.deepseek.com", .Chat, "DEEPSEEK_API_KEY", ""),
+    ("openrouter", "https://openrouter.ai/api/v1", .Chat, "OPENROUTER_API_KEY", ""),
+    ("groq", "https://api.groq.com/openai/v1", .Chat, "GROQ_API_KEY", ""),
+    ("mistral", "https://api.mistral.ai/v1", .Chat, "MISTRAL_API_KEY", ""),
+    ("xai", "https://api.x.ai/v1", .Chat, "XAI_API_KEY", ""),
+    ("xai-oauth", "https://api.x.ai/v1", .Chat, "XAI_OAUTH_TOKEN,XAI_API_KEY", ""),
+    ("together", "https://api.together.xyz/v1", .Chat, "TOGETHER_API_KEY", ""),
+    ("fireworks", "https://api.fireworks.ai/inference/v1", .Chat, "FIREWORKS_API_KEY", ""),
+    ("fireworks-nexus", "https://api.fireworks.ai/inference/v1", .Chat, "FIREWORKS_NEXUS_API_KEY", ""),
+    ("firepass", "https://api.fireworks.ai/inference/v1", .Chat, "FIREPASS_API_KEY", ""),
+    ("cerebras", "https://api.cerebras.ai/v1", .Chat, "CEREBRAS_API_KEY", ""),
+    ("moonshot", "https://api.moonshot.ai/v1", .Chat, "MOONSHOT_API_KEY", ""),
+    ("kimi-code", "https://api.kimi.com/coding/v1", .Chat, "KIMI_API_KEY", ""),
+    ("kimi-code-global", "https://api.kimi.ai/coding/v1", .Chat, "KIMI_CODE_GLOBAL_API_KEY", ""),
+    ("kilo", "https://api.kilo.ai/api/gateway", .Chat, "KILO_API_KEY", ""),
+    ("zai", "https://api.z.ai/api/coding/paas/v4", .Chat, "ZAI_API_KEY", ""),
+    ("zhipu-coding-plan", "https://open.bigmodel.cn/api/coding/paas/v4", .Chat, "ZHIPU_API_KEY", ""),
+    ("zenmux", "https://zenmux.ai/api/v1", .Chat, "ZENMUX_API_KEY", ""),
+    ("minimax", "https://api.minimax.io/anthropic/v1", .Claude, "MINIMAX_API_KEY", ""),
+    ("minimax-cn", "https://api.minimaxi.com/anthropic/v1", .Claude, "MINIMAX_CN_API_KEY", ""),
+    ("minimax-code", "https://api.minimax.io/anthropic/v1", .Claude, "MINIMAX_CODE_API_KEY", ""),
+    ("minimax-code-cn", "https://api.minimaxi.com/anthropic/v1", .Claude, "MINIMAX_CODE_CN_API_KEY", ""),
+    ("vercel-ai-gateway", "https://ai-gateway.vercel.sh/v1", .Chat, "AI_GATEWAY_API_KEY,VERCEL_AI_GATEWAY_API_KEY", ""),
+    ("cloudflare-ai-gateway", "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}", .Chat, "CLOUDFLARE_AI_GATEWAY_API_KEY", ""),
+    ("cloudflare-workers-ai", "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1", .Chat, "CLOUDFLARE_API_TOKEN,CLOUDFLARE_AUTH_TOKEN", ""),
+    ("snowflake", "https://{SNOWFLAKE_ACCOUNT}.snowflakecomputing.com/api/v2/cortex/v1", .Chat, "SNOWFLAKE_PAT", ""),
+    ("stepfun", "https://api.stepfun.com/v1", .Chat, "STEPFUN_API_KEY", ""),
+    ("scaleway", "https://api.scaleway.ai/v1", .Chat, "SCW_SECRET_KEY,SCW_API_KEY", ""),
+    ("verda", "https://inference.verda.com/v1", .Chat, "VERDA_INFERENCE_API_KEY", ""),
+    ("sarvam", "https://api.sarvam.ai/v2", .Chat, "SARVAM_API_KEY", ""),
+    ("opencode-zen", "https://opencode.ai/inference/openai/v1", .Chat, "OPENCODE_API_KEY", ""),
+    ("opencode-go", "https://opencode.ai/inference/go/openai/v1", .Chat, "OPENCODE_API_KEY", ""),
+    ("otari", "https://api.otari.ai/api/v1", .Chat, "OTARI_API_KEY", "OTARI_BASE_URL"),
+    ("abliteration", "https://api.abliteration.ai/v1", .Chat, "ABLITERATION_API_KEY,ABLIT_KEY", ""),
+    ("aiand", "https://api.aiand.com/v1", .Chat, "AIAND_API_KEY", ""),
+    ("aimlapi", "https://api.aimlapi.com/v1", .Chat, "AIMLAPI_API_KEY", ""),
+    ("alibaba-coding-plan", "https://coding-intl.dashscope.aliyuncs.com/v1", .Chat, "ALIBABA_CODING_PLAN_API_KEY", ""),
+    ("alibaba-token-plan", "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1", .Chat, "ALIBABA_TOKEN_PLAN_API_KEY,BAILIAN_TOKEN_PLAN_API_KEY", ""),
+    ("arkanecloud", "https://console.arkanecloud.com/api/v2", .Chat, "ARKANECLOUD_API_KEY", "ARKANECLOUD_BASE_URL"),
+    ("baseten", "https://inference.baseten.co/v1", .Chat, "BASETEN_API_KEY", ""),
+    ("bifrost", "http://localhost:8080/v1", .Chat, "BIFROST_API_KEY", "BIFROST_BASE_URL"),
+    ("charm-hyper", "https://hyper.charm.land/v1", .Chat, "CHARM_HYPER_API_KEY,HYPER_API_KEY", ""),
+    ("chutes", "https://llm.chutes.ai/v1", .Chat, "CHUTES_API_KEY", ""),
+    ("cline-pass", "https://api.cline.bot/api/v1", .Chat, "CLINE_API_KEY", ""),
+    ("commandcode", "https://api.commandcode.ai/provider/v1", .Chat, "COMMAND_CODE_API_KEY,COMMANDCODE_API_KEY", ""),
+    ("coralbricks", "https://inference.coralbricks.ai/v1", .Chat, "CORAL_API_KEY,CORALBRICKS_API_KEY", ""),
+    ("coralbricks-subscription", "https://inference.coralbricks.ai/v1", .Chat, "CORAL_SUBSCRIPTION_KEY,CORALBRICKS_SUBSCRIPTION_KEY", ""),
+    ("coreweave", "https://api.inference.wandb.ai/v1", .Chat, "COREWEAVE_API_KEY,WANDB_API_KEY", ""),
+    ("deepinfra", "https://api.deepinfra.com/v1/openai", .Chat, "DEEPINFRA_API_KEY", ""),
+    ("gmi-cloud", "https://api.gmi-serving.com/v1", .Chat, "GMI_API_KEY", ""),
+    ("helmcode", "https://api.helmcode.com/v1", .Chat, "HELMCODE_API_KEY", "HELMCODE_BASE_URL"),
+    ("huggingface", "https://router.huggingface.co/v1", .Chat, "HUGGINGFACE_HUB_TOKEN,HF_TOKEN", ""),
+    ("inception", "https://api.inceptionlabs.ai/v1", .Chat, "INCEPTION_API_KEY", ""),
+    ("litellm", "http://localhost:4000/v1", .Chat, "LITELLM_API_KEY", "LITELLM_BASE_URL"),
+    ("meta", "https://api.meta.ai/v1", .Replies, "MODEL_API_KEY,META_API_KEY", ""),
+    ("modal", "https://inference.us-west.modal.direct/v1", .Chat, "MODAL_PROXY_TOKEN", "MODAL_BASE_URL"),
+    ("modular", "https://api.modular.com/v1", .Chat, "MODULAR_API_KEY", ""),
+    ("nanogpt", "https://nano-gpt.com/api/v1", .Chat, "NANO_GPT_API_KEY", ""),
+    ("neuralwatt", "https://api.neuralwatt.com/v1", .Chat, "NEURALWATT_API_KEY,NW_API_KEY", ""),
+    ("novita", "https://api.novita.ai/openai/v1", .Chat, "NOVITA_API_KEY", ""),
+    ("nvidia", "https://integrate.api.nvidia.com/v1", .Chat, "NVIDIA_API_KEY", ""),
+    ("ollama-cloud", "https://ollama.com/v1", .Chat, "OLLAMA_CLOUD_API_KEY", ""),
+    ("qianfan", "https://qianfan.baidubce.com/v2", .Chat, "QIANFAN_API_KEY", ""),
+    ("qwen-portal", "https://portal.qwen.ai/v1", .Chat, "QWEN_OAUTH_TOKEN,QWEN_PORTAL_API_KEY", ""),
+    ("refuseless", "https://api.refuseless.com/v1", .Chat, "REFUSELESS_API_KEY", ""),
+    ("sakana", "https://api.sakana.ai/v1", .Chat, "SAKANA_API_KEY,FUGU_API_KEY", ""),
+    ("sambanova", "https://api.sambanova.ai/v1", .Chat, "SAMBANOVA_API_KEY", ""),
+    ("siliconflow", "https://api.siliconflow.com/v1", .Chat, "SILICONFLOW_API_KEY", ""),
+    ("siliconflow-cn", "https://api.siliconflow.cn/v1", .Chat, "SILICONFLOW_CN_API_KEY", ""),
+    ("singularityapi-dev", "https://api.singularityapi.dev/v1", .Chat, "SINGULARITYAPI_DEV_API_KEY", ""),
+    ("singularityapi-tech", "https://api.singularityapi.tech/v1", .Chat, "SINGULARITYAPI_TECH_API_KEY", ""),
+    ("stencil", "https://cloud.stencil.so/v1", .Chat, "STENCIL_API_KEY", "STENCIL_CLOUD_URL"),
+    ("subq", "https://api.subq.ai/v1", .Chat, "SUBQ_API_KEY", ""),
+    ("synthetic", "https://api.synthetic.new/openai/v1", .Chat, "SYNTHETIC_API_KEY", ""),
+    ("umans", "https://api.code.umans.ai/v1", .Chat, "UMANS_AI_CODING_PLAN_API_KEY", ""),
+    ("venice", "https://api.venice.ai/api/v1", .Chat, "VENICE_API_KEY", ""),
+    ("wafer-serverless", "https://pass.wafer.ai/v1", .Chat, "WAFER_SERVERLESS_API_KEY", "WAFER_SERVERLESS_BASE_URL"),
+    ("xiaomi", "https://api.xiaomimimo.com/v1", .Chat, "XIAOMI_API_KEY", ""),
+    ("xiaomi-token-plan-ams", "https://token-plan-ams.xiaomimimo.com/v1", .Chat, "XIAOMI_TOKEN_PLAN_AMS_API_KEY", ""),
+    ("xiaomi-token-plan-cn", "https://token-plan-cn.xiaomimimo.com/v1", .Chat, "XIAOMI_TOKEN_PLAN_CN_API_KEY", ""),
+    ("xiaomi-token-plan-sgp", "https://token-plan-sgp.xiaomimimo.com/v1", .Chat, "XIAOMI_TOKEN_PLAN_SGP_API_KEY", ""),
+    ("yolo-auto", "https://yolo-auto.com/v1", .Chat, "YOLO_AUTO_API_KEY", "YOLO_AUTO_BASE_URL"),
+    // Not a server: applefm.blood answers for it.
+    ("apple", "http://127.0.0.1/apple", .Chat, "", ""),
+    ("ollama", "http://127.0.0.1:11434/v1", .Chat, "OLLAMA_API_KEY", "OLLAMA_BASE_URL"),
+    ("lmstudio", "http://127.0.0.1:1234/v1", .Chat, "LM_STUDIO_API_KEY", "LM_STUDIO_BASE_URL"),
+    ("llamacpp", "http://127.0.0.1:8080/v1", .Chat, "LLAMA_CPP_API_KEY", "LLAMA_CPP_BASE_URL"),
+    ("vllm", "http://127.0.0.1:8000/v1", .Chat, "VLLM_API_KEY", ""),
+    ("jan", "http://127.0.0.1:1337/v1", .Chat, "", ""),
+]
+
+/// Other names these go by.
+priv const ALIASES: [(str, str); 4] = [("llama.cpp", "llamacpp"), ("lm-studio", "lmstudio"), ("amazon-bedrock", "bedrock"), ("google-vertex", "vertex")]
+
+pub fn maker_named(name: str) -> str {
+    for a in ALIASES { if a.0 == name { return a.1.clone() } }
+    name.clone()
+}
+
+priv fn env_word(name: str) -> str needs { std.sys.Env } { if name.is_empty() { "" } else { std.sys.Env.var(name) ?? "" } }
+
+priv fn env_on(name: str) -> bool needs { std.sys.Env } { one_of(["1", "true", "yes", "on"], std.text.lower(env_word(name))) }
+
+/// The address with its `{NAME}`s filled, or empty if one of them is not set.
+priv fn filled_address(url: str) -> str needs { std.sys.Env } {
+    let out = url.clone()
+    for _ in 0..3 {
+        let at = place(out, "{", 0) ?? return out
+        let end = place(out, "}", at) ?? return ""
+        let value = env_word(out[at + 1..end])
+        // An account may be given as its whole address.
+        if value.starts_with("https://") {
+            let bare = value[8..value.len()].clone()
+            value = std.text.replace(std.text.trim_matches(bare, "/"), ".snowflakecomputing.com", "")
+        }
+        if value.is_empty() || value.contains("/") || value.contains("@") || value.contains(" ") { return "" }
+        out = "${out[0..at]}$value${out[end + 1..out.len()]}"
+    }
+    out
+}
+
+priv fn versioned(url: str) -> str {
+    let bare = std.text.trim_matches(url, "/").clone()
+    if bare.ends_with("/v1") { bare } else { "$bare/v1" }
+}
+
+priv fn moved(name: str, variable: str) -> str needs { std.sys.Env } {
+    let given = env_word(variable)
+    if name == "ollama" && given.is_empty() {
+        let host = env_word("OLLAMA_HOST")
+        if !host.is_empty() { return versioned(if host.contains("://") { host } else { "http://$host" }) }
+    }
+    if given.is_empty() { return "" }
+    // These are given without the version.
+    if one_of(["anthropic", "ollama", "llamacpp", "modal", "stencil"], name) { return versioned(given) }
+    std.text.trim_matches(given, "/").clone()
+}
+
+/// Extra header lines from `Name: value`, separated by commas or newlines.
+priv fn custom_headers(mut heads: Vec<str>) needs { std.sys.Env } {
+    let text = env_word("ANTHROPIC_CUSTOM_HEADERS")
+    for line in std.text.split(std.text.replace(text, "\n", ","), ",") {
+        let h = std.text.trim(line)
+        if h.contains(":") && !h.contains("\"") && !h.contains("\\") { heads.push(h) }
+    }
+}
+
+/// A certificate or key given as a path, or as the text of one, which is then
+/// kept in a folder only we can read.
+priv fn pem_file(variable: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let given = env_word(variable)
+    if given.is_empty() { return "" }
+    if !given.contains("-----BEGIN") {
+        if given.contains("\"") || given.contains("\n") || !(std.sys.Fs.exists(given) ?? false) { fail Failed { why: "$variable names no file: $given" } }
+        return given
+    }
+    let folder = std.path.join(settings_folder(), "tls")
+    let file = std.path.join(folder, "$variable.pem")
+    try {
+        std.sys.Fs.make_dir_all(settings_folder())?
+        if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 448)? }
+        std.sys.Fs.write_atomic(file, "${std.text.replace(given, "\\n", "\n")}\n")?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $file: ${kind.message()}" } }
+    file
+}
+
+/// curl's lines for `$NODE_EXTRA_CA_CERTS`, which adds to the machine's own
+/// list of authorities.
+priv fn extra_authorities() -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let extra = pem_file("NODE_EXTRA_CA_CERTS")?
+    if extra.is_empty() { return "" }
+    let all = std.sys.Fs.read_text("/etc/ssl/cert.pem") ?? std.sys.Fs.read_text("/etc/ssl/certs/ca-certificates.crt") ?? ""
+    let folder = std.path.join(settings_folder(), "tls")
+    let file = std.path.join(folder, "authorities.pem")
+    try {
+        std.sys.Fs.make_dir_all(settings_folder())?
+        if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 448)? }
+        std.sys.Fs.write_atomic(file, "$all\n${std.sys.Fs.read_text(extra) ?? ""}")?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $file: ${kind.message()}" } }
+    "cacert = \"$file\"\n"
+}
+
+/// The built-in one of this name, as this shell is set up for it.
+priv fn maker_of(k: u64, tls: str) -> Provider needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let name = MAKERS[k].0.clone()
+    let envs: Vec<str> = [e.clone() for e in std.text.split(MAKERS[k].3.clone(), ",")]
+    let other = moved(name, MAKERS[k].4)
+    let url = if other.is_empty() { filled_address(MAKERS[k].1) } else { other.clone() }
+    let p = Provider { name: name.clone(), url, tongue: MAKERS[k].2, env: envs[0].clone(), tls: tls.clone(), pictures: name != "deepseek" }
+    for i in 1..envs.len() { p.also.push(envs[i].clone()) }
+    // Kimi Code speaks both ways at one address.
+    if name.starts_with("kimi-code") && knob_word("", "providers", "kimiApiFormat", "auto") == "anthropic" { p.tongue = .Claude }
+    // Others that speak Claude's way know nothing of its newest additions.
+    p.plain = p.tongue is .Claude && name != "anthropic"
+    p.wants = if !MAKERS[k].4.is_empty() && MAKERS[k].1.is_empty() { MAKERS[k].4.clone() } else { unfilled(MAKERS[k].1) }
+    if one_of(["commandcode", "stencil", "cloudflare-ai-gateway"], name) { p.sorts = true }
+    if name == "azure" {
+        p.keyed = "api-key: "
+        p.wants = "AZURE_OPENAI_RESOURCE_NAME or AZURE_OPENAI_BASE_URL"
+        let version = env_word("AZURE_OPENAI_API_VERSION")
+        if !version.is_empty() && version != "v1" && !version.contains("\"") && !version.contains("&") { p.query = "?api-version=$version" }
+    }
+    if name == "cloudflare-ai-gateway" { p.keyed = "cf-aig-authorization: Bearer " }
+    if name == "coreweave" {
+        let project = env_word("COREWEAVE_PROJECT")
+        let project = if project.is_empty() { env_word("WANDB_INFERENCE_PROJECT") } else { project }
+        if !project.is_empty() { p.headers.push("OpenAI-Project: $project") }
+    }
+    if name == "anthropic" {
+        if env_on("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS") { p.plain = true }
+        if !other.is_empty() { custom_headers(mut p.headers) }
+        if env_on("CLAUDE_CODE_USE_FOUNDRY") { foundry(mut p)? }
+    }
+    p
+}
+
+/// Claude behind a company's own gateway, which may want a certificate of ours.
+priv fn foundry(mut p: Provider) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let base = env_word("FOUNDRY_BASE_URL")
+    if !base.is_empty() { p.url = versioned(base) }
+    p.plain = true
+    p.keyed = "Authorization: Bearer "
+    p.env = "ANTHROPIC_FOUNDRY_API_KEY"
+    p.also = ["ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]
+    if p.headers.is_empty() { custom_headers(mut p.headers) }
+    let cert = pem_file("CLAUDE_CODE_CLIENT_CERT")?
+    let key = pem_file("CLAUDE_CODE_CLIENT_KEY")?
+    if cert.is_empty() != key.is_empty() { fail Failed { why: "CLAUDE_CODE_CLIENT_CERT and CLAUDE_CODE_CLIENT_KEY go together" } }
+    if !cert.is_empty() { p.tls.push("cert = \"$cert\"\nkey = \"$key\"\n") }
+}
+
+priv fn unfilled(url: str) -> str {
+    let names: Vec<str> = []
+    let from: u64 = 0
+    while place(url, "{", from) is .Some(at) {
+        let end = place(url, "}", at) ?? break
+        names.push(url[at + 1..end].clone())
+        from = end + 1
+    }
+    std.text.join(names, " and ")
+}
+
+/// All the built-in ones.
+pub fn makers() -> Vec<Provider> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let tls = extra_authorities()?
+    let out: Vec<Provider> = []
+    for k in 0..MAKERS.len() { out.push(maker_of(k, tls)?) }
+    out
+}
+
+/// A gateway that serves each family of models its own way, and Azure, which
+/// calls a model what the person named its deployment.
+pub fn Choice.at_maker(move c: Choice) -> Choice needs { std.sys.Env } {
+    if c.place.name == "azure" {
+        for pair in std.text.split(env_word("AZURE_OPENAI_DEPLOYMENT_NAME_MAP"), ",") {
+            let at = std.text.find(pair, "=") ?? continue
+            if std.text.trim(pair[0..at]) == c.model { c.model = std.text.trim(pair[at + 1..pair.len()]); break }
+        }
+    }
+    if !c.place.sorts || c.place.url.is_empty() { return c }
+    let cloudflare = c.place.name == "cloudflare-ai-gateway"
+    let bare = c.model.clone()
+    for maker in ["anthropic/", "openai/"] { if bare.starts_with(maker) { bare = bare[maker.len()..bare.len()].clone() } }
+    if bare.starts_with("claude") {
+        c.place.tongue = .Claude
+        c.place.plain = true
+        if cloudflare { c.model = bare; c.place.url.push("/anthropic/v1") }
+    } else if bare.starts_with("gpt") || bare.starts_with("o3") || bare.starts_with("o4") {
+        c.place.tongue = .Replies
+        if cloudflare { c.model = bare; c.place.url.push("/openai") }
+    } else if cloudflare {
+        c.place.url.push(if c.model.starts_with("@cf/") { "/workers-ai/v1" } else { "/compat" })
+    }
+    c
+}
+
+/// A list in the settings whose entries may hold only under some folders:
+/// `"a"`, or `{"path": "~/work", "providers": ["b"]}`.
+pub fn scoped_list(v: std.json.Value) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let here = std.sys.Fs.resolve(".") ?? ""
+    let home = env_word("HOME")
+    let out: Vec<str> = []
+    for x in parts_of(v) {
+        if x.as_str() is .Some(s) { out.push(s.clone()); continue }
+        let holds = false
+        for key in ["path", "paths", "pathPrefix", "pathPrefixes"] {
+            for given in one_or_many(dig(x, [key.clone()])) {
+                let at = if given.starts_with("~") { "$home${given[1..given.len()]}" } else { given.clone() }
+                let top = std.sys.Fs.resolve(at) ?? at
+                if here == top || here.starts_with("$top/") { holds = true }
+            }
+        }
+        if !holds { continue }
+        for key in ["providers", "models", "values", "items"] { for s in one_or_many(dig(x, [key.clone()])) { out.push(s.clone()) } }
+    }
+    out
+}
+
+priv fn one_or_many(v: std.json.Value) -> Vec<str> {
+    if v.as_str() is .Some(s) { return [s.clone()] }
+    let out: Vec<str> = []
+    for x in parts_of(v) { if x.as_str() is .Some(s) { out.push(s.clone()) } }
+    out
+}
+
+/// Whether `enabledModels` in the settings leaves this one to be used.
+pub fn model_enabled(patterns: [str], provider: str, model: str) -> bool {
+    if patterns.is_empty() { return true }
+    let full = "$provider/$model"
+    for p in patterns { if glob_fits(p, full) || glob_fits(p, model) || p == provider { return true } }
+    false
+}

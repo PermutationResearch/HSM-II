@@ -1,0 +1,20 @@
+/// Headless automation: a Lua project file, continuous frame capture and audio.
+namespace bterm
+
+priv fn bt_lua_project(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(text) {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("--") { continue }
+        out.push(t.clone())
+    }
+    out
+}
+
+priv fn bt_film_frames(seconds: u64, fps: u64) -> u64 {
+    seconds * std.num.max(fps, 1)
+}
+
+priv fn bt_film_audio_name(movie: str) -> str {
+    if movie.ends_with(".mp4") { "${movie[0u64..movie.len() - 4u64]}.wav" } else { "$movie.wav" }
+}

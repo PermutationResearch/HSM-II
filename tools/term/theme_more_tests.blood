@@ -1,0 +1,6 @@
+namespace bterm
+
+test "a CSS theme is complete when it sets background and foreground" {
+    assert bt_css_complete(":root { --tv-bg: #000; --tv-fg: #fff; --ansi0: #000; }")
+    assert !bt_css_complete(":root { --tv-bg: #000; }")
+}

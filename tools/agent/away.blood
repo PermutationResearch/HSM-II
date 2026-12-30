@@ -25,7 +25,7 @@ pub fn Shop.run_far(s: Shop, name: str, options: str, line: str, seconds: u64) -
     words.push(line.clone())
     for w in words { std.sys.arg(mut cmd, w) }
     std.sys.in_dir(mut cmd, s.root)
-    let ran = try { watch(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run e2b: ${kind.message()}" } }
+    let ran = try { watch(cmd, seconds, 0)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run e2b: ${kind.message()}" } }
     // Not the agent's fault, and nothing it could mend.
     if ran.code == 125 || ran.code == 127 && ran.text.starts_with("env: ") { fail Failed { why: "the check could not run at E2B: ${clip(std.text.trim(ran.text), 2_000)}\nresume:  code-agent resume $name\ndiscard: checkout rm $name --force" } }
     ran

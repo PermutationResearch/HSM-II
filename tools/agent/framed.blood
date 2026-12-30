@@ -1,0 +1,35 @@
+namespace agent
+
+/// Goes into the frame an iframe shows. One of the same site is reached through
+/// the page; one of another site is a target of its own.
+pub fn enter_frame(mut c: Cdp, selector: str) needs { Machine } fails { Failed } {
+    c.root = "document"
+    let seen = "(()=>{const f=document.querySelector(${std.json.encode(selector)});if(!f)return null;f.scrollIntoView({block:'center'});const r=f.getBoundingClientRect();return {src:f.src,same:!!f.contentDocument,x:r.x+f.clientLeft,y:r.y+f.clientTop}})()"
+    let v = dig(c.ask("Runtime.evaluate", "{\"expression\":${std.json.encode(seen)},\"returnByValue\":true}")?, ["result", "value"])
+    if v is .Null { fail Failed { why: "there is no frame $selector" } }
+    c.left = dig(v, ["x"]).as_f64() ?? 0.0
+    c.top = dig(v, ["y"]).as_f64() ?? 0.0
+    if dig(v, ["same"]).as_bool() ?? false {
+        c.root = "document.querySelector(${std.json.encode(selector)}).contentDocument"
+        let frame = c.ask("Runtime.evaluate", "{\"expression\":${std.json.encode("document.querySelector(${std.json.encode(selector)})")}}")?
+        let node = c.ask("DOM.describeNode", "{\"objectId\":${std.json.encode(text_at(dig(frame, ["result"]), "objectId"))}}")?
+        c.frame_id = text_at(dig(node, ["node"]), "frameId")
+        return
+    }
+    let src = text_at(v, "src")
+    for t in parts_of(dig(c.ask("Target.getTargets")?, ["targetInfos"])) {
+        if text_at(t, "type") == "iframe" && text_at(t, "url") == src {
+            c.over = c.tab.clone()
+            c.attach(text_at(t, "targetId"))?
+            return
+        }
+    }
+    fail Failed { why: "the frame $selector cannot be reached" }
+}
+
+/// Every frame of the page, and those of other sites with their addresses.
+pub fn frames_of(mut c: Cdp) -> str needs { Machine } fails { Failed } {
+    let found = c.ask("Runtime.evaluate", "{\"expression\":\"JSON.stringify([...document.querySelectorAll('iframe,frame')].map((f,i)=>(f.id?'#'+f.id:f.name?'iframe[name=\\\"'+f.name+'\\\"]':'iframe:nth-of-type('+(i+1)+')')+'  '+f.src+(f.contentDocument?'':'  (another site)')))\",\"returnByValue\":true}")?
+    let all = std.json.decode<Vec<str>>(dig(found, ["result", "value"]).as_str() ?? "[]") ?? []
+    if all.is_empty() { "no frames" } else { std.text.join(all, "\n") }
+}

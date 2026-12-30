@@ -1,0 +1,253 @@
+/// Teams: each has its own sandboxes, snapshots, volumes, secrets, events and
+/// keys, in a home of its own under the main one. Images and templates are kept
+/// once, in the main home. The main home is the team `local`, the operator's.
+namespace microvm
+
+@derive(std.Json)
+pub struct Team {
+    pub id: str = ""
+    pub name: str = ""
+    pub blocked: bool = false
+    /// Its public templates are known to every team by their bare names.
+    pub system: bool = false
+    /// The most sandboxes it may have at once; 0 for no limit.
+    pub maxSandboxes: u64 = 0u64
+    /// And the most builds at once, and of each sandbox the most CPUs, memory,
+    /// disk and hours of life; 0 for no limit.
+    pub maxBuilds: u64 = 0u64
+    pub maxVcpus: u64 = 0u64
+    pub maxMemoryMB: u64 = 0u64
+    pub maxDiskMB: u64 = 0u64
+    pub maxHours: u64 = 0u64
+    pub createdAt: str = ""
+    /// Its name as an address has it; empty for a team made before there was one.
+    pub slug: str = ""
+}
+
+/// Lower case letters, digits and single dashes, as vibemon makes a slug.
+fn slugify(name: str) -> str {
+    let out: Vec<u8> = []
+    // Any run of other characters is one dash, and none at either end.
+    let dash = false
+    for b in std.bytes.of_str(name) {
+        if !std.text.is_ascii_alnum(b) { dash = true; continue }
+        if dash && !out.is_empty() { out.push(45u8) }
+        dash = false
+        out.push(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+    }
+    if out.is_empty() { "team" } else { std.text.from_utf8_lossy(out.view_of()) }
+}
+
+pub fn slug_of(t: Team) -> str { if t.slug.is_empty() { slugify(t.name) } else { t.slug.clone() } }
+
+/// What went with a team that was deleted, as vibemon tells it.
+@derive(std.Json)
+pub struct Removed {
+    pub teamID: str = ""
+    pub slug: str = ""
+    pub killedSandboxes: u64 = 0u64
+    pub cancelledBuilds: u64 = 0u64
+    pub templates: u64 = 0u64
+    pub volumes: u64 = 0u64
+    pub secrets: u64 = 0u64
+    pub webhooks: u64 = 0u64
+    pub apiKeys: u64 = 0u64
+}
+
+/// The main home, whichever team's home is in use.
+pub fn main_home() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var("MICROVM_ROOT") ?? ""
+    if root.is_empty() { home() } else { root }
+}
+
+/// The team whose home is in use; empty for the main one.
+pub fn current_team() -> str needs { std.sys.Env } {
+    let at = home()
+    let under = "${main_home()}/t/"
+    if at.starts_with(under) { at[under.len()..at.len()].clone() } else { "" }
+}
+
+pub fn team_home(id: str) -> str needs { std.sys.Env } {
+    if id.is_empty() { main_home() } else { std.path.join(std.path.join(main_home(), "t"), id) }
+}
+
+priv fn teams_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "teams.json") }
+
+pub fn teams() -> Vec<Team> needs { std.sys.Fs, std.sys.Env } {
+    let read: Option<str> = try std.sys.Fs.read_text(teams_file())
+    teams_in(read ?? "")
+}
+
+priv fn teams_in(text: str) -> Vec<Team> {
+    let made = try std.json.decode<Vec<Team>>(if text.is_empty() { "[]" } else { text.clone() })
+    match made { .Ok(t) => t.clone(), .Err(_) => [] }
+}
+
+/// The main team's id and every other one's, as the homes are named.
+pub fn team_ids() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let all: Vec<str> = [""]
+    for t in teams() { all.push(t.id.clone()) }
+    if is_node() {
+        for e in std.sys.Fs.list(std.path.join(main_home(), "t")) ?? [] { if good_name(e.name) && !all.contains(e.name) { all.push(e.name.clone()) } }
+    }
+    all
+}
+
+pub fn team_of(id: str) -> Team needs { std.sys.Fs, std.sys.Env } {
+    for t in teams() { if t.id == id { return t.clone() } }
+    if is_node() && !id.is_empty() { return Team { id: id.clone(), name: id.clone() } }
+    Team { id: "local", name: "local" }
+}
+
+/// Whether this server is a node of a cluster: it keeps no log, so it has no
+/// list of teams and no keys, and knows a team by its folder alone.
+pub fn is_node() -> bool needs { std.sys.Fs, std.sys.Env } { there(std.path.join(main_home(), "node-only")) }
+
+priv fn note_teams(held: Shared, all: Vec<Team>) needs { Stay } fails { Refused, std.sys.IoError } {
+    put_shared(held, std.json.encode(all))?
+}
+
+pub fn add_team(name: str, most: u64) -> Team needs { Stay } fails { Refused, std.sys.IoError } {
+    if name.is_empty() || name.len() > 100u64 { fail Refused { why: "a team needs a name of up to 100 characters" } }
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
+    let all = teams_in(held.text)
+    for t in all { if t.name == name { fail Refused { why: "there is a team $name already" } } }
+    // Short, as the path of a machine's socket may have 104 characters.
+    let slug = slugify(name)
+    let free = slug.clone()
+    let n = 2u64
+    let taken: Vec<str> = []
+    for t in all { taken.push(slug_of(t)) }
+    while taken.contains(free) { free = "$slug-$n"; n += 1u64 }
+    let t = Team { id: random_hex(3), name: name.clone(), maxSandboxes: most, createdAt: time_text(), slug: free }
+    let dir = team_home(t.id)
+    std.sys.Fs.make_dir_all(dir)?
+    all.push(t.clone())
+    note_teams(held, all)?
+    t
+}
+
+/// Sets limits given as NAME=NUMBER; the others stay as they are.
+pub fn limit_team(id: str, words: [str]) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
+    let all = teams_in(held.text)
+    for i in 0..all.len() {
+        if all[i].id != id { continue }
+        let t = all[i].clone()
+        for w in words {
+            let p = std.text.split_once(w, "=") ?? std.text.Pair { before: w.clone(), after: "" }
+            let n = std.num.parse_u64(p.after) ?? fail Refused { why: "a limit is NAME=NUMBER, not $w" }
+            match p.before {
+                "sandboxes" => t.maxSandboxes = n,
+                "builds" => t.maxBuilds = n,
+                "vcpus" => t.maxVcpus = n,
+                "memory" => t.maxMemoryMB = n,
+                "disk" => t.maxDiskMB = n,
+                "hours" => t.maxHours = n,
+                _ => fail Refused { why: "the limits are sandboxes, builds, vcpus, memory, disk and hours" },
+            }
+        }
+        all[i] = t
+        note_teams(held, all)?
+        return
+    }
+    fail Refused { why: "there is no team $id" }
+}
+
+pub fn set_system(id: str, system: bool) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
+    let all = teams_in(held.text)
+    for i in 0..all.len() {
+        if all[i].id != id { continue }
+        all[i].system = system
+        note_teams(held, all)?
+        return
+    }
+    fail Refused { why: "there is no team $id" }
+}
+
+pub fn block_team(id: str, blocked: bool) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
+    let all = teams_in(held.text)
+    let found = false
+    for i in 0..all.len() { if all[i].id == id { all[i].blocked = blocked; found = true } }
+    if !found { fail Refused { why: "there is no team $id" } }
+    note_teams(held, all)?
+}
+
+/// Why deleting this team would end something, as vibemon says it: empty where
+/// it would not.
+pub fn team_in_use(id: str) -> str needs { Stay, Door } {
+    let team = team_of(id)
+    if team.id != id { return "" }
+    let slug = slug_of(team)
+    if team.system { return "team '$slug' is a system team whose public templates other teams use; force the delete to remove it" }
+    let was = current_team()
+    enter(id)
+    let live: Vec<str> = []
+    for l in listed() { if l.state != "snapshot" && l.state != "stopped" { live.push(l.name.clone()) } }
+    let builds = unfinished()
+    enter(was)
+    let parts: Vec<str> = []
+    if !live.is_empty() { parts.push("running or paused sandboxes ${some_named(live)}") }
+    if !builds.is_empty() { parts.push("unfinished builds ${some_named(builds)}") }
+    if parts.is_empty() { return "" }
+    "team '$slug' has ${std.text.join(parts, " and ")}; force the delete to kill and cancel them"
+}
+
+/// Ten names at most, and how many more there are.
+priv fn some_named(all: Vec<str>) -> str {
+    let part: Vec<str> = []
+    for one in all { if part.len() < 10u64 { part.push(one.clone()) } }
+    let said = std.text.join(part, ", ")
+    if all.len() > 10u64 { "$said and ${all.len() - 10u64} more" } else { said }
+}
+
+/// Stops the team's sandboxes and throws away all it has.
+pub fn remove_team(id: str) -> Removed needs { Stay, Door } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
+    let kept: Vec<Team> = []
+    let out = Removed {}
+    for t in teams_in(held.text) {
+        if t.id == id { out.teamID = t.id.clone(); out.slug = slug_of(t) } else { kept.push(t.clone()) }
+    }
+    if out.teamID != id { fail Refused { why: "there is no team $id" } }
+    let was = current_team()
+    enter(id)
+    defer { enter(was) }
+    let failed = 0u64
+    for l in listed() {
+        if l.state == "snapshot" { continue }
+        let went: Option<()> = try stop(l.name)
+        if went is .Some(_) { out.killedSandboxes += 1u64 } else { failed += 1u64 }
+    }
+    if failed > 0u64 { fail Refused { why: "$failed sandboxes of team '${out.slug}' could not be killed; the team stays blocked, retry the delete" } }
+    out.cancelledBuilds = cancel_builds()?.cancelledCount
+    for name in template_names_all() {
+        if template_info(name).team != id { continue }
+        remove_template(name)?
+        out.templates += 1u64
+    }
+    out.volumes = local_volumes().len()
+    out.secrets = secrets().len()
+    out.webhooks = hooks().len()
+    out.apiKeys = keys().len()
+    note_teams(held, kept)?
+    drop_keys_of(id)?
+    // In a cluster, each member ends what the team had there.
+    note_gone(id)?
+    std.sys.Fs.remove_tree(team_home(id))?
+    out
+}
+
+/// Makes the team's home the one that this process, and what it starts, uses.
+pub fn enter(id: str) needs { std.sys.Env, Door } {
+    let root = main_home()
+    let at = team_home(id)
+    Door.home(std.bytes.of_str(at), std.bytes.of_str(root))
+}

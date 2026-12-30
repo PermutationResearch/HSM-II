@@ -1,0 +1,31 @@
+/// Settings coverage: every known key has a page, a kind and a default.
+namespace bterm
+
+priv struct BtSettingInfo { key: str, page: str, kind: str, initial: str }
+
+priv fn bt_setting_catalog() -> Vec<BtSettingInfo> {
+    let items: Vec<BtSettingInfo> = []
+    for line in std.text.lines(cfg_render_toml(cfg_default())) {
+        let split = std.text.find(line, " = ") ?? continue
+        let key = line[0u64..split].trim().clone()
+        let value = line[split + 3u64..line.len()].trim().clone()
+        let kind = if value == "true" || value == "false" { "bool" } else if value.starts_with("\"") { "text" } else if value.starts_with("[") { "list" } else { "number" }
+        items.push(BtSettingInfo { key: key.clone(), page: bt_setting_page(key), kind: kind.clone(), initial: value.clone() })
+    }
+    items
+}
+
+priv fn bt_setting_known(key: str) -> bool {
+    for item in bt_setting_catalog() { if item.key == key { return true } }
+    false
+}
+
+priv fn bt_setting_page(key: str) -> str {
+    match key {
+        "theme" | "font_family" | "font_features" | "font_size" | "line_height" | "cell_width" | "padding_x" | "padding_y" | "glass" | "background_opacity" | "background_image" | "background_image_opacity" | "background_slideshow" | "unfocused_split_opacity" => "Appearance",
+        "tabs" | "widgets" | "widget_bar" | "pane_headers" | "side_hidden" | "side_auto_hide" | "side_numbers" | "new_tabs_in_home" | "interface_layout" | "pane_gap" | "show_hotkey" | "menu_bar" => "Tabs and windows",
+        "voice_record" | "voice_transcribe" | "auto_fetch" | "bring_waiting" => "Agents and Git",
+        "update_check" | "secure_keyboard_entry" => "Other",
+        _ => "Terminal",
+    }
+}

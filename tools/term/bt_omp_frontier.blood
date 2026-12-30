@@ -1,0 +1,156 @@
+namespace bterm
+
+/// A small offline reference set from the bundled omp 19.8.14 model catalog.
+/// Scores are the catalog's "int" field. Prices are dollars per million
+/// tokens at its 3:1 input/output mix, not estimates for the user's account.
+/// OpenAI, DeepSeek and Refuseless (Kimi) supply the six reference routes.
+priv struct BtBenchmark {
+    id: str, name: str, family: str, score: u64, cost: f32
+}
+
+priv fn bt_benchmark_id(label: str) -> str {
+    let id = std.text.lower(label)
+    if id == "deepseek/deepseek-flash" { return "deepseek-v4-flash" }
+    if (try std.text.rfind(id, "/")) is .Ok(i) { id = id[i + 1..id.len()].clone() }
+    if id == "deepseek-v4-flash-vision-exp" { return "deepseek-v4-flash" }
+    id
+}
+
+priv fn bt_benchmarks() -> Vec<BtBenchmark> {
+    [
+        BtBenchmark { id: "gpt-6-luna", name: "GPT-6 Luna", family: "GPT", score: 24, cost: 0.20 },
+        BtBenchmark { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash", family: "DeepSeek", score: 31, cost: 0.525 },
+        BtBenchmark { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", family: "Kimi", score: 43, cost: 0.8125 },
+        BtBenchmark { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", family: "GPT", score: 47, cost: 2.0 },
+        BtBenchmark { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", family: "GPT", score: 54, cost: 4.0 },
+        BtBenchmark { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", family: "GPT", score: 61, cost: 16.0 },
+    ]
+}
+
+priv fn bt_omp_intelligence(label: str) -> str {
+    let id = bt_benchmark_id(label)
+    for b in bt_benchmarks() { if id == b.id { return "${b.score}" } }
+    match id {
+        "deepseek-v4.1-flash" => "38",
+        "deepseek-v4.1-flash-1214" => "36",
+        "deepseek-v4.1-flash-1017" => "31",
+        _ => "",
+    }
+}
+
+/// Include available V4.1 routes (Fireworks and OpenRouter) in cost order.
+/// Only successive improvements in intelligence belong on the frontier.
+priv fn bt_frontier_series(panel: BtOmpPicker) -> Vec<BtBenchmark> {
+    let flash = false
+    let dated = false
+    for row in panel.rows {
+        // Prices belong to routes. A matching suffix on another host
+        // does not entitle it to the same quote.
+        let label = std.text.lower(row.label)
+        let id = bt_benchmark_id(label)
+        if label.starts_with("fireworks/") && id == "deepseek-v4.1-flash" { flash = true }
+        if label.starts_with("openrouter/") && id == "deepseek-v4.1-flash-1214" { dated = true }
+    }
+    let series: Vec<BtBenchmark> = []
+    if dated { series.push(BtBenchmark { id: "deepseek-v4.1-flash-1214", name: "V4.1 Flash 1214", family: "DeepSeek", score: 36, cost: 0.04 }) }
+    for b in bt_benchmarks() {
+        if b.id == "deepseek-v4-flash" && flash {
+            series.push(BtBenchmark { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", family: "DeepSeek", score: 38, cost: 0.525 })
+        } else if series.is_empty() || series[series.len() - 1].score < b.score { series.push(b.clone()) }
+    }
+    series
+}
+
+priv fn bt_frontier_color(pal: ChPalette, family: str) -> ui.Color {
+    match family {
+        "DeepSeek" => ch_tone(pal, 0xF2760A, 0xC45500),
+        "Kimi" => ch_tone(pal, 0x00B995, 0x00856C),
+        _ => ch_tone(pal, 0x987BFF, 0x704BC8),
+    }
+}
+
+priv fn bt_frontier_x(cost: f32, low: f32, w: f32) -> f32 {
+    36.0 + (std.f32.log10(cost) - low) / (1.32 - low) * (w - 54.0)
+}
+
+priv fn bt_frontier_y(score: f32, h: f32) -> f32 {
+    55.0 + (66.0 - score) / 45.0 * (h - 116.0)
+}
+
+priv fn bt_frontier_paint(mut c: ui.canvas.Ctx, pal: ChPalette, series: [BtBenchmark], selected: str, low: f32, w: f32, h: f32) {
+    let edge = ch_tone(pal, 0x34333E, 0xC9CAD2)
+    let rule = ui.canvas.StrokeStyle { ink: edge, width: 0.85 }
+    let grid = ui.canvas.StrokeStyle { ink: edge, width: 0.65, dash_period: 6.0, dash_duty: 0.45 }
+    let pen = ui.canvas.StrokeStyle { ink: ch_tone(pal, 0xA7A5B9, 0x797988), width: 1.3 }
+    let bottom = h - 61.0
+    c.line(ui.canvas.Pt.new(36.0, 55.0), ui.canvas.Pt.new(36.0, bottom), rule)
+    c.line(ui.canvas.Pt.new(36.0, bottom), ui.canvas.Pt.new(w - 18.0, bottom), rule)
+    for cost in [1.0f32, 10.0f32] {
+        let x = bt_frontier_x(cost, low, w)
+        c.line(ui.canvas.Pt.new(x, 55.0), ui.canvas.Pt.new(x, bottom), grid)
+    }
+    for score in [40.0f32, 60.0f32] {
+        let y = bt_frontier_y(score, h)
+        c.line(ui.canvas.Pt.new(36.0, y), ui.canvas.Pt.new(w - 18.0, y), grid)
+    }
+    let prev = ui.canvas.Pt.new(0.0, 0.0)
+    for i in 0u64..series.len() {
+        let p = ui.canvas.Pt.new(bt_frontier_x(series[i].cost, low, w), bt_frontier_y(series[i].score.to_f32(), h))
+        if i > 0 { c.line(prev, p, pen) }
+        prev = p
+    }
+    for b in series {
+        let dot = ui.canvas.Pt.new(bt_frontier_x(b.cost, low, w), bt_frontier_y(b.score.to_f32(), h))
+        let ink = bt_frontier_color(pal, b.family)
+        let r: f32 = if b.id == selected { 8.0 } else { 4.6 }
+        c.set_alpha(0.27)
+        c.arc(dot, (r + 1.8) * 0.5, 0.0, 6.283185, ui.canvas.StrokeStyle { ink, width: r + 1.8 })
+        c.set_alpha(1.0)
+        c.arc(dot, r * 0.5, 0.0, 6.283185, ui.canvas.StrokeStyle { ink, width: r + 0.5 })
+    }
+}
+
+priv fn bt_frontier_text(mut v: ui.View<BtMsg>, index: u64, text: str, ink: ui.Color, x: f32, y: f32, size: f32) {
+    v.row_ix(index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.text("label", text.clone(), ch_text_style(mut v, ink, size, ui.FACE_REGULAR))
+    }
+}
+
+priv fn bt_omp_frontier(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, w: f32, h: f32) {
+    let series = bt_frontier_series(panel)
+    let low: f32 = if series[0].cost < 0.1 { -1.55 } else { -0.82 }
+    let selected = if panel.selected < panel.rows.len() { bt_benchmark_id(panel.rows[panel.selected].label) } else { "" }
+    let dim = ch_tone(pal, 0xABA8BF, 0x525465)
+    let small = w < 340.0 || h < 320.0
+    let size: f32 = if small { 10.0 } else { 11.5 }
+    v.stack("frontier", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.canvas("curve", ui.Size { w, h }, |mut c, _| { bt_frontier_paint(mut c, pal, series, selected, low, w, h) })
+        v.row("heading", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.text("title", "Frontier", ch_text_style(mut v, ch_ink(pal), 18.0, ui.FACE_SEMIBOLD))
+        }
+        bt_frontier_text(mut v, 0, "Int", dim, 15.0, 56.0, 10.5)
+        bt_frontier_text(mut v, 1, "60", dim, 15.0, bt_frontier_y(60.0, h) - 6.0, 10.5)
+        bt_frontier_text(mut v, 2, "40", dim, 15.0, bt_frontier_y(40.0, h) - 6.0, 10.5)
+        bt_frontier_text(mut v, 3, "$$1", dim, bt_frontier_x(1.0, low, w) - 7.0, h - 53.0, 10.5)
+        bt_frontier_text(mut v, 4, "$$10", dim, bt_frontier_x(10.0, low, w) - 11.0, h - 53.0, 10.5)
+        bt_frontier_text(mut v, 5, "$$/M", dim, w - 35.0, h - 53.0, 10.5)
+        for i in 0u64..series.len() {
+            let b = series[i]
+            let x = bt_frontier_x(b.cost, low, w)
+            let y = bt_frontier_y(b.score.to_f32(), h)
+            let extent = b.name.len().to_f32() * size * 0.55
+            let left = if x + extent + 14.0 > w { x - extent - 9.0 } else { x + 10.0 }
+            bt_frontier_text(mut v, i + 10, b.name, if b.id == selected { ch_ink(pal) } else { dim }, left, y - 7.0, size)
+        }
+        v.row("legend", ui.Box { w: .Fill, h: .Fill, align: .End, gap: 13.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            let families = ["GPT", "DeepSeek", "Kimi"]
+            for i in 0u64..families.len() {
+                v.row_ix(i, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                    let color = bt_frontier_color(pal, families[i])
+                    v.rect("swatch", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(color), corners: .Circle }) })
+                    v.text("family", families[i].clone(), ch_text_style(mut v, dim, 10.5, ui.FACE_REGULAR))
+                }
+            }
+        }
+    }
+}

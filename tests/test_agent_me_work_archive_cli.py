@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class WorkArchiveCliTests(unittest.TestCase):
     def test_complete_local_import_is_standalone_and_keeps_sources(self):
-        kit = Path.home() / "ai-history-kit"
+        kit = Path(os.environ.get("AIHISTORY_KIT", Path.home() / "ai-history-kit"))
         if not (kit / "aihistory").is_dir():
             self.skipTest("Local ai-history-kit dependency is not installed")
         with tempfile.TemporaryDirectory() as folder:

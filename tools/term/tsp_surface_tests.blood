@@ -1,0 +1,237 @@
+namespace bterm
+
+priv fn bt_surface(t: vt.Terminal) -> vt.Snapshot {
+    let snap = t.snapshot()
+    assert t.sink.tsp_overlay(mut snap)
+    snap
+}
+
+priv fn bt_surface_show(mut t: vt.Terminal, id: str, mode: str, caption: str) {
+    t.feed_str("\x1b_tsp;o;{\"id\":\"$id\",\"mode\":\"$mode\"}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"$id\",\"s\":1,\"ops\":[[\"add\",\"main\",\"$id\",null,{\"id\":\"main\",\"k\":\"col\",\"c\":[{\"id\":\"caption\",\"k\":\"text\",\"p\":{\"text\":\"$caption\"}}]}]]}\x1b\\")
+}
+
+test "TSP screen covers inline while both documents receive frames, then restores the hidden grid" {
+    let t = vt.Terminal.new(6u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("shell\r\nhidden")
+    bt_surface_show(mut t, "chat", "inline", "base")
+    let first = bt_surface(t)
+    assert first.rows[0u64].runs[0u64].text == "base"
+    assert first.rows[1u64].runs.is_empty()
+    bt_surface_show(mut t, "cover", "screen", "overlay")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":2,\"ops\":[[\"text\",\"caption\",\"append\",\" updated\"]]}\x1b\\")
+    assert t.sink.tsp_pending.len() == 3u64
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "overlay"
+    t.feed_str("\x1b_tsp;x;{\"id\":\"cover\",\"keep\":true}\x1b\\")
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "base updated"
+    t.feed_str("\x1b_tsp;x;{\"id\":\"chat\",\"keep\":false}\x1b\\")
+    assert !t.sink.tsp_visible()
+    assert t.row_text(0u64) == "shell"
+    assert t.row_text(1u64) == "hidden"
+}
+
+test "TSP default inline retains only main until prompt and static documents send no replies" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\",\"listen\":false}\x1b\\")
+    t.feed_str(bt_tsp_frame(BT_TSP_CARD))
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "Build"
+    t.feed_str(BT_TSP_CLOSE)
+    assert !t.sink.tsp_interactive()
+    assert bt_surface(t).rows[1u64].runs[0u64].text == "Passed"
+    assert t.sink.tsp_pending.is_empty()
+    t.feed_str("\x1b]133;A\x07")
+    assert !t.sink.tsp_visible()
+}
+
+test "TSP alternate screen has its own screen document and no inline document" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    t.sink.tsp_listen(true)
+    bt_surface_show(mut t, "session", "inline", "chat")
+    t.feed_str("\x1b[?1049h")
+    bt_surface_show(mut t, "bad", "inline", "ignore")
+    assert !t.sink.tsp_visible()
+    bt_surface_show(mut t, "app", "screen", "alternate")
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "alternate"
+    t.feed_str("\x1b[?1049l")
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "chat"
+    t.feed_str("\x1b[?1049h")
+    assert !t.sink.tsp_visible()
+}
+
+test "TSP dock and layer share placement with hit tests and negotiated UTF-16 edits" {
+    let t = vt.Terminal.new(6u64, 40u64)
+    t.sink.tsp_listen(true)
+    bt_surface_show(mut t, "session", "inline", "chat")
+    let field = "{\"id\":\"compose\",\"k\":\"editor\",\"p\":{\"text\":\"A😀Z\",\"cursor\":3,\"anchor\":1}}"
+    let button = "{\"id\":\"send\",\"k\":\"button\",\"p\":{\"text\":\"Send\"}}"
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"session\",\"s\":2,\"ops\":[[\"add\",\"dock\",\"session\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[$field]}],[\"add\",\"layer\",\"session\",null,{\"id\":\"layer\",\"k\":\"col\",\"c\":[$button]}],[\"focus\",\"compose\"]]}\x1b\\")
+    let snap = bt_surface(t)
+    assert snap.rows[0u64].runs[0u64].text == "[ Send ]"
+    assert snap.rows[5u64].runs[0u64].text == "A😀Z"
+    assert t.sink.tsp_hit(snap, 0u64, 3u64) == .Some(("send", "click"))
+    assert t.sink.tsp_replace("compose", 1u64, 3u64, "x") is .None
+    t.feed_str("\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"features\":[\"edit\"]}\x1b\\")
+    assert t.sink.tsp_replace("compose", 1u64, 2u64, "x") is .None
+    let .Some(event) = t.sink.tsp_replace("compose", 1u64, 3u64, "😀") else { assert false; return }
+    assert event.contains("\"from\":1,\"to\":3,\"text\":\"😀\",\"cursor\":3,\"len\":4")
+    let .Some(key) = t.sink.tsp_key(vt.KeyEvent { key: .Backspace }) else { assert false; return }
+    assert key.contains("\"from\":1,\"to\":3,\"text\":\"\",\"cursor\":1")
+    let .Some(click) = t.sink.tsp_place(snap, 5u64, 1u64) else { assert false; return }
+    assert click.len() == 1u64 && click[0u64].contains("\"from\":1,\"to\":1")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"session\",\"s\":3,\"ops\":[[\"set\",\"compose\",{\"readonly\":true}]]}\x1b\\")
+    assert t.sink.tsp_replace("compose", 1u64, 3u64, "x") is .None
+    t.feed_str("\x1b_tsp;x;{\"id\":\"session\"}\x1b\\")
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "chat"
+    assert bt_surface(t).rows[5u64].runs.is_empty()
+}
+
+test "TSP chunks assemble bytes before decoding UTF-8 and only the last chunk acknowledges" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    t.sink.tsp_listen(true)
+    bt_surface_show(mut t, "chat", "inline", "base")
+    let bytes = std.bytes.of_str("😀")
+    t.feed_str("\x1b_tsp;f;c=k7;m=1;{\"sf\":\"chat\",\"s\":2,\"ops\":[[\"text\",\"caption\",\"append\",\"")
+    t.feed(bytes[0u64..2u64])
+    t.feed_str("\x1b\\")
+    assert t.sink.tsp_pending.len() == 1u64
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "base"
+    t.feed_str("\x1b_tsp;f;other-key=ignored;c=k7;")
+    t.feed(bytes[2u64..4u64])
+    t.feed_str(";x=1\"]]}\x1b\\")
+    assert t.sink.tsp_pending.len() == 2u64
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "base😀;x=1"
+}
+
+test "TSP interrupted chunks report an error and process the interrupting packet independently" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;o;c=alpha;m=1;{\"id\":\"lost\x1b\\")
+    t.feed_str("\x1b_tsp;o;c=beta;m=1;{\"id\":\"new\x1b\\")
+    assert !t.sink.tsp_visible()
+    assert t.sink.tsp_pending.len() == 1u64
+    let (kind, message, _) = t.sink.tsp_pending[0u64]
+    assert kind == "error" && message == "chunked o message c=alpha dropped: interrupted"
+    t.feed_str("\x1b_tsp;o;c=beta;\"}\x1b\\")
+    assert t.sink.tsp_id() == "new"
+    t.feed_str("\x1b_tsp;f;c=stop;m=1;{\x1b\\")
+    t.feed_str("\x1b_tsp;x;{\"id\":\"new\",\"keep\":false}\x1b\\")
+    assert t.sink.tsp_pending.len() == 2u64
+    assert !t.sink.tsp_visible()
+}
+
+test "TSP accepts a chunked frame larger than the negotiated per-message body limit" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    let spaces: str = " "
+    for _ in 0u64..15u64 { spaces = "$spaces$spaces" }
+    t.feed_str(BT_TSP_OPEN)
+    t.feed_str("\x1b_tsp;f;c=k;m=1;{\"sf\":\"report\",$spaces\x1b\\")
+    t.feed_str("\x1b_tsp;f;c=k;$spaces\"s\":1,\"ops\":[[\"add\",\"main\",\"report\",null,$BT_TSP_CARD]]}\x1b\\")
+    t.feed_str(BT_TSP_CLOSE)
+    assert t.row_text(0u64) == "Build"
+    assert t.sink.tsp_pending.is_empty()
+}
+
+test "TSP multiline editor scrolls to the cursor and maps visible rows to full UTF-16 offsets" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"features\":[\"edit\"]}\x1b\\")
+    t.feed_str("\x1b_tsp;o;{\"id\":\"chat\"}\x1b\\")
+    let editor = "{\"id\":\"note\",\"k\":\"editor\",\"p\":{\"text\":\"😀\\nabc\\nxy\",\"maxLines\":2,\"nowrap\":true}}"
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":1,\"ops\":[[\"add\",\"main\",\"chat\",null,{\"id\":\"main\",\"k\":\"col\",\"c\":[$editor]}],[\"focus\",\"note\"]]}\x1b\\")
+    let snap = bt_surface(t)
+    assert snap.rows[0u64].runs[0u64].text == "abc"
+    assert snap.rows[1u64].runs[0u64].text == "xy"
+    let .Some(click) = t.sink.tsp_place(snap, 0u64, 1u64) else { assert false; return }
+    assert click[0u64].contains("\"from\":4,\"to\":4")
+    let .Some(home) = t.sink.tsp_key(vt.KeyEvent { key: .Home }) else { assert false; return }
+    assert home.contains("\"from\":7,\"to\":7")
+    assert t.sink.tsp_replace("note", 1u64, 4u64, "") is .None
+    assert t.sink.tsp_replace("note", 2u64, 8u64, "x") is .Some(_)
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":2,\"ops\":[[\"set\",\"note\",{\"topline\":0}]]}\x1b\\")
+    let pinned = bt_surface(t)
+    assert pinned.rows[0u64].runs[0u64].text == "😀"
+    assert pinned.cursor is .Hidden
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":3,\"ops\":[[\"set\",\"note\",{\"topline\":null,\"followCursor\":false}]]}\x1b\\")
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "😀"
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":4,\"ops\":[[\"set\",\"note\",{\"followCursor\":true}]]}\x1b\\")
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "abc"
+}
+
+priv fn bt_surface_editor(mut t: vt.Terminal) {
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"features\":[\"edit\"]}\x1b\\")
+    t.feed_str("\x1b_tsp;o;{\"id\":\"chat\"}\x1b\\")
+    let editor = "{\"id\":\"note\",\"k\":\"editor\",\"p\":{\"text\":\"A😀\\nabc\\nxy\",\"maxLines\":2,\"cursor\":3}}"
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"chat\",\"s\":1,\"ops\":[[\"add\",\"main\",\"chat\",null,{\"id\":\"main\",\"k\":\"col\",\"c\":[$editor]}],[\"focus\",\"note\"]]}\x1b\\")
+}
+
+test "TSP shift selection crosses surrogate pairs and commits a single replacement" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    bt_surface_editor(mut t)
+    let shift = vt.KeyMods { shift: true, ..vt.KeyMods.none() }
+    assert t.sink.tsp_select(vt.KeyEvent { key: .Left, mods: shift })
+    assert t.sink.tsp_selected() == .Some("😀")
+    let snap = bt_surface(t)
+    assert snap.rows[0u64].runs[0u64].text == "A"
+    assert snap.rows[0u64].runs[1u64].text == "😀"
+    assert (snap.rows[0u64].runs[1u64].style.attrs & vt.ATTR_REVERSE) != 0u16
+    let .Some(edit) = t.sink.tsp_insert("漢字") else { assert false; return }
+    assert edit.contains("\"from\":1,\"to\":3,\"text\":\"漢字\",\"cursor\":3")
+    assert t.sink.tsp_select(vt.KeyEvent { key: .Down, mods: shift })
+    assert t.sink.tsp_selected() == .Some("\na")
+    assert t.sink.tsp_pending.len() == 2u64
+}
+
+test "TSP drag crosses editor lines, wheel scrolls inside the field and release ends capture" {
+    let t = vt.Terminal.new(5u64, 40u64)
+    bt_surface_editor(mut t)
+    let snap = bt_surface(t)
+    assert t.sink.tsp_place(snap, 0u64, 1u64) is .Some(_)
+    assert t.sink.tsp_drag(snap, 1u64, 2u64, false)
+    assert t.sink.tsp_selected() == .Some("😀\nab")
+    assert t.sink.tsp_scroll(snap, 1u64, -1i64)
+    let next = bt_surface(t)
+    assert next.rows[1u64].runs[0u64].text == "xy"
+    assert t.sink.tsp_drag(next, 1u64, 1u64, true)
+    assert t.sink.tsp_selected() == .Some("😀\nabc\nx")
+    assert !t.sink.tsp_drag(next, 1u64, 2u64, false)
+    let .Some(edit) = t.sink.tsp_key(vt.KeyEvent { key: .Backspace }) else { assert false; return }
+    assert edit.contains("\"from\":1,\"to\":9,\"text\":\"\"")
+}
+
+test "TSP semantic spans carry styles and document scroll keeps hit testing aligned" {
+    let t = vt.Terminal.new(2u64, 40u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\"}\x1b\\")
+    let first = "{\"id\":\"tag\",\"k\":\"text\",\"p\":{\"spans\":[\"Go \",{\"t\":\"now\",\"s\":\"strong em success\"}],\"actions\":{\"click\":\"open\"}}}"
+    let tail = "{\"id\":\"last\",\"k\":\"text\",\"p\":{\"text\":\"last\"}}"
+    t.feed_str(bt_tsp_frame("{\"id\":\"main\",\"k\":\"col\",\"c\":[$first,$BT_TSP_CARD,$tail]}"))
+    let bottom = bt_surface(t)
+    assert bottom.rows[1u64].runs[0u64].text == "last"
+    assert t.sink.tsp_scroll(bottom, 0u64, 3i64)
+    let top = bt_surface(t)
+    assert top.rows[0u64].runs[1u64].text == "now"
+    assert top.rows[0u64].runs[1u64].style.attrs == (vt.ATTR_BOLD | vt.ATTR_ITALIC)
+    assert !top.rows[0u64].runs[1u64].style.fg.is_default()
+    assert t.sink.tsp_hit(top, 0u64, 4u64) == .Some(("tag", "open"))
+    assert t.sink.tsp_scroll(top, 0u64, -3i64)
+    assert t.sink.tsp_hit(bt_surface(t), 0u64, 4u64) is .None
+}
+
+test "TSP replaces a live tool tail and retains completed output across draft edits" {
+    let t = vt.Terminal.new(18u64, 80u64)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"\",\"chat\":true,\"events\":[{\"kind\":\"user\",\"text\":\"hello\"},{\"kind\":\"tool\",\"text\":\"running\"}]}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    let first = std.text.repeat("a", 42_000u64)
+    t.feed_str("\x1b_tsp;f;c=omp-2;m=1;{\"sf\":\"omp.editor\",\"s\":2,\"ops\":[[\"set\",\"input\",{\"chat\":true,\"event_base\":1,\"events\":[{\"kind\":\"tool\",\"text\":\"$first\x1b\\")
+    let before = t.sink.tsp_editor_events("omp.editor", "input")
+    assert before.len() == 2 && before[1].text == "running"
+    t.feed_str("\x1b_tsp;f;c=omp-2;$first-tail\"}]}]]}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":3,\"ops\":[[\"set\",\"input\",{\"chat\":true,\"text\":\"draft\",\"event_base\":2,\"events\":[]}]]}\x1b\\")
+    let after = t.sink.tsp_editor_events("omp.editor", "input")
+    assert after.len() == 2 && after[0].text == "hello"
+    assert after[1].text.len() == 84_005 && after[1].text.ends_with("tail")
+    t.feed_str("\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}\x1b\\")
+    assert t.sink.tsp_editor_events("omp.editor", "input").is_empty()
+}

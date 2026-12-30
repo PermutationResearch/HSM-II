@@ -1,0 +1,50 @@
+namespace agent
+
+// Around `/btw` and the chat's own files: the steer a side answer may draft
+// (`btw.inject`), and `/local`, which edits a file the chat keeps.
+
+/// What a side answer is told when it may draft a message for the main work.
+pub const BTW_STEER: str = "\n\nIf the question holds a request, correction or preference that the main work should act on, end your answer with the message to send it, between <inject> and </inject>. Otherwise write no such tags."
+
+/// Marks in the written talk around a side answer: the line that stands for it
+/// while folded, and the answer itself.
+pub const BTW_FOLDED: str = "\u{19}"
+pub const BTW_WHOLE: str = "\u{1a}"
+
+/// The answer without the steer, and the steer.
+pub fn steer_of(said: str) -> (str, str) {
+    let parts = std.text.split(said, "<inject>")
+    if parts.len() != 2 { return (said.clone(), "") }
+    let after = std.text.split(parts[1], "</inject>")
+    if after.len() != 2 { return (said.clone(), "") }
+    (std.text.trim_end("${parts[0]}${after[1]}").clone(), std.text.trim(after[0]).clone())
+}
+
+/// The person's editor.
+pub fn editor_command() -> str needs { std.sys.Env } {
+    let editor = std.sys.Env.var("VISUAL") ?? ""
+    if editor.is_empty() { editor = std.sys.Env.var("EDITOR") ?? "" }
+    if editor.is_empty() { "vi" } else { editor }
+}
+
+/// Where `local://NAME` is: a large paste with the chat, a long output in its
+/// scratch folder, and what is written under the name in a folder of its own
+/// there. Another path stays as it is.
+pub fn Shop.local_path(s: Shop, path: str) -> str needs { Machine } {
+    if !path.starts_with("local://") { return path.clone() }
+    let name = path[8..path.len()].clone()
+    if name.starts_with("paste-") { return std.path.join(s.desk(), name) }
+    std.path.join(if name.starts_with("output-") { s.scratch.clone() } else { std.path.join(s.scratch, "local") }, name)
+}
+
+/// `/local`: edits a file this chat keeps, named by its `local://` address.
+pub fn Talk.local_files(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let names: Vec<str> = []
+    let paths: Vec<str> = []
+    for kept in [(t.mind.desk.clone(), "paste-"), (t.shop.scratch.clone(), "output-"), (std.path.join(t.shop.scratch, "local"), "")] {
+        for e in std.sys.Fs.list(kept.0) ?? [] { if e.name.starts_with(kept.1) { names.push("local://${e.name}"); paths.push(std.path.join(kept.0, e.name)) } }
+    }
+    if names.is_empty() { v.say("${DIM}this chat keeps no files yet$OFF\n")?; return }
+    let got = choose_one("Edit which file of this chat? ·", names, "", 0) ?? return
+    hand_over_until(editor_command(), paths[got.at], "", t.mind.desk, "")?
+}

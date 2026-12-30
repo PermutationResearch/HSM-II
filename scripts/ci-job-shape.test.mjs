@@ -31,13 +31,39 @@ function command(value) {
   return value?.replace(/^node (?:\.\.\/)*scripts\/ci-budget\.mjs\b.*? -- /, "");
 }
 
+function stepCommand(body) {
+  const run = body.match(/^        run: (.+)$/m)?.[1];
+  if (run !== "|") return command(run);
+  // A setup block can launch the built Console before the budgeted test.
+  // Count only a final top-level invocation, never a comment or nested branch.
+  const block = body.split(/^        run: \|\n/m)[1]?.split(/^(?!          |$)/m)[0];
+  return command(
+    block
+      ?.trimEnd()
+      .split("\n")
+      .at(-1)
+      ?.match(/^          (?:"\$\{launcher\[@\]\}" )?(node .+)$/)?.[1],
+  );
+}
+
+test("job shape reads a terminal block command without counting commented or conditional runs", () => {
+  const runner = "node scripts/ci-suite-inventory.mjs run --suite example";
+  const block = "        run: |\n          set -e\n          ";
+  assert.equal(stepCommand(block + "node scripts/ci-budget.mjs --seconds 60 -- " + runner), runner);
+  assert.equal(stepCommand(block + "# " + runner), undefined);
+  assert.equal(
+    stepCommand(block + "if false; then\n            " + runner + "\n          fi"),
+    undefined,
+  );
+});
+
 function steps(job) {
   const starts = [...job.body.matchAll(/^      - /gm)];
   return starts.map((entry, index) => {
     const body = job.body.slice(entry.index, starts[index + 1]?.index ?? job.body.length);
     return {
       body,
-      run: command(body.match(/^        run: (.+)$/m)?.[1]),
+      run: stepCommand(body),
       directory: body.match(/^        working-directory: (.+)$/m)?.[1] ?? ".",
       condition: body.match(/^(?:        |      - )if: (.+)$/m)?.[1],
     };
@@ -58,10 +84,11 @@ const contracts = () => jobFor("bash scripts/install-sensitive-dsl-validators.sh
 const rust = () => jobFor("cargo metadata --no-deps --format-version 1");
 const types = () => jobFor("bun run typecheck", "web/company-console");
 const build = () => jobFor("bun run build", "web/company-console");
+const consumers = () => jobs.find((job) => job.id === "full-suite:suites");
 const policies = () => jobFor("bun run test", "web/company-console");
 const desktop = () => jobFor("npm run compile", "web/company-console-desktop");
 
-test("five Company OS lanes remain independent and the single build only needs full-suite discovery", () => {
+test("five Company OS lanes and the production renderer remain independent", () => {
   const independent = [contracts(), rust(), types(), policies(), desktop()];
   const lanes = [...independent, build()];
   assert.equal(
@@ -78,35 +105,46 @@ test("five Company OS lanes remain independent and the single build only needs f
       `${job.id} must run on every selected workflow event`,
     );
   }
-  assert.equal(build().id, "full-suite:suites");
+  assert.equal(build().id, "full-suite:console-renderer");
+  assert.doesNotMatch(build().body, /^    needs:/m);
   assert.match(
-    build().body,
-    /^    needs: inventory$/m,
-    "only inventory discovery may precede the build lane",
+    consumers().body,
+    /^    needs: \[inventory, admission-console, console-renderer\]$/m,
+    "the browser suite requires both the current admission backend and production renderer",
   );
   assert.doesNotMatch(build().body, /^    if:/m);
 });
 
 test("console artifact packaging and verification consume the same production build", () => {
-  const lane = build();
-  const commands = steps(lane);
-  const buildIndex = commands.findIndex((step) => step.run === "bun run build");
+  const commands = steps(consumers());
+  const buildIndex = commands.findIndex((step) =>
+    step.body.includes("Verify and unpack Console renderer"),
+  );
   const packageIndex = commands.findIndex(
     (step) => step.run === "node scripts/package-oss-surface.mjs package",
   );
   const verifyIndex = commands.findIndex((step) => step.run === "bun run verify:oss");
+  const archiveIndex = commands.findIndex(
+    (step) =>
+      step.run ===
+      'tar -cf - -C web/company-console/dist company-os-console-oss | zstd -T0 -1 -o "$RUNNER_TEMP/company-os-console-oss.tar.zst"',
+  );
   const uploadIndex = commands.findIndex((step) => /name: company-os-console-oss/.test(step.body));
   assert.ok(
     buildIndex >= 0 &&
       buildIndex < packageIndex &&
       packageIndex < verifyIndex &&
-      verifyIndex < uploadIndex,
-    "artifact must be packaged and verified after this job's build, then uploaded",
+      verifyIndex < archiveIndex &&
+      archiveIndex < uploadIndex,
+    "artifact must be packaged and verified after unpacking the production build, then archived and uploaded",
   );
+  assert.match(commands[archiveIndex].body, /shell: bash/);
+  assert.match(commands[uploadIndex].body, /compression-level: 0/);
   assert.match(commands[uploadIndex].body, /name: company-os-console-oss/);
-  assert.match(
-    commands[uploadIndex].body,
-    /path: web\/company-console\/dist\/company-os-console-oss\//,
+  assert.ok(
+    commands[uploadIndex].body.includes(
+      "path: ${{ runner.temp }}/company-os-console-oss.tar.zst\n",
+    ),
   );
   assert.match(commands[uploadIndex].body, /if-no-files-found: error/);
   const testsIndex = commands.findIndex((step) =>
@@ -116,7 +154,7 @@ test("console artifact packaging and verification consume the same production bu
     buildIndex < testsIndex,
     "the orphan tests must consume this same real production build",
   );
-  for (const index of [buildIndex, packageIndex, verifyIndex, uploadIndex]) {
+  for (const index of [buildIndex, packageIndex, verifyIndex, archiveIndex, uploadIndex]) {
     const condition = commands[index].condition;
     assert.ok(condition, "Console artifacts must be restricted to the orphan matrix entry");
     const expression = condition.replace(/^\$\{\{\s*|\s*\}\}$/g, "");
@@ -175,12 +213,22 @@ test("each Node lane retains its runtime and installs its own package prerequisi
 });
 
 test("the orphan lane prepares frozen dependencies before build and verifies its actual build artifact before tests", () => {
-  const lane = build();
-  const commands = steps(lane);
+  const producer = steps(build());
+  const install = producer.findIndex(
+    (step) =>
+      step.body.includes("uses: ./.github/actions/node-dependencies") &&
+      step.body.includes("directory: web/company-console"),
+  );
+  const compile = producer.findIndex((step) => step.run === "bun run build");
+  const archive = producer.findIndex((step) => step.body.includes("id: archive"));
+  assert.ok(install >= 0 && install < compile && compile < archive);
+  const commands = steps(consumers());
   const setupIndex = commands.findIndex((step) =>
     /ci-prepare-suite\.mjs.*--phase setup\b/.test(step.run ?? ""),
   );
-  const buildIndex = commands.findIndex((step) => step.run === "bun run build");
+  const buildIndex = commands.findIndex((step) =>
+    step.body.includes("Verify and unpack Console renderer"),
+  );
   const verifyIndex = commands.findIndex((step) =>
     /ci-prepare-suite\.mjs.*--phase verify\b/.test(step.run ?? ""),
   );

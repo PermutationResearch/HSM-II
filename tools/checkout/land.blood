@@ -1,0 +1,148 @@
+namespace checkout
+
+// `land`, as ovnfs documents it: the commits made in a checkout go onto the
+// branch checked out in its folder, as a fast-forward, and the files they
+// changed go into the folder with them. The folder's uncommitted edits stay,
+// so it is left as committing there would have left it.
+
+@derive(std.Json)
+pub struct Landing {
+    pub source: str
+    pub branch: str
+    pub old: str
+    /// The same as `old` when the checkout held nothing to land.
+    pub commit: str
+    pub applied: Vec<Named>
+    pub conflicts: Vec<str>
+    /// Set when conflicts kept the branch where it is.
+    pub refused: bool
+    /// Uncommitted paths left in the checkout.
+    pub left: u64
+    /// The checkout's last commit, when its commits were replayed.
+    pub replayed_from: str
+}
+
+pub struct How {
+    pub dry: bool
+    /// Write conflict markers into the folder.
+    pub markers: bool
+    /// Replay the commits when the branch has moved on.
+    pub rebase: bool
+    /// Land although the checkout holds uncommitted changes.
+    pub skip_dirty: bool
+}
+
+priv fn conflict(why: str) fails { Refused } { fail Refused { why: "conflict: $why", exit: 1 } }
+
+/// The paths of a list from git, each ended by a zero byte.
+priv fn listed_by(dir: str, args: [str]) -> Vec<str> needs { Disk } fails { Refused } {
+    items(ask(dir, args)? ?? fail Refused { why: "git ${args[0]} failed in $dir", exit: 1 })
+}
+
+priv fn Places.replayed(p: Places, r: Record, onto: str) -> str needs { Disk } fails { Refused } {
+    let ours = p.repo(r)
+    if !std.text.trim(ours.git(["rev-list", "--merges", "${r.start}..refs/work"])?).is_empty() { conflict("the checkout holds a merge commit, which cannot be replayed")? }
+    let name = ask(r.source, ["config", "user.name"])? ?? "checkout"
+    let email = ask(r.source, ["config", "user.email"])? ?? "checkout@localhost"
+    // Git moves only a branch this way, so the commits get one.
+    ours.git(["update-ref", "refs/heads/replayed", "refs/work"])?
+    let done = ours.try_git(["-c", "user.name=$name", "-c", "user.email=$email", "replay", "--onto", onto.clone(), "${r.start}..refs/heads/replayed"])?
+    if done.0 != 0 { conflict("the commits cannot be replayed on the branch as it is now; nothing was landed")? }
+    // Older Git prints the move for us to make, newer makes it.
+    for line in std.text.lines(done.1) {
+        let words = std.text.split(line, " ")
+        if words.len() == 4 && words[0] == "update" { return words[2].clone() }
+    }
+    let tip = std.text.trim(ours.git(["rev-parse", "refs/heads/replayed"])?)
+    if ours.try_git(["merge-base", "--is-ancestor", onto.clone(), tip.clone()])?.0 != 0 { conflict("the commits were not replayed; nothing was landed")? }
+    tip
+}
+
+pub fn Places.land_here(p: Places, r: Record, how: How) -> Landing needs { Disk } fails { Refused } {
+    let lock = wait_turn(std.path.join(p.state, "apply.lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let record = r.clone()
+    if record.start.is_empty() { fail Refused { why: "${r.name} did not start from a commit, or was opened by an older version, so its commits cannot be told apart", exit: 1 } }
+    let head = ask(record.source, ["symbolic-ref", "-q", "HEAD"])? ?? fail Refused { why: "conflict: ${record.source} has no branch checked out", exit: 1 }
+    let old = ask(record.source, ["rev-parse", "--verify", "HEAD"])? ?? fail Refused { why: "conflict: ${record.source} has no commit", exit: 1 }
+    let ours = p.repo(record)
+    let commit = p.commits(record)?
+    let out = Landing { source: record.source.clone(), branch: head.strip_prefix("refs/heads/") ?? head.clone(), old: old.clone(), commit: old.clone(), applied: [], conflicts: [], refused: false, left: 0, replayed_from: "" }
+    // Nothing was committed, or the branch holds it all already.
+    if commit == record.start || ours.try_git(["merge-base", "--is-ancestor", commit.clone(), old.clone()])?.0 == 0 {
+        out.left = p.work_done(record)?.1.len()
+        return out
+    }
+    p.check_commits(record, commit)?
+
+    let loose = p.loose(record, commit)?
+    out.left = loose.len()
+    if !loose.is_empty() && !how.skip_dirty { conflict("uncommitted changes in the checkout: ${std.text.join(loose, ", ")}; commit them, or --skip-dirty leaves them there")? }
+    let tip = commit.clone()
+    if ours.try_git(["merge-base", "--is-ancestor", old.clone(), commit.clone()])?.0 != 0 {
+        if !how.rebase { conflict("${out.branch} has moved on since the checkout's commits; --rebase replays them")? }
+        if !loose.is_empty() { conflict("--rebase takes a checkout with nothing uncommitted")? }
+        tip = p.replayed(record, old)?
+        out.replayed_from = commit.clone()
+    }
+    let changes = ours.changes("$old^{tree}", "$tip^{tree}")?
+    let paths = [c.path.clone() for c in changes]
+    for c in changes {
+        if c.before == "160000" || c.after == "160000" { fail Refused { why: "${c.path} is a repository of its own, which cannot be landed", exit: 1 } }
+    }
+    for path in loose { if paths.contains(path) { conflict("$path has uncommitted changes in the checkout, on a path the commits change")? } }
+    for path in listed_by(record.source, ["diff", "--cached", "--name-only", "-z", "--no-renames"])? {
+        if paths.contains(path) { conflict("$path has staged changes in ${record.source}")? }
+    }
+
+    // The same paths as they are in the folder now, merged with the commits'.
+    let real = Repo { store: ours.store.clone(), tree: record.source.clone(), index: std.path.join(ours.store, "apply.index") }
+    real.git(["read-tree", "$old^{tree}"])?
+    real.feed(["update-index", "-z", "--add", "--remove", "--replace", "--stdin"], paths)?
+    let folder_now = std.text.trim(real.git(["write-tree"])?)
+    let merged = real.merge("$old^{tree}", folder_now, "$tip^{tree}")?
+    let written = real.changes(folder_now, merged.0)?
+    if !merged.1.is_empty() {
+        out.refused = true
+        let mixed = real.changes("$old^{tree}", merged.0)?
+        let all_marked = true
+        for path in merged.1 {
+            if !out.conflicts.contains(path) { out.conflicts.push(path.clone()) }
+            let text = real.text_at(mixed, path)?
+            if !(text is .Some(t) && has_markers(t) && !t.contains("\u{FFFD}")) { all_marked = false }
+        }
+        // Lines can be marked; anything else would lose one side.
+        if how.markers && all_marked && !how.dry {
+            real.become(written, merged.0)?
+            out.applied = named(written)
+        }
+        return out
+    }
+    out.commit = tip.clone()
+    out.applied = named(written)
+    real.check_room(written)?
+    if how.dry { return out }
+
+    // The folder needs the commits before its branch can name them.
+    ours.git(["update-ref", "refs/landing", tip.clone()])?
+    let got = ask(record.source, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", ours.store.clone(), "refs/landing"])?
+    if got is .None { fail Refused { why: "cannot bring the commits into ${record.source}; nothing was landed", exit: 1 } }
+    real.become(written, merged.0)?
+    if ask(record.source, ["update-ref", "-m", "checkout land ${record.name}", head.clone(), tip.clone(), old.clone()])? is .None {
+        fail Refused { why: "${out.branch} moved while landing: the files were written, the branch was not", exit: 1 }
+    }
+    // Only the index entries of those paths, which the folder had not staged.
+    let list = std.path.join(ours.store, "input")
+    let names: str = ""
+    for path in paths { names.push(path); names.push_byte(0) }
+    write(list, names)?
+    let reset = ask(record.source, ["--literal-pathspecs", "reset", "-q", tip.clone(), "--pathspec-from-file=$list", "--pathspec-file-nul"])?
+    if reset is .None { fail Refused { why: "landed, but the index of ${record.source} was not brought up to date: run `git reset` there", exit: 1 } }
+    // These are in the folder now, so a later `apply` leaves them alone.
+    record.base = real.with(record.base, [(c.path.clone(), c.after.clone(), c.blob.clone()) for c in changes])?
+    record.landed = tip.clone()
+    record.unresolved = []
+    p.save(record)?
+    p.note("land", record.name, record.source)?
+    out
+}

@@ -410,7 +410,16 @@ test("the graph and the brief are written where asked, with titles kept harmless
     svg.includes("A &amp; B") && svg.includes("&lt;script&gt;") && !svg.includes("<script"),
   );
   assert.equal(svg.match(/marker-end=/g).length, 1);
-  execFileSync("xmllint", ["--noout", join(l.dir, "g.svg")]);
+  const root = execFileSync(
+    "python3",
+    [
+      "-c",
+      "import sys, xml.etree.ElementTree as ET; print(ET.parse(sys.argv[1]).getroot().tag)",
+      join(l.dir, "g.svg"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(root.trim(), "{http://www.w3.org/2000/svg}svg");
   l.ok("-export-graph", "g.json", "-graph-format", "json");
   assert.equal(JSON.parse(readFileSync(join(l.dir, "g.json"), "utf8")).edges, 1);
   assert.notEqual(l.run("export-graph", "g.png").status, 0);

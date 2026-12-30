@@ -1,0 +1,124 @@
+/// Leave to read a private registry: a name and password, Amazon's keys for ECR,
+/// or a Google service account's key. Each comes down to a name and password that
+/// the registry takes.
+namespace microvm
+
+/// As E2B's `fromImageRegistry` says it.
+@derive(std.Json)
+priv struct RegistryAuth {
+    @std.Json(rename: "type") kind: str = ""
+    username: str = ""
+    password: str = ""
+    awsAccessKeyId: str = ""
+    awsSecretAccessKey: str = ""
+    awsRegion: str = ""
+    serviceAccountJson: str = ""
+}
+
+@derive(std.Json)
+priv struct EcrToken { authorizationToken: str = "" }
+@derive(std.Json)
+priv struct EcrTokens { authorizationData: Vec<EcrToken> = [] }
+@derive(std.Json)
+priv struct Account { client_email: str = "", private_key: str = "", token_uri: str = "https://oauth2.googleapis.com/token" }
+@derive(std.Json)
+priv struct Grant { iss: str, scope: str, aud: str, iat: i64, exp: i64 }
+
+priv fn basic(user: str, password: str) -> str { std.enc.base64_str(std.bytes.of_str("$user:$password"), .Standard) }
+
+/// What goes after `Basic` for the registry. `work` is a folder of our own.
+pub fn login_of(text: str, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let a = std.json.decode<RegistryAuth>(text) ?? fail Refused { why: "fromImageRegistry is not understood" }
+    if a.kind == "registry" {
+        if a.username.is_empty() || a.password.is_empty() { fail Refused { why: "a registry login has username and password" } }
+        return basic(a.username, a.password)
+    }
+    if a.kind == "aws" { return ecr_login(a, work)? }
+    if a.kind == "gcp" { return basic("oauth2accesstoken", google_token(a.serviceAccountJson, work)?) }
+    fail Refused { why: "fromImageRegistry's type is registry, aws or gcp" }
+}
+
+/// Sends `body` and gives what comes back. What is secret goes to curl on its
+/// input, as other programs can see a command's words.
+priv fn post(url: str, secret: str, words: Vec<str>, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let local = url.starts_with("http://localhost") || url.starts_with("http://127.0.0.1")
+    if !(url.starts_with("https://") || local) { fail Refused { why: "$url is not an https address" } }
+    let into = std.path.join(work, "answer")
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sSg", "--proto", if local { "=http" } else { "=https" }, "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
+    for a in words { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, url.clone())
+    let ran: Option<std.sys.Output> = try with_input(cmd, secret)
+    let .Some(o) = ran else { fail Refused { why: "cannot run curl" } }
+    let said: Option<str> = try std.sys.Fs.read_text(into)
+    let _ = try std.sys.Fs.remove(into)
+    if std.text.trim(o.stdout) != "200" { fail Refused { why: "$url gives no token (status ${std.text.trim(o.stdout)})" } }
+    said ?? ""
+}
+
+priv fn hmac(key: [u8], text: str) -> [u8; 32] {
+    let m = std.crypto.HmacSha256.new(key)
+    m.update(std.bytes.of_str(text))
+    m.finish()
+}
+
+/// The token that Amazon gives for keys, asked for with its signature
+/// (version 4). MICROVM_ECR_URL names another address for it.
+priv fn ecr_login(a: RegistryAuth, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let zone = a.awsRegion.clone()
+    for b in std.bytes.of_str(zone) { if !(std.text.is_ascii_alnum(b) || b == 45u8) { fail Refused { why: "awsRegion is not a region" } } }
+    for b in std.bytes.of_str(a.awsAccessKeyId) { if !std.text.is_ascii_alnum(b) { fail Refused { why: "awsAccessKeyId is not a key's id" } } }
+    if zone.is_empty() || a.awsAccessKeyId.is_empty() || a.awsSecretAccessKey.is_empty() { fail Refused { why: "an aws login has awsAccessKeyId, awsSecretAccessKey and awsRegion" } }
+    let url = std.sys.Env.var("MICROVM_ECR_URL") ?? "https://api.ecr.$zone.amazonaws.com/"
+    let after = std.text.split_once(url, "://") ?? fail Refused { why: "MICROVM_ECR_URL is not an address" }
+    let parts = std.text.split_once(after.after, "/") ?? std.text.Pair { before: after.after.clone(), after: "" }
+    let host = parts.before.clone()
+    let path = "/${parts.after}"
+    let at = std.time.format_rfc3339(std.time.Timestamp { ns: now_s() * 1_000_000_000 })
+    let date = "${std.text.replace(std.text.replace(at[0..19].clone(), "-", ""), ":", "")}Z"
+    let day = date[0..8].clone()
+    let target = "AmazonEC2ContainerRegistry_V20150921.GetAuthorizationToken"
+    let kind = "application/x-amz-json-1.1"
+    let signed = "content-type;host;x-amz-date;x-amz-target"
+    let request = "POST\n$path\n\ncontent-type:$kind\nhost:$host\nx-amz-date:$date\nx-amz-target:$target\n\n$signed\n${hex_of(std.crypto.sha256(std.bytes.of_str("{}")))}"
+    let scope = "$day/$zone/ecr/aws4_request"
+    let to_sign = "AWS4-HMAC-SHA256\n$date\n$scope\n${hex_of(std.crypto.sha256(std.bytes.of_str(request)))}"
+    let first = hmac(std.bytes.of_str("AWS4${a.awsSecretAccessKey}"), day)
+    let second = hmac(first, zone)
+    let third = hmac(second, "ecr")
+    let key = hmac(third, "aws4_request")
+    let sum = hmac(key, to_sign)
+    let secret = "header = \"Authorization: AWS4-HMAC-SHA256 Credential=${a.awsAccessKeyId}/$scope, SignedHeaders=$signed, Signature=${hex_of(sum)}\"\n"
+    let said = post(url, secret, ["-H", "Content-Type: $kind", "-H", "X-Amz-Date: $date", "-H", "X-Amz-Target: $target", "--data-binary", "{}"], work)?
+    let tokens = std.json.decode<EcrTokens>(said) ?? EcrTokens {}
+    let token = (tokens.authorizationData.get(0u64) ?? EcrToken {}).authorizationToken
+    if token.is_empty() { fail Refused { why: "Amazon sent no token" } }
+    token
+}
+
+priv fn url64(text: str) -> str { std.enc.base64_str(std.bytes.of_str(text), .UrlNoPad) }
+
+/// The access token that Google gives for a service account's key: a signed
+/// statement of who asks (RFC 7523), signed with openssl.
+priv fn google_token(json: str, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let a = std.json.decode<Account>(json) ?? fail Refused { why: "serviceAccountJson is not a service account's key" }
+    if a.client_email.is_empty() || a.private_key.is_empty() { fail Refused { why: "serviceAccountJson has client_email and private_key" } }
+    let now = now_s()
+    let claims = Grant { iss: a.client_email.clone(), scope: "https://www.googleapis.com/auth/cloud-platform", aud: a.token_uri.clone(), iat: now, exp: now + 3600i64 }
+    let text = "${url64("{\"alg\":\"RS256\",\"typ\":\"JWT\"}")}.${url64(std.json.encode(claims))}"
+    let key = std.path.join(work, "key")
+    let signature = std.path.join(work, "signature")
+    note_private(key, a.private_key)?
+    let cmd = std.sys.command("/usr/bin/openssl")
+    for w in ["dgst", "-sha256", "-sign", key.clone(), "-out", signature.clone()] { std.sys.arg(mut cmd, w) }
+    let ran = with_input(cmd, text)?
+    std.sys.Fs.remove(key)?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "serviceAccountJson's key cannot sign" } }
+    let made = std.sys.Fs.read(signature)?
+    std.sys.Fs.remove(signature)?
+    let secret = "data = \"grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=$text.${std.enc.base64_str(made.view_of(), .UrlNoPad)}\"\n"
+    let said = post(a.token_uri, secret, outward(a.token_uri)?, work)?
+    let t = std.json.decode<Token>(said) ?? Token {}
+    if t.access_token.is_empty() { fail Refused { why: "Google sent no token" } }
+    t.access_token
+}

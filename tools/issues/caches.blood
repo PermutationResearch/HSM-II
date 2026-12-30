@@ -1,0 +1,302 @@
+/// Build output kept by what it was built from, such as a native library. It is
+/// keyed by the Git tree hashes of the folders it is made of, saved when a piece
+/// of work went well, put into the next checkout with the same hashes, and built
+/// ahead with `issues warm`.
+namespace issues
+
+@derive(std.Json)
+pub struct Artifacts {
+    pub name: str
+    /// The files and folders the output is made of.
+    pub key_paths: Vec<str> = []
+    /// Where the output stands in a checkout.
+    pub output_dir: str = ""
+    /// Which files of it: patterns such as `*.so`, each of which must match, and
+    /// names that must be there.
+    pub required_globs: Vec<str> = []
+    pub required_files: Vec<str> = []
+    pub include_target_triple: bool = true
+    /// Output that came with this computer or its image, with `trees.txt`.
+    pub seed_dir: str = ""
+    pub max_entries_per_repo: u64 = 8
+    pub max_bytes: u64 = 4_294_967_296
+    pub build_command: str = ""
+    pub build_timeout: u64 = 1_800
+    /// Build what is missing before the model starts.
+    pub build_on_miss: bool = false
+}
+
+@derive(std.Json)
+priv struct Manifest { cache: str, key: str, target: str, captured_at: i64, files: Vec<str> }
+
+priv const MOST_FILE: u64 = 536_870_912
+priv const SEED: str = "_image-seed"
+priv const NOTHING: str = "0000000000000000000000000000000000000000"
+
+/// Whether a name fits a pattern with `*` and `?`.
+pub fn name_fits(pattern: str, name: str) -> bool {
+    let p: u64 = 0
+    let n: u64 = 0
+    let star: Option<u64> = .None
+    let from: u64 = 0
+    while n < name.len() {
+        if p < pattern.len() && (pattern.byte(p) == 63 || pattern.byte(p) == name.byte(n) && pattern.byte(p) != 42) { p += 1; n += 1 }
+        else if p < pattern.len() && pattern.byte(p) == 42 { star = .Some(p); from = n; p += 1 }
+        else if star is .Some(at) { p = at + 1; from += 1; n = from }
+        else { return false }
+    }
+    while p < pattern.len() && pattern.byte(p) == 42 { p += 1 }
+    p == pattern.len()
+}
+
+priv fn plain_name(name: str) -> str fails { Refused } {
+    if name.is_empty() || name.starts_with(".") || name.starts_with("_") || name.contains("/") { fail Refused { why: "not a name for an artifact cache: ${plain(name)}" } }
+    name.clone()
+}
+
+priv fn within(path: str) -> str fails { Refused } {
+    let p = std.text.trim_matches(path, "/")
+    if p.is_empty() || path.starts_with("/") || one_of(std.text.split(p, "/"), "..") || one_of(std.text.split(p, "/"), ".git") || p.contains("\n") { fail Refused { why: "not a path of the checkout: ${plain(path)}" } }
+    p.clone()
+}
+
+/// The caches of a repository: those of your settings and, with `own`, those its
+/// default branch names in `.issues.json`.
+pub fn caches_of(r: Repo, rev: str) -> Vec<Artifacts> needs { Own } fails { Refused } {
+    let out = r.artifact_caches.clone()
+    if r.own {
+        let went = ran(["git", "show", "$rev:.issues.json"], r.dir)?
+        if went.code == 0 {
+            let v = std.json.Value.parse(went.text) ?? fail Refused { why: ".issues.json of ${r.name} is not JSON" }
+            for raw in parts_of(dig(v, ["artifact_caches"])) {
+                let c = std.json.decode<Artifacts>(raw.encode()) ?? fail Refused { why: "an artifact cache in .issues.json of ${r.name} is not understood" }
+                let there = false
+                for h in out { if h.name == c.name { there = true } }
+                // Folders of this computer are for you to name, not the project.
+                if !there { let mine = c.clone(); mine.seed_dir = ""; out.push(mine) }
+            }
+        }
+    }
+    for c in out {
+        let _ = plain_name(c.name)?
+        let _ = within(c.output_dir)?
+        if c.key_paths.is_empty() { fail Refused { why: "the artifact cache ${c.name} needs `key_paths`" } }
+        if c.required_globs.is_empty() && c.required_files.is_empty() { fail Refused { why: "the artifact cache ${c.name} needs `required_globs` or `required_files`" } }
+        for p in c.key_paths { let _ = within(p)? }
+        for f in c.required_globs { if f.contains("/") { fail Refused { why: "${c.name}: `required_globs` are names in `output_dir`" } } }
+        for f in c.required_files { if f.contains("/") || f == ".." || f == "manifest.json" { fail Refused { why: "${c.name}: `required_files` are names in `output_dir`" } } }
+    }
+    out
+}
+
+pub fn target_triple() -> str needs { Own } fails { Refused } {
+    let words = std.text.split(std.text.trim(told(["uname", "-s", "-m"])?), " ")
+    let arch = if words.len() > 1 { words[1].clone() } else { "" }
+    "${std.text.lower(words[0])}-${match arch { "x86_64" | "amd64" => "x64", "aarch64" | "arm64" => "arm64", _ => arch.clone() }}"
+}
+
+/// The key of what `hashes` hold, one for each of `key_paths`.
+priv fn keyed(c: Artifacts, hashes: [str]) -> str needs { Own } fails { Refused } {
+    let text = ""
+    for k in 0..c.key_paths.len() { text.push("${c.key_paths[k]}\t${hashes[k]}\n") }
+    if c.include_target_triple { text.push("TARGET\t${target_triple()?}\n") }
+    text.push("[${std.json.encode(c.build_command)},${std.json.encode(c.output_dir)},${std.json.encode(c.required_globs)},${std.json.encode(c.required_files)}]")
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text)))
+}
+
+/// The key of a commit or tree of a Git folder.
+priv fn key_of(c: Artifacts, store: str, rev: str) -> str needs { Own } fails { Refused } {
+    let hashes: Vec<str> = []
+    for p in c.key_paths {
+        let went = ran(["git", "--git-dir=$store", "rev-parse", "--verify", "-q", "$rev:${within(p)?}"])?
+        hashes.push(if went.code == 0 { std.text.trim(went.text).clone() } else { NOTHING.clone() })
+    }
+    keyed(c, hashes)?
+}
+
+priv fn git_folder(dir: str) -> str needs { Own } fails { Refused } {
+    std.text.trim(told(["git", "rev-parse", "--absolute-git-dir"], dir)?)
+}
+
+priv fn root_of_caches() -> str needs { Own } { std.path.join(home(), "artifact-cache") }
+
+priv fn repo_folder(c: Artifacts, repo: str) -> str needs { Own } { std.path.join(root_of_caches(), "${c.name}/${flat(repo)}") }
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let found = try std.sys.Fs.lstat(path)
+    if found is .Ok(s) { s.kind is .File } else { false }
+}
+
+/// The files of a complete entry, or nothing.
+priv fn entry(at: str) -> Vec<str> needs { std.sys.Fs } {
+    let m = std.json.decode<Manifest>(std.sys.Fs.read_text(std.path.join(at, "manifest.json")) ?? return []) ?? return []
+    for f in m.files { if f.contains("/") || f == ".." || !is_file(std.path.join(at, f)) { return [] } }
+    m.files.clone()
+}
+
+/// The files of `folder` that the cache is for, or nothing if one it needs is
+/// missing. Links are never followed or kept.
+priv fn matching(c: Artifacts, folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let there: Vec<str> = []
+    for e in std.sys.Fs.list(folder) ?? [] { if e.name != "manifest.json" && !e.name.contains("\n") && !e.name.contains(":") && is_file(std.path.join(folder, e.name)) { there.push(e.name.clone()) } }
+    std.Vec.sort_by(mut there) { a, b => a.cmp(b) }
+    let out: Vec<str> = []
+    for g in c.required_globs {
+        let some = false
+        for n in there { if name_fits(g, n) { some = true; if !one_of(out, n) { out.push(n.clone()) } } }
+        if !some { return [] }
+    }
+    for f in c.required_files {
+        if !one_of(there, f) { return [] }
+        if !one_of(out, f) { out.push(f.clone()) }
+    }
+    for n in out {
+        let found = try std.sys.Fs.lstat(std.path.join(folder, n))
+        if found is .Ok(s) && s.len > MOST_FILE { return [] }
+    }
+    out
+}
+
+/// Keeps the files of `folder` under `key`, whole or not at all. False if the
+/// output is not complete.
+priv fn save(c: Artifacts, repo: str, key: str, folder: str) -> bool needs { Own } fails { Refused } {
+    let files = matching(c, folder)
+    if files.is_empty() { return false }
+    let at = std.path.join(repo_folder(c, repo), key)
+    if !entry(at).is_empty() { return true }
+    let staging = std.path.join(repo_folder(c, repo), ".staging-$key-${Posix.pid()}")
+    try { std.sys.Fs.make_dir_all(staging)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $staging: ${kind.message()}" } }
+    // A copy that shares its blocks where the file system can.
+    let words: Vec<str> = if std.os.linux() { ["cp", "-p", "--reflink=auto", "--"] } else { ["cp", "-c", "-p", "--"] }
+    for f in files { words.push(std.path.join(folder, f)) }
+    words.push("$staging/")
+    let went = ran(words, "", 600)?
+    if went.code != 0 { fail Refused { why: "cannot copy the output of ${c.name}: ${clip(std.text.trim(went.note), 300)}" } }
+    put(std.path.join(staging, "manifest.json"), std.json.encode(Manifest { cache: c.name.clone(), key: key.clone(), target: target_triple()?, captured_at: now(), files }))?
+    let _ = try std.sys.Fs.remove_tree(at)
+    let moved = try std.sys.Fs.rename(staging, at)
+    if moved is .Err(_) { let _ = try std.sys.Fs.remove_tree(staging) }
+    clean_caches([c.clone()])?
+    true
+}
+
+/// The entry for a commit: the one that came with the image, or one we saved.
+priv fn found_for(c: Artifacts, repo: str, key: str) -> str needs { Own } fails { Refused } {
+    if !c.seed_dir.is_empty() {
+        let seeded = std.path.join(repo_folder(c, SEED), key)
+        if !entry(seeded).is_empty() { return seeded }
+        // `trees.txt` is what `git cat-file --batch-check` said of `key_paths`.
+        let lines = std.text.lines(std.sys.Fs.read_text(std.path.join(c.seed_dir, "trees.txt")) ?? "")
+        if lines.len() == c.key_paths.len() {
+            let hashes = [if l.ends_with("missing") { NOTHING.clone() } else { std.text.split(l, " ")[0].clone() } for l in lines]
+            if keyed(c, hashes)? == key && save(c, SEED, key, c.seed_dir)? { return seeded }
+        }
+    }
+    let at = std.path.join(repo_folder(c, repo), key)
+    if entry(at).is_empty() { "" } else { at }
+}
+
+/// `SRC:PATH` for `checkout --take`, for all that is kept of commit `rev`.
+pub fn restored(r: Repo, caches: [Artifacts], rev: str) -> Vec<str> needs { Own, std.sys.Stdio } fails { Refused } {
+    let out: Vec<str> = []
+    if caches.is_empty() { return out }
+    let store = git_folder(r.dir)?
+    for c in caches {
+        let key = key_of(c, store, rev)?
+        let at = found_for(c, r.name, key)?
+        if at.is_empty() { std.sys.Stdio.eprintln("artifact cache ${c.name}: nothing for this state"); continue }
+        std.sys.Stdio.eprintln("artifact cache ${c.name}: restored ${key[0..12]}")
+        for f in entry(at) { out.push("${std.path.join(at, f)}:${within(c.output_dir)?}/$f") }
+    }
+    out
+}
+
+/// Saves the output of a checkout, keyed by what its own files are now, so that
+/// a change to the sources does not pass as the output of the old ones.
+pub fn captured(r: Repo, caches: [Artifacts], name: str, root: str) needs { Own, std.sys.Stdio } fails { Refused } {
+    if caches.is_empty() || root.is_empty() { return }
+    let tree = std.json.Value.parse(told([checkout(), "--json", "tree", name.clone()], "", 600)?) ?? fail Refused { why: "checkout gave an answer that is not understood" }
+    for c in caches {
+        let key = key_of(c, text_at(tree, ["store"]), text_at(tree, ["tree"]))?
+        let folder = std.path.join(root, within(c.output_dir)?)
+        // A linked folder would lead elsewhere.
+        if (std.sys.Fs.resolve(folder) ?? "") != std.path.join(std.sys.Fs.resolve(root) ?? "", within(c.output_dir)?) { continue }
+        if save(c, r.name, key, folder)? { std.sys.Stdio.eprintln("artifact cache ${c.name}: saved ${key[0..12]}") }
+    }
+}
+
+/// Builds what is missing for commit `rev`, in a checkout of its own, confined
+/// like the model's commands. Gives the caches that failed.
+pub fn build_missing(r: Repo, caches: [Artifacts], rev: str, kit: Kit, only_on_miss: bool) -> Vec<(str, str)> needs { Own, std.sys.Stdio } fails { Refused } {
+    let failed: Vec<(str, str)> = []
+    let store = if caches.is_empty() { "" } else { git_folder(r.dir)? }
+    for c in caches {
+        if c.build_command.is_empty() || only_on_miss && !c.build_on_miss { continue }
+        let key = key_of(c, store, rev)?
+        if !found_for(c, r.name, key)?.is_empty() { continue }
+        std.sys.Stdio.eprintln("artifact cache ${c.name}: building ${key[0..12]}")
+        let name = "issues-warm-${c.name}-${Posix.pid()}"
+        let words: Vec<str> = [checkout(), "--json", "new", r.dir.clone(), "--copy", "--name", name.clone(), "--rev", rev.clone()]
+        for w in r.with { words.push("--with"); words.push(w.clone()) }
+        let went = try {
+            let made = std.json.Value.parse(told(words, "", 600)?) ?? fail Refused { why: "checkout gave an answer that is not understood" }
+            let root = text_at(made, ["checkout", "path"])
+            let built = ran(kit.words([agent(), "shell", root.clone(), "--network", r.network.clone(), "--run=${c.build_command}"])?, "", c.build_timeout)?
+            if built.code != 0 { fail Refused { why: "the build ended with ${built.code}: ${clip(std.text.trim("${built.text}\n${built.note}"), 1_500)}" } }
+            if !save(c, r.name, key, std.path.join(root, within(c.output_dir)?))? { fail Refused { why: "the build made no complete output in ${c.output_dir}" } }
+        }
+        let _ = try told([checkout(), "rm", name, "--force"])
+        if went is .Err(Refused { why }) { failed.push((c.name.clone(), why.clone())) }
+    }
+    failed
+}
+
+priv struct Held { at: str, when: i64, bytes: u64, newest: bool }
+
+priv fn size_of(at: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for e in std.sys.Fs.list(at) ?? [] {
+        let found = try std.sys.Fs.lstat(std.path.join(at, e.name))
+        if found is .Ok(s) { n += s.len }
+    }
+    n
+}
+
+/// Drops the oldest entries over the number for each repository and over the
+/// bytes of a cache. The newest of each repository stays, and the image's own.
+pub fn clean_caches(caches: [Artifacts]) -> u64 needs { Own } fails { Refused } {
+    let gone: u64 = 0
+    for c in caches {
+        let top = std.path.join(root_of_caches(), c.name)
+        let all: Vec<Held> = []
+        for repo in std.sys.Fs.list(top) ?? [] {
+            if repo.name == flat(SEED) || !(repo.kind is .Dir) { continue }
+            let folder = std.path.join(top, repo.name)
+            let mine: Vec<Held> = []
+            for e in std.sys.Fs.list(folder) ?? [] {
+                let at = std.path.join(folder, e.name)
+                let seen = try std.sys.Fs.stat(std.path.join(at, "manifest.json"))
+                if seen is .Ok(s) && !entry(at).is_empty() { mine.push(Held { at, when: s.modified.ns, bytes: size_of(at), newest: false }); continue }
+                // Left by a save that was cut off.
+                let left = try std.sys.Fs.lstat(at)
+                if left is .Ok(s) && now() - s.modified.ns / 1_000_000_000 > 3_600 { let _ = try std.sys.Fs.remove_tree(at); gone += 1 }
+            }
+            std.Vec.sort_by(mut mine) { a, b => b.when.cmp(a.when) }
+            for k in 0..mine.len() {
+                if k >= std.num.max(c.max_entries_per_repo, 1) { let _ = try std.sys.Fs.remove_tree(mine[k].at); gone += 1; continue }
+                all.push(Held { at: mine[k].at.clone(), when: mine[k].when, bytes: mine[k].bytes, newest: k == 0 })
+            }
+        }
+        std.Vec.sort_by(mut all) { a, b => a.when.cmp(b.when) }
+        let total: u64 = 0
+        for h in all { total += h.bytes }
+        for h in all {
+            if total <= c.max_bytes { break }
+            if h.newest { continue }
+            let _ = try std.sys.Fs.remove_tree(h.at)
+            total -= h.bytes
+            gone += 1
+        }
+    }
+    gone
+}

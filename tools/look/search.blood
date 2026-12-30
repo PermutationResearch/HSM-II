@@ -1,0 +1,120 @@
+/// Project search. grep writes a NUL after each filename, then the line number,
+/// a colon and the matched line. Decode text only after a full record arrives.
+namespace look
+
+priv struct Search {
+    child: std.sys.IoChild,
+    page: u64,
+    dir: str,
+    pending: std.bytes.Bytes,
+    errors: std.bytes.Bytes,
+    until: i64,
+}
+
+priv fn start_search(dir: str, asked: str, page: u64) -> Search needs { Disk } fails { std.sys.IoError } {
+    let parts = std.text.splitn(asked, " -- ", 2)
+    let cmd = std.sys.command("grep")
+    for a in ["-rnIE", "--line-buffered", "--null", "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=target"] { std.sys.arg(mut cmd, a) }
+    if parts.len() == 2 { std.sys.arg(mut cmd, "--include=${parts[1]}") }
+    std.sys.arg(mut cmd, "-e")
+    std.sys.arg(mut cmd, parts[0])
+    std.sys.arg(mut cmd, ".")
+    std.sys.in_dir(mut cmd, dir)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    Search { child, page, dir: dir.clone(), until: std.sys.Clock.wall().ns + 60_000_000_000, pending: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new() }
+}
+
+priv fn close_search(move search: Search) needs { std.sys.Process } {
+    let Search { child, .. } = search
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn stop_search(mut searches: Vec<Search>) needs { std.sys.Process } {
+    let got = try searches.pop()
+    match move got {
+        .Ok(search) => close_search(move search),
+        .Err(_) => {},
+    }
+}
+
+/// Return the unconsumed suffix, which may end within a filename or a UTF-8 character.
+priv fn take_hits(dir: str, bytes: [u8], mut rows: Vec<Row>) -> std.bytes.Bytes {
+    let start: u64 = 0
+    let split: u64 = 0
+    for i in 0..bytes.len() {
+        if split == start {
+            if bytes[i] == 0u8 { split = i + 1 }
+            continue
+        }
+        if bytes[i] != 10u8 { continue }
+        if rows.len() >= MOST_FOUND {
+            rows.push(Row { text: "… and more", tone: .Quiet })
+            break
+        }
+        let name = std.text.from_utf8_lossy(bytes[start..split - 1])
+        let rel = if name.starts_with("./") { name[2..name.len()].clone() } else { name }
+        let parts = std.text.splitn(std.text.from_utf8_lossy(bytes[split..i]), ":", 2)
+        let line = std.num.parse_u64(parts[0]) ?? 0
+        if parts.len() == 2 && line > 0 {
+            rows.push(Row { text: plain("$rel:$line  ${parts[1]}"), place: .At { path: std.path.join(dir, rel), line } })
+        }
+        start = i + 1
+        split = start
+    }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(bytes[start..bytes.len()])
+    rest
+}
+
+priv fn search_error(mut p: Page, why: str) {
+    p.search = .Done
+    p.rows = [Row { text: plain(why), tone: .Bad }]
+    p.at = 0
+    p.top = 0
+}
+
+priv fn read_search(mut job: Search, mut p: Page) needs { Disk } {
+    if std.sys.Clock.wall().ns >= job.until { search_error(mut p, "Search timed out"); return }
+    let n = try job.child.read_stdout_within(mut job.pending, 10_000_000)
+    let _ = try job.child.read_stderr_within(mut job.errors, 0)
+    if n is .Err(e) {
+        if !(e.kind is .TimedOut) { search_error(mut p, e.kind.message()) }
+        return
+    }
+    if n is .Ok(count) && count > 0 {
+        job.pending = take_hits(job.dir, job.pending.view_of(), mut p.rows)
+        if p.rows.len() > MOST_FOUND { p.search = .Done }
+        return
+    }
+    let done = try job.child.try_wait()
+    if done is .Ok(.None) { return }
+    p.search = .Done
+    if done is .Ok(.Some(.Code { code })) && code <= 1 {
+        if p.rows.is_empty() { p.rows.push(Row { text: "No line matches", tone: .Quiet }) }
+        return
+    }
+    let why = std.text.lines(std.text.from_utf8_lossy(job.errors.view_of()))
+    search_error(mut p, if why.is_empty() { "grep did not finish" } else { why[0] })
+}
+
+/// A file opened from the results leaves the search running under it.
+/// Going back from the results themselves cancels the process.
+priv fn search_tick(mut s: State, mut searches: Vec<Search>, dir: str) needs { Disk } {
+    if !searches.is_empty() {
+        let at = searches[0].page
+        if at >= s.pages.len() || s.pages[at].search != .Reading { stop_search(mut searches) }
+    }
+    if searches.is_empty() {
+        let at = s.pages.len() - 1
+        if s.pages[at].search != .Waiting { return }
+        let .Matches(asked) = s.pages[at].place else { return }
+        let made = try start_search(dir, asked, at)
+        match move made {
+            .Ok(job) => { searches.push(move job); s.pages[at].search = .Reading },
+            .Err(e) => { search_error(mut s.pages[at], "cannot run grep: ${e.kind.message()}"); return },
+        }
+    }
+    let at = searches[0].page
+    read_search(mut searches[0], mut s.pages[at])
+    if s.pages[at].search == .Done { stop_search(mut searches) }
+}

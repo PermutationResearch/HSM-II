@@ -1,0 +1,102 @@
+/// Shell integration for Nushell, Xonsh, Windows CMD and WSL. Each hook writes
+/// OSC 133 marks, the working folder and the window title. Detection is by the
+/// program name so a pane can start the matching hook.
+namespace bterm
+
+priv fn bt_extra_shell_kind(shell: str) -> str {
+    let parts: Vec<str> = std.text.split(shell, "/")
+    let last: str = if parts.is_empty() { shell.clone() } else { parts[parts.len() - 1u64].clone() }
+    let win: Vec<str> = std.text.split(last, "\\")
+    let base: str = std.text.lower(if win.is_empty() { last.clone() } else { win[win.len() - 1u64].clone() })
+    if base == "nu" || base == "nushell" || base == "nu.exe" { return "nu" }
+    if base == "xonsh" || base == "xonsh.exe" { return "xonsh" }
+    if base == "cmd" || base == "cmd.exe" { return "cmd" }
+    if base == "wsl" || base == "wsl.exe" || base == "bash.exe" && shell.contains("Windows") { return "wsl" }
+    if base == "wslhost.exe" { return "wsl" }
+    ""
+}
+
+priv const BT_HOOK_NU: str = r##"# Blood Terminal integration for Nushell.
+$env.TERM_PROGRAM = "BloodTerminal"
+$env.PROMPT_COMMAND = {|| print -n $" (char esc)]133;A (char bel)" }
+$env.PROMPT_COMMAND_RIGHT = {|| "" }
+$env.PRE_EXECUTION = {|| print -n $" (char esc)]133;C (char bel)" }
+# OSC 7 cwd and OSC 0 title after each prompt.
+def --env __bt_nu_prompt [] {
+  print -n $" (char esc)]7;file://($env.PWD) (char bel)"
+  print -n $" (char esc)]0;($env.PWD) (char bel)"
+  print -n $" (char esc)]133;B (char bel)"
+}
+"##
+
+priv const BT_HOOK_XONSH: str = r##"# Blood Terminal integration for Xonsh.
+import os
+os.environ["TERM_PROGRAM"] = "BloodTerminal"
+def __bt_xonsh_prompt():
+    cwd = os.getcwd()
+    return f"\033]133;A\007\033]7;file://{cwd}\007\033]0;{cwd}\007$ \033]133;B\007"
+$PROMPT = __bt_xonsh_prompt
+"##
+
+priv const BT_HOOK_CMD: str = r##"@echo off
+REM Blood Terminal integration for CMD. PROMPT emits OSC 133 and the folder.
+set TERM_PROGRAM=BloodTerminal
+prompt $e]133;A$e\$e]7;file://$P$e\$e]0;$P$e\$P$G$e]133;B$e\
+"##
+
+priv const BT_HOOK_WSL: str = r##"# Blood Terminal integration inside WSL: reuse the bash marks.
+if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; then
+  __bt_wsl=1
+fi
+__bt_wsl_prompt() {
+  local code=$?
+  printf '\033]133;D;%s\007' "$code"
+  printf '\033]7;file://%s%s\007' "${HOSTNAME:-wsl}" "$PWD"
+  printf '\033]0;%s\007' "$PWD"
+  printf '\033]133;A\007'
+}
+PROMPT_COMMAND="__bt_wsl_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+PS1='\[\033]133;B\007\]'"$PS1"
+"##
+
+priv fn bt_extra_shell_hook(kind: str) -> str {
+    match kind {
+        "nu" => BT_HOOK_NU,
+        "xonsh" => BT_HOOK_XONSH,
+        "cmd" => BT_HOOK_CMD,
+        "wsl" => BT_HOOK_WSL,
+        _ => "",
+    }
+}
+
+/// Writes the hook for `shell` under the integration folder. Returns the path.
+priv fn bt_write_extra_shell(shell: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let kind = bt_extra_shell_kind(shell)
+    if kind.is_empty() { return .None }
+    let .Some(root) = bt_shell_integration_root() else { return .None }
+    let made = try std.sys.Fs.make_dir_all(root)
+    if made is .Err(_) { return .None }
+    let ext = match kind { "nu" => "nu", "xonsh" => "xsh", "cmd" => "cmd", _ => "sh" }
+    let path = std.path.join(root, "integration.$kind.$ext")
+    if !bt_write_str_file(path, bt_extra_shell_hook(kind)) { return .None }
+    .Some(path)
+}
+
+priv fn bt_extra_shell_args(kind: str, path: str) -> Vec<str> {
+    match kind {
+        "nu" => ["--execute", "source '$path'"],
+        "xonsh" => ["--rc", path.clone()],
+        "cmd" => ["/K", path.clone()],
+        "wsl" => ["--", "bash", "--rcfile", path.clone(), "-i"],
+        _ => [],
+    }
+}
+
+priv fn bt_integrate_ctl(words: [str]) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if words.is_empty() { return .Err("integrate nu|xonsh|cmd|wsl|SHELL") }
+    let shell = words[0u64].clone()
+    let kind = if bt_extra_shell_hook(shell).is_empty() { bt_extra_shell_kind(shell) } else { shell.clone() }
+    if kind.is_empty() { return .Err("integrate nu|xonsh|cmd|wsl") }
+    let path = bt_write_extra_shell(if kind == shell { "/bin/$kind" } else { shell }) ?? return .Err("cannot write the $kind hook")
+    .Ok("$path\n")
+}

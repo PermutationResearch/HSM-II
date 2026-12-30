@@ -1,0 +1,91 @@
+namespace checkout
+
+// AES-128-CMAC (RFC 4493), which signs SMB 3.1.1 for a client that asks for no
+// other algorithm, as Linux's does. The standard library has no bare AES. The
+// table is looked up by secret bytes, so this is not safe against a program on
+// the same machine that times the processor's cache.
+
+priv fn rotate(x: u32, by: u32) -> u32 { ((x << by) | (x >> (8 - by))) & 255 }
+
+/// Twice `x` in the field AES works in.
+priv fn twice(x: u32) -> u32 { ((x << 1) ^ (if x >= 128 { 27 } else { 0 })) & 255 }
+
+/// The substitution table, worked out: the inverse of each byte, then mixed.
+priv fn table() -> Vec<u8> {
+    let s: Vec<u8> = [99u8 for _ in 0..256]
+    let p: u32 = 1
+    let q: u32 = 1
+    while true {
+        p = p ^ twice(p)
+        q = (q ^ (q << 1)) & 255
+        q = (q ^ (q << 2)) & 255
+        q = (q ^ (q << 4)) & 255
+        if q >= 128 { q = q ^ 9 }
+        s[p.to_u64()] = (q ^ rotate(q, 1) ^ rotate(q, 2) ^ rotate(q, 3) ^ rotate(q, 4) ^ 99).to_u8()
+        if p == 1 { break }
+    }
+    s
+}
+
+priv struct Aes { pub sbox: Vec<u8>, pub keys: Vec<u8> }
+
+priv fn expanded(key: [u8]) -> Aes {
+    let sbox = table()
+    let keys: Vec<u8> = [key[i] for i in 0..16]
+    let round: u32 = 1
+    for i in 4..44u64 {
+        let t: Vec<u8> = [keys[4 * i - 4 + k] for k in 0..4]
+        if i % 4 == 0 {
+            t = [sbox[t[(k + 1) % 4].to_u64()] for k in 0..4u64]
+            t[0] = t[0] ^ round.to_u8()
+            round = twice(round)
+        }
+        for k in 0..4 { keys.push(keys[4 * i - 16 + k] ^ t[k]) }
+    }
+    Aes { sbox, keys }
+}
+
+priv fn Aes.encrypt(a: Aes, block: Vec<u8>) -> Vec<u8> {
+    let state: Vec<u8> = [block[i] ^ a.keys[i] for i in 0..16]
+    for round in 1..11u64 {
+        // Bytes substituted and rows shifted: a column takes from four.
+        let shifted: Vec<u8> = [a.sbox[state[(i + 4 * (i % 4)) % 16].to_u64()] for i in 0..16u64]
+        if round < 10 {
+            for c in 0..4u64 {
+                let col: Vec<u32> = [shifted[4 * c + r].to_u32() for r in 0..4]
+                for r in 0..4u64 {
+                    let next = col[(r + 1) % 4]
+                    shifted[4 * c + r] = (twice(col[r]) ^ twice(next) ^ next ^ col[(r + 2) % 4] ^ col[(r + 3) % 4]).to_u8()
+                }
+            }
+        }
+        state = [shifted[i] ^ a.keys[16 * round + i] for i in 0..16]
+    }
+    state
+}
+
+/// A block shifted one bit up, as the subkeys of CMAC are made.
+priv fn doubled(b: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [(((b[i].to_u32() << 1) | (if i < 15 { b[i + 1].to_u32() >> 7 } else { 0 })) & 255).to_u8() for i in 0..16u64]
+    if b[0] >= 128 { out[15] = out[15] ^ 135 }
+    out
+}
+
+pub fn aes_cmac(key: [u8], data: [u8]) -> Vec<u8> {
+    let aes = expanded(key)
+    let whole = doubled(aes.encrypt([0u8 for _ in 0..16]))
+    let blocks = if data.len() == 0 { 1 } else { (data.len() + 15) / 16 }
+    let full = data.len() == blocks * 16
+    let last = if full { whole.clone() } else { doubled(whole) }
+    let mac: Vec<u8> = [0u8 for _ in 0..16]
+    for n in 0..blocks {
+        let block: Vec<u8> = [0u8 for _ in 0..16]
+        for i in 0..16u64 {
+            let at = 16 * n + i
+            let byte: u8 = if at < data.len() { data[at] } else if at == data.len() { 128 } else { 0 }
+            block[i] = mac[i] ^ byte ^ (if n + 1 == blocks { last[i] } else { 0 })
+        }
+        mac = aes.encrypt(block)
+    }
+    mac
+}

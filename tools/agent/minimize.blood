@@ -1,0 +1,174 @@
+namespace agent
+
+// `shellMinimizer`: the progress and the passing tests of common programs are
+// left out of what the model reads. What is wrong is never touched, and the
+// whole output is kept in a file.
+
+/// The program of one command and its first word that is not an option.
+priv fn program_of(command: str) -> (str, str) {
+    let words: Vec<str> = []
+    for w in std.text.split(command, " ") {
+        if w.is_empty() || words.is_empty() && w.contains("=") { continue }
+        words.push(w.clone())
+    }
+    if words.is_empty() { return ("", "") }
+    let name = std.path.file_name(words[0]) ?? words[0].clone()
+    let at: u64 = 1
+    if (name == "python" || name == "python3") && words.len() > 2 && words[1] == "-m" { name = words[2].clone(); at = 3 }
+    if (name == "npx" || name == "bunx") && words.len() > 1 { name = words[1].clone(); at = 2 }
+    let first: str = ""
+    for k in at..words.len() { if !words[k].starts_with("-") && !words[k].starts_with("+") { first = words[k].clone(); break } }
+    (name, first)
+}
+
+priv const PACKERS: [str; 4] = ["npm", "pnpm", "yarn", "bun"]
+priv const KNOWN: [str; 13] = ["git", "npm", "pnpm", "yarn", "bun", "cargo", "pytest", "go", "pip", "pip3", "make", "jest", "vitest"]
+
+priv fn starts_one(line: str, heads: [str]) -> bool {
+    for h in heads { if line.starts_with(h) { return true } }
+    false
+}
+
+/// Whether a line only says that something is going on, or went well.
+priv fn noise(name: str, sub: str, line: str) -> bool {
+    let t = std.text.trim(line)
+    if name == "git" {
+        if sub == "status" { return t.starts_with("(use \"git ") }
+        if sub == "diff" || sub == "show" || sub == "log" { return line.starts_with("index ") && line.contains("..") }
+        return starts_one(t, ["remote: Counting objects", "remote: Compressing objects", "remote: Enumerating objects", "remote: Total ", "Receiving objects:", "Resolving deltas:", "Unpacking objects:", "Writing objects:", "Counting objects:", "Compressing objects:", "Enumerating objects:", "Delta compression"])
+    }
+    if name == "cargo" {
+        return starts_one(t, ["Compiling ", "Checking ", "Downloading ", "Downloaded ", "Fresh ", "Locking ", "Updating ", "Adding ", "Documenting ", "Blocking waiting"]) || t.starts_with("test ") && t.ends_with(" ... ok")
+    }
+    if name == "pytest" {
+        // A line of dots with no F or E among them.
+        let words = std.text.split(t, " ")
+        let dots = words.len() > 1 && words[0].ends_with(".py") && words[1].starts_with(".") && !words[1].contains("F") && !words[1].contains("E")
+        return t.contains(" PASSED") || dots
+    }
+    if name == "go" { return starts_one(t, ["=== RUN", "=== PAUSE", "=== CONT", "--- PASS", "go: downloading "]) }
+    if name == "pip" || name == "pip3" { return starts_one(t, ["Collecting ", "Downloading ", "Using cached ", "Requirement already satisfied", "Preparing metadata", "Building wheel"]) }
+    if name == "make" { return t.starts_with("make[") && (t.contains("Entering directory") || t.contains("Leaving directory")) }
+    if name == "jest" || name == "vitest" || one_of(PACKERS, name) {
+        return starts_one(t, ["✓ ", "√ ", "npm warn deprecated", "npm WARN deprecated", "npm http ", "Progress: resolved", "Resolving:", "Downloading ", "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"])
+    }
+    false
+}
+
+/// A line as a terminal would leave it: without colours, and only what came
+/// after the last return.
+priv fn term_line(line: str) -> str {
+    let text = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+    let back: Option<u64> = try std.text.rfind(text, "\r")
+    if back is .Some(k) { text = text[k + 1..text.len()].clone() }
+    if !text.contains("\x1b[") { return text }
+    let out: str = ""
+    let from: u64 = 0
+    while place(text, "\x1b[", from) is .Some(at) {
+        out.push(text[from..at])
+        let k = at + 2
+        while k < text.len() && (text.byte(k) < 64 || text.byte(k) > 126) { k += 1 }
+        from = std.num.min(k + 1, text.len())
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// The output of a command line without its noise, and the filter's name; none
+/// if nothing is left out.
+pub fn minimized(command: str, text: str, only: [str], except: [str]) -> Option<(str, str)> {
+    // What goes through a pipe or into a file is already chosen.
+    if command.contains("|") || command.contains(">") && !command.contains("2>&1") { return .None }
+    let names: Vec<(str, str)> = []
+    for c in flat_commands(command, true) {
+        let (name, sub) = program_of(c)
+        if name == "cd" { continue }
+        if !one_of(KNOWN, name) || one_of(except, name) || !only.is_empty() && !one_of(only, name) { return .None }
+        names.push((name, sub))
+    }
+    if names.is_empty() { return .None }
+    let out: Vec<str> = []
+    let left: u64 = 0
+    let again: u64 = 0
+    for raw in std.text.split(text, "\n") {
+        let line = term_line(raw)
+        let gone = false
+        for n in names { if noise(n.0, n.1, line) { gone = true } }
+        if gone { left += 1; continue }
+        if !out.is_empty() && line == out[out.len() - 1] && !std.text.trim(line).is_empty() { again += 1; continue }
+        if again > 0 { out.push("[that line ${again} more times]"); again = 0 }
+        out.push(line)
+    }
+    if again > 0 { out.push("[that line ${again} more times]") }
+    let short = std.text.join(out, "\n")
+    if short.len() + 40 >= text.len() { return .None }
+    let filter = if names.len() > 1 { "chain" } else { names[0].0.clone() }
+    .Some((filter, "$short${if short.ends_with("\n") { "" } else { "\n" }}[$left lines of progress and passing tests left out]"))
+}
+
+/// `cat` of one source file that is long (`read.summarize.minTotalLines`): the
+/// declarations stay and the bodies are left out. `aggressive` leaves out every
+/// body, `default` those of `read`'s summary.
+priv fn Shop.outlined(s: Shop, command: str, text: str, only: [str], except: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let words = std.text.split(std.text.trim(command), " ")
+    if words.len() != 2 || words[0] != "cat" || one_of(except, "cat") || !only.is_empty() && !one_of(only, "cat") { return .None }
+    for c in ["|", ";", "&", "<", ">", "$$", "`", "*", "?"] { if words[1].contains(c) { return .None } }
+    let code = false
+    for end in TOOL_CODE { if std.text.lower(words[1]).ends_with(end) { code = true } }
+    let lines = std.text.lines(text)
+    if !code || lines.len() < knob_number(s.root, "read", "summarize.minTotalLines", 100.0).to_u64() { return .None }
+    let all = knob_word(s.root, "shellMinimizer", "sourceOutlineLevel", "default") == "aggressive"
+    let folds = tool_folds(lines, words[1], if all { 1 } else { 4 }, if all { 2 } else { 6 })
+    if folds.is_empty() { return .None }
+    let out: str = ""
+    let k: u64 = 0
+    for f in folds {
+        while k < f.0 { out.push("${lines[k]}\n"); k += 1 }
+        out.push("… [lines ${f.0 + 1}-${f.1 + 1}]\n")
+        k = f.1 + 1
+    }
+    while k < lines.len() { out.push("${lines[k]}\n"); k += 1 }
+    .Some(out)
+}
+
+/// `shellMinimizer.settingsPath`: the person's own filters, a JSON file
+/// `{"programs":{"NAME":{"drop":["PATTERN"]}}}`. Lines of that program's output
+/// that fit a pattern are left out.
+priv fn own_filtered(command: str, text: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = knob_word("", "shellMinimizer", "settingsPath", "")
+    if path.is_empty() { return .None }
+    if path.starts_with("~/") { path = std.path.join(std.sys.Env.var("HOME") ?? "", path[2..path.len()].clone()) }
+    let file = std.json.Value.parse(std.sys.Fs.read_text(path) ?? "") ?? return .None
+    let (name, _) = program_of(command)
+    let wanted: Vec<regex.Matcher> = []
+    for p in parts_of(dig(file, ["programs", name, "drop"])) { if matcher_of((p.as_str() ?? "").clone()) is .Some(m) { wanted.push(m) } }
+    if wanted.is_empty() { return .None }
+    let out: Vec<str> = []
+    let left: u64 = 0
+    for line in std.text.split(text, "\n") {
+        let gone = false
+        for m in wanted { if regex.is_match(m, line.clone()) { gone = true } }
+        if gone { left += 1 } else { out.push(line.clone()) }
+    }
+    if left == 0 { .None } else { .Some("${std.text.join(out, "\n")}[$left lines left out by your filters]") }
+}
+
+/// The output as the model gets it, with the whole of it in a file when some
+/// was left out.
+pub fn Shop.minimal(s: Shop, command: str, text: str) -> str needs { Machine } fails { Failed } {
+    if !knob_on(s.root, "shellMinimizer", "enabled", true) || text.len() > knob_number(s.root, "shellMinimizer", "maxCaptureBytes", 4_194_304.0).to_u64() { return text.clone() }
+    let only: Vec<str> = []
+    let except: Vec<str> = []
+    if knob(s.root, "shellMinimizer", "only") is .Some(v) { for x in parts_of(v) { only.push(x.as_str() ?? "") } }
+    if knob(s.root, "shellMinimizer", "except") is .Some(v) { for x in parts_of(v) { except.push(x.as_str() ?? "") } }
+    let short: str = match s.outlined(command, text, only, except) {
+        .Some(outline) => outline,
+        .None => match own_filtered(command, text) {
+            .Some(filtered) => filtered,
+            .None => { let .Some((_, filtered)) = minimized(command, text, only, except) else { return text.clone() }; filtered },
+        },
+    }
+    let path = std.path.join(s.scratch, "raw-${std.sys.Clock.wall().ns}.txt")
+    try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    "$short\n[raw output: $path]"
+}

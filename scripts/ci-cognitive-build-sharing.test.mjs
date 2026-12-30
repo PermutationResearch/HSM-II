@@ -22,10 +22,83 @@ const parsed = spawnSync(
 assert.equal(parsed.status, 0, parsed.stderr);
 const workflow = JSON.parse(parsed.stdout);
 const jobs = workflow.jobs;
+const allVendors = ["openai", "anthropic", "xai", "openrouter"];
 const producers = ["cognitive-build-features", "cognitive-build-default"];
 const consumers = ["smoke-offline", "smoke-provider-matrix", "context-benchmark"];
 const bounded = [...producers, "canonical-chat", ...consumers];
 const required = [...producers, "canonical-chat", "provider-credentials", ...consumers];
+test("the Ollama fallback must generate a reply before each live lane can pass", () => {
+  const smoke = jobs["smoke-provider-matrix"];
+  const preflight = jobs["provider-credentials"];
+  for (const [job, mode] of [
+    [preflight, "probe"],
+    [smoke, "start"],
+    [jobs["context-benchmark"], "context"],
+  ]) {
+    assert.equal(job.env.LOCAL_OLLAMA, "${{ matrix.provider == 'ollama' && !secrets.OLLAMA_URL }}");
+    assert.equal(
+      job.env.OLLAMA_URL,
+      "${{ matrix.provider == 'ollama' && (secrets.OLLAMA_URL || 'http://127.0.0.1:11434') || '' }}",
+    );
+    const step = job.steps.find(
+      (candidate) => candidate.run === `bash scripts/ci-local-ollama.sh ${mode}`,
+    );
+    assert.equal(step.if, "env.LOCAL_OLLAMA == 'true'");
+    assert.ok(!step["continue-on-error"]);
+    if (mode !== "probe") {
+      assert.ok(
+        job.steps.indexOf(step) <
+          job.steps.indexOf(stepNamed(job, "Enforce complete setup budget")),
+      );
+      const stop = stepNamed(job, "Stop the runner-local Ollama service");
+      assert.equal(stop.if, "always() && steps.local-ollama.outputs.pid != ''");
+      assert.match(stop.run, /kill "\$SERVICE_PID"/);
+    }
+    const vendors = job === jobs["context-benchmark"] ? ["openai", "anthropic"] : allVendors;
+    for (const provider of vendors) {
+      const key = provider.toUpperCase() + "_API_KEY";
+      assert.equal(
+        job.env[key],
+        "${{ matrix.provider == '" + provider + "' && secrets." + key + " || '' }}",
+      );
+    }
+  }
+});
+
+test("Ollama smoke uses the model that passed the probe and preserves an external selection", () => {
+  const bootstrap = readFileSync(new URL("ci-local-ollama.sh", import.meta.url), "utf8");
+  const tag = "hsm-smoke:0.5b";
+  assert.ok(bootstrap.includes(`probe|start) model=${tag}; limit=16`));
+  assert.ok(bootstrap.includes("context) model=hsm-context:0.5b; limit=64"));
+  assert.ok(bootstrap.includes('ollama create "$model"'));
+  assert.ok(bootstrap.includes('reply.get("model") != sys.argv[1]'));
+  assert.ok(bootstrap.includes('echo "OLLAMA_MODEL=$model" >>"${GITHUB_ENV:?}"'));
+  const step = stepNamed(jobs["smoke-provider-matrix"], "Provider smoke (${{ matrix.provider }})");
+  const script = step.run.replaceAll("${{ matrix.provider }}", "ollama");
+  for (const model of [tag, "team-model:latest"]) {
+    const result = shell(
+      'node() { printf "%s %s %s" "$SMOKE_PROVIDER" "$OLLAMA_MODEL" "$SMOKE_RUN_LLM"; }\n' + script,
+      { OLLAMA_MODEL: model, OLLAMA_URL: "http://127.0.0.1:11434" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `ollama ${model} 1`);
+  }
+});
+
+test("the local Ollama bootstrap refuses a remote URL before downloading anything", (t) => {
+  const script = fileURLToPath(new URL("ci-local-ollama.sh", import.meta.url));
+  const result = spawnSync("bash", [script, "probe"], {
+    env: {
+      PATH: process.env.PATH,
+      OLLAMA_URL: "https://remote.invalid",
+      RUNNER_TEMP: temporary(t),
+    },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /expected the local Ollama URL|requires Linux x86_64/);
+});
+
 const budgetExpression = "${{ github.event_name == 'pull_request' && '60' || '150' }}";
 const needs = (job) => (typeof job.needs === "string" ? [job.needs] : (job.needs ?? []));
 const commands = (job) =>
@@ -184,18 +257,79 @@ if sys.argv[1]=='build':
   assert.equal(upload.with["if-no-files-found"], "error");
 });
 
-test("all eight runtime lanes consume only the same current-run default payload", () => {
-  assert.deepEqual(jobs["smoke-provider-matrix"].strategy.matrix.provider, [
-    "openai",
-    "anthropic",
-    "xai",
-    "openrouter",
-    "ollama",
-  ]);
-  assert.deepEqual(jobs["context-benchmark"].strategy.matrix.provider, ["openai", "anthropic"]);
+test("the live plan selects real inference without keys and keeps every configured vendor", (t) => {
+  const plan = jobs["provider-plan"];
+  assert.deepEqual(needs(plan), []);
+  assert.equal(plan.steps.length, 1);
+  const step = plan.steps[0];
+  assert.equal(step.id, "plan");
+  assert.equal(
+    step.env.REQUIRE_ALL,
+    "${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
+  );
+  for (const provider of allVendors) {
+    const name = provider.toUpperCase();
+    assert.equal(step.env["HAS_" + name], "${{ secrets." + name + "_API_KEY != '' }}");
+  }
+  for (const [job, output] of [
+    ["provider-credentials", "smoke"],
+    ["smoke-provider-matrix", "smoke"],
+    ["context-benchmark", "context"],
+  ]) {
+    assert.equal(plan.outputs[output], "${{ steps.plan.outputs." + output + " }}");
+    assert.equal(
+      jobs[job].strategy.matrix.provider,
+      "${{ fromJSON(needs.provider-plan.outputs." + output + ") }}",
+    );
+  }
+  for (const [configured, strict, smoke, context] of [
+    [[], false, ["ollama"], ["ollama"]],
+    [["xai"], false, ["xai", "ollama"], ["ollama"]],
+    [["anthropic", "openrouter"], false, ["anthropic", "openrouter", "ollama"], ["anthropic"]],
+    [allVendors, false, [...allVendors, "ollama"], ["openai", "anthropic"]],
+    [[], true, [...allVendors, "ollama"], ["openai", "anthropic"]],
+  ]) {
+    const root = temporary(t);
+    const env = {
+      GITHUB_OUTPUT: join(root, "output"),
+      GITHUB_STEP_SUMMARY: join(root, "summary"),
+      REQUIRE_ALL: String(strict),
+    };
+    for (const name of allVendors)
+      env["HAS_" + name.toUpperCase()] = String(configured.includes(name));
+    const result = shell(step.run, env, root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(env.GITHUB_OUTPUT, "utf8"),
+      "smoke=" + JSON.stringify(smoke) + "\ncontext=" + JSON.stringify(context) + "\n",
+    );
+    assert.ok(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8").includes(context.join(", ")));
+  }
+});
+
+test("the local context benchmark uses the probed model with no fallback or replay", () => {
+  const step = stepNamed(
+    jobs["context-benchmark"],
+    "Context assembly benchmark (${{ matrix.provider }})",
+  );
+  const script = step.run.replaceAll("${{ matrix.provider }}", "ollama");
+  for (const model of ["hsm-context:0.5b", "team-model:latest"]) {
+    const result = shell(
+      'node() { printf "%s %s %s %s" "$HSM_LLM_PROVIDER_ORDER" "$DEFAULT_LLM_MODEL" "$HSM_LLM_MAX_RETRIES" "$HSM_EVAL_CACHE_DIR"; }\n' +
+        script,
+      { OLLAMA_MODEL: model, OLLAMA_URL: "http://127.0.0.1:11434" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `ollama ${model} 0 `);
+  }
+});
+
+test("all runtime lanes consume only the same current-run default payload", () => {
   for (const id of consumers) {
     const job = jobs[id];
-    assert.deepEqual(needs(job), ["cognitive-build-default"]);
+    const expected = ["cognitive-build-default"];
+    if (id !== "smoke-offline") expected.push("provider-plan");
+    assert.deepEqual(needs(job), expected);
     assert.equal(job.if, undefined);
     assert.equal(job["continue-on-error"], undefined);
     if (job.strategy) assert.equal(job.strategy["fail-fast"], false);
@@ -256,9 +390,9 @@ test("canonical chat executes both maintained whole-target suites and propagates
   );
 });
 
-test("cheap credential preflight runs independently and refuses every absent selected key", () => {
+test("cheap credential preflight runs before build completion and refuses every absent selected key", () => {
   const job = jobs["provider-credentials"];
-  assert.deepEqual(needs(job), []);
+  assert.deepEqual(needs(job), ["provider-plan"]);
   assert.equal(job.if, undefined);
   assert.equal(job.strategy["fail-fast"], false);
   const keys = [
@@ -268,15 +402,8 @@ test("cheap credential preflight runs independently and refuses every absent sel
     "OPENROUTER_API_KEY",
     "OLLAMA_URL",
   ];
-  assert.deepEqual(job.strategy.matrix.provider, [
-    "openai",
-    "anthropic",
-    "xai",
-    "openrouter",
-    "ollama",
-  ]);
   const empty = Object.fromEntries(keys.map((key) => [key, ""]));
-  for (const [index, provider] of job.strategy.matrix.provider.entries()) {
+  for (const [index, provider] of [...allVendors, "ollama"].entries()) {
     const command = job.steps[0].run.replaceAll("${{ matrix.provider }}", provider);
     assert.notEqual(shell(command, empty).status, 0, `${provider} missing credential was green`);
     assert.equal(shell(command, { ...empty, [keys[index]]: "fixture-key" }).status, 0);
@@ -285,7 +412,10 @@ test("cheap credential preflight runs independently and refuses every absent sel
 
 for (const [gate, requiredInputs] of [
   ["offline-correctness", [...producers, "canonical-chat", "smoke-offline"]],
-  ["live-evaluations", ["provider-credentials", "smoke-provider-matrix", "context-benchmark"]],
+  [
+    "live-evaluations",
+    ["provider-plan", "provider-credentials", "smoke-provider-matrix", "context-benchmark"],
+  ],
   ["cognitive-runtime-gate", [...required, "offline-correctness", "live-evaluations"]],
 ])
   test(`${gate} refuses any failed, cancelled, skipped or empty prerequisite`, () => {
@@ -491,5 +621,89 @@ test("cognitive clocks bind the exact check run to its name, attempt and start t
     const written = readFileSync(githubEnv, "utf8");
     if (i === 0) assert.match(written, /^CI_SETUP_STARTED=1794873600\n/);
     else assert.equal(written, "");
+  }
+});
+
+test("Rust producers use the same runner Node as their setup clock", () => {
+  for (const id of producers) {
+    assert.ok(!jobs[id].steps.some((step) => step.uses?.startsWith("actions/setup-node@")), id);
+    assert.match(jobs[id].steps[0].run, /\bnode\b/);
+  }
+});
+
+test("Rust producers retain workspace and fixture inputs while excluding unrelated payloads", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "cognitive-checkout-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8" });
+  const requiredFiles = [
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo/config.toml",
+    "build.rs",
+    "src/lib.rs",
+    "tests/ci_smoke_world_fixture.rs",
+    "crates/company-os-core/Cargo.toml",
+    "research/hsm-research/src/lib.rs",
+    "migrations/001.sql",
+    "scripts/ci-budget.mjs",
+    "scripts/ci-cognitive-artifact.mjs",
+    "scripts/cargo-reliable.sh",
+    "web/remotion-company-console-ad/public/proof.json",
+    "claudedocs/runtime-baseline.json",
+  ];
+  const omitted = [
+    "web/remotion-company-console-ad/public/version/audio.wav",
+    "claudedocs/zeron-pi-review-01a11964/verification/native-transport/transport-tests",
+    "tasks/session-integration-recovery-01a134ae/human-inventory/fixture/migrations/001.sql",
+  ];
+  git("init", "-q");
+  for (const file of [...requiredFiles, ...omitted]) {
+    mkdirSync(join(directory, file, ".."), { recursive: true });
+    writeFileSync(join(directory, file), file);
+  }
+  git("add", "--", ...requiredFiles, ...omitted);
+  for (const id of producers) {
+    const checkout = jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkout.with["sparse-checkout-cone-mode"], false);
+    assert.equal(checkout.with["sparse-checkout"], "${{ env.COGNITIVE_BUILD_CHECKOUT }}");
+    git(
+      "sparse-checkout",
+      "set",
+      "--no-cone",
+      ...workflow.env.COGNITIVE_BUILD_CHECKOUT.trim().split("\n"),
+    );
+    for (const file of requiredFiles)
+      assert.equal(readFileSync(join(directory, file), "utf8"), file);
+    for (const file of omitted)
+      assert.throws(() => readFileSync(join(directory, file)), { code: "ENOENT" });
+  }
+});
+
+test("live jobs check out the verified binary consumers without the workspace build inputs", (t) => {
+  const root = temporary(t);
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const files = [
+    ".gitignore",
+    "scripts/ci-budget.mjs",
+    "scripts/ci-cognitive-artifact.mjs",
+    "scripts/ci-local-ollama.sh",
+    "scripts/smoke_e2e.sh",
+    "scripts/context_benchmark.sh",
+  ];
+  git("init", "-q");
+  mkdirSync(join(root, "scripts"));
+  for (const name of [...files, "Cargo.lock", "scripts/unrelated.mjs"]) {
+    writeFileSync(join(root, name), name === ".gitignore" ? "target/\n" : name);
+  }
+  git("add", "--", ...files, "Cargo.lock", "scripts/unrelated.mjs");
+  for (const id of ["smoke-provider-matrix", "context-benchmark"]) {
+    const checkout = jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkout.with["sparse-checkout"], "${{ env.COGNITIVE_LIVE_CHECKOUT }}");
+    assert.equal(checkout.with["sparse-checkout-cone-mode"], false);
+    git("sparse-checkout", "set", "--no-cone", ...workflow.env.COGNITIVE_LIVE_CHECKOUT.split("\n"));
+    for (const name of files) assert.ok(readFileSync(join(root, name)).length);
+    for (const name of ["Cargo.lock", "scripts/unrelated.mjs"]) {
+      assert.throws(() => readFileSync(join(root, name)), { code: "ENOENT" });
+    }
   }
 });

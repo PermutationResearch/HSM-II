@@ -1,0 +1,10 @@
+namespace bterm
+
+test "canvas select, move and export keep the board JSON" {
+    let board = BtBoard { items: [BtShape { kind: "rect", x: 10, y: 10, w: 20, h: 10 }] }
+    assert bt_canvas_select(board, 15, 12) == .Some(0)
+    assert bt_canvas_select(board, 0, 0) is .None
+    let moved = bt_canvas_move(move board.clone(), 0, 5, -2)
+    assert moved.items[0u64].x == 15 && moved.items[0u64].y == 8
+    assert bt_canvas_export(moved).contains("rect")
+}

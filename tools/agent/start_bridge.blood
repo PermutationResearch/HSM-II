@@ -1,0 +1,60 @@
+namespace agent
+
+// `providers.cacheWarmingStrategy`: a tool call that runs on past what
+// refreshing the cache pays for is bridged by summing up the talk while the
+// cache is still warm. The shell of `start_warm.blood` asks for the summary, and
+// it takes the place of the beginning before the next request.
+
+@derive(std.Json)
+priv struct StartBridge { upto: u64 = 0, mark: str = "", model: str = "" }
+
+/// Whether this run is to be bridged so: `auto` or `compact`, a chat that may be
+/// summed up, and a prompt of `cacheWarmingCompactPercent` of the room or
+/// `cacheWarmingCompactTokens`, whichever is less.
+pub fn Mind.start_bridges(m: Mind, set: Settings, tokens: u64) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !one_of(["auto", "compact"], set.word("", "providers", "cacheWarmingStrategy", "")) || !m.how.room.on { return false }
+    let share = (m.room.to_f64() * set.number(-1.0, "providers", "cacheWarmingCompactPercent", 60.0) / 100.0).to_u64()
+    tokens >= std.num.min(share, set.number(-1.0, "providers", "cacheWarmingCompactTokens", 150_000.0).to_u64())
+}
+
+/// Writes the request for the summary. Its beginning is the last request's, so
+/// the server reads it from the cache.
+pub fn Mind.start_bridge_ask(m: Mind, c: Choice, messages: [str], tools: str) needs { Machine } fails { Failed } {
+    let cut = cut_at(messages, m.kept_of_last(messages))
+    if cut < 3 { return }
+    let head: Vec<str> = [x.clone() for x in messages[0..cut]]
+    head.push("{\"role\":\"user\",\"content\":${std.json.encode(SUM_UP)}}")
+    let body = m.body_for(c, m.outgoing(c, head[0..head.len()]).0, tools, false)
+    let kept = std.json.encode(StartBridge { upto: cut, mark: mark_of(messages[1..cut]), model: c.model.clone() })
+    try {
+        std.sys.Fs.write_atomic(std.path.join(m.desk, "bridge.json"), body)?
+        std.sys.Fs.write_atomic(std.path.join(m.desk, "bridge.meta"), kept)?
+    } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+}
+
+/// What a bridge leaves in the chat's folder.
+pub const START_BRIDGE_FILES: [str; 5] = ["bridge.json", "bridge.meta", "bridge.out", "bridge.out.going", "bridge.out.done"]
+
+/// Puts the summary made while the tools ran in the place of what it stands for.
+pub fn Mind.start_bridge_take(m: Mind, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio } fails { Failed } {
+    let out = std.path.join(m.desk, "bridge.out")
+    if !(std.sys.Fs.exists("$out.going") ?? false) { return false }
+    let until = std.sys.Clock.wall().ns + 120_000_000_000
+    while !(std.sys.Fs.exists("$out.done") ?? false) && std.sys.Clock.wall().ns < until && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(100)) }
+    let kept = std.json.decode<StartBridge>(file_text(std.path.join(m.desk, "bridge.meta")) ?? "") ?? StartBridge {}
+    let c = m.choice()?
+    let answer = file_text(out) ?? ""
+    if answer.is_empty() { return false }
+    let a = whole_answer(c.place.tongue, c.model, answer)?
+    m.pay(a.usage)
+    let fits = kept.upto > 2 && kept.upto <= messages.len() && kept.model == c.model && mark_of(messages[1..kept.upto]) == kept.mark
+    if !fits || !a.whole || std.text.trim(a.said).is_empty() { return false }
+    let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":${std.json.encode(summed(a.said))}}"]
+    for x in messages[kept.upto..messages.len()] { new.push(x.clone()) }
+    // Their thoughts were made with the old beginning before them.
+    unsign(mut new, 1)
+    m.write_talk(new)?
+    messages = new
+    m.summed_by("soft, while a tool ran", mut v)?
+    true
+}

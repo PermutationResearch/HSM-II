@@ -1,0 +1,122 @@
+/// A command that failed out of sight stays as a card at the top right, until
+/// its pane runs another, or the card is closed or followed.
+namespace bterm
+
+priv struct BtCard { pane: PaneId, title: str, said: str, at_ns: u64, age: str = "now" }
+
+priv const BT_CARDS_MAX: u64 = 5u64
+
+priv fn bt_drop_cards(mut m: BtWinModel, pane: PaneId) {
+    let left: Vec<BtCard> = []
+    for c in m.cards { if c.pane != pane { left.push(c.clone()) } }
+    if left.len() != m.cards.len() { m.dirty = true }
+    m.cards = left
+}
+
+/// `ended` are the commands of the pane that have just ended.
+priv fn bt_note_failed(mut m: BtWinModel, pane: PaneId, ended: [vt.RowId], now_ns: u64) {
+    if ended.len() == 0u64 { return }
+    bt_drop_cards(mut m, pane)
+    let .Some(pi) = bt_find_pane_idx(m.panes.view_of(), pane) else { return }
+    let .Some(at) = ly_find_pane(m.ws, pane) else { return }
+    if bt_in_sight(m, pane) { return }
+    let last: vt.RowId = ended[ended.len() - 1u64]
+    for c in bt_commands(m.panes[pi].state.term) {
+        if c.id != last { continue }
+        let .Some(code) = c.exit else { return }
+        if code == 0i32 { return }
+        let said: str = bt_command_text(mut m.panes[pi].state.term, c)
+        for line in std.text.lines(said) {
+            if m.cards.len() >= BT_CARDS_MAX { let _ = m.cards.try_remove(0u64) }
+            let tab: str = bt_tab_label(m, m.ws.tabs[at.tab_idx], at.tab_idx)
+            m.cards.push(BtCard { pane, title: "✗ $code · tab ${at.tab_idx + 1u64} $tab", said: line.clone(), at_ns: now_ns })
+            m.dirty = true
+            return
+        }
+        return
+    }
+}
+
+/// Drops cards of closed panes and counts how long the others have waited.
+priv fn bt_cards_step(mut m: BtWinModel, now_ns: u64) {
+    let i: u64 = 0u64
+    while i < m.cards.len() {
+        if ly_find_pane(m.ws, m.cards[i].pane) is .None { let _ = m.cards.try_remove(i); m.dirty = true; continue }
+        let mins: u64 = (now_ns - m.cards[i].at_ns) / 60_000_000_000u64
+        let age: str = if mins == 0u64 { "now" } else if mins < 60u64 { "${mins}m" } else { "${mins / 60u64}h" }
+        if age != m.cards[i].age { m.cards[i].age = age; m.dirty = true }
+        i += 1u64
+    }
+}
+
+priv fn bt_cards_text(m: BtWinModel) -> str {
+    let out: str = ""
+    for c in m.cards { out.push("${c.title}\t${c.said}\t${c.age}\n") }
+    out
+}
+
+priv const BT_CARD_W_PT: f32 = 280.0
+priv const BT_CARD_H_PT: f32 = 46.0
+priv const BT_NOTE_W_PT: f32 = 400.0
+priv const BT_NOTE_LINE_PT: f32 = 16.0
+priv const BT_NOTE_PAD_PT: f32 = 10.0
+priv const BT_STACK_GAP_PT: f32 = 6.0
+
+/// A card of several lines, which a click closes.
+priv fn ch_draw_keys_note(mut v: ui.View<BtMsg>, pal: ChPalette, note: str) {
+    let card_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_surface(pal, 0.05, 0.97)), border: .Some(ch_fg(pal, 0.16)), border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(14.0, BT_NOTE_PAD_PT), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.32, overlay: true })
+    let line_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.92)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM), text_trim: .Cap })
+    v.col("keys_note", ui.Box { style: card_st, w: .Fixed { pt: BT_NOTE_W_PT }, h: .Fixed { pt: bt_note_h(note) } }) { mut v =>
+        v.on_click(BtMsg.CloseKeysNote)
+        let n: u64 = 0u64
+        for line in std.text.lines(note) {
+            v.row_ix(n, ui.Box { w: .Fill, h: .Fixed { pt: BT_NOTE_LINE_PT }, align: .Center }) { mut v =>
+                // The click is the card's.
+                v.decorative()
+                v.text_box("line", line.clone(), .Fill, .Hug, line_st)
+                v.decorative()
+            }
+            n += 1u64
+        }
+    }
+}
+
+priv fn bt_note_h(note: str) -> f32 {
+    let h: f32 = BT_NOTE_PAD_PT * 2.0
+    for _ in std.text.lines(note) { h += BT_NOTE_LINE_PT }
+    h
+}
+
+/// The cards of failed commands, in the column at the top right.
+priv fn bt_draw_cards(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    if m.cards.is_empty() { return }
+    let card_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_surface(pal, 0.05, 0.97)), border: .Some(ch_accent(pal, 0.55)), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 5.0), shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.3, overlay: true })
+    let head_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.65)), font: ui.Font.sized(11.0, ui.FACE_MEDIUM), text_trim: .Cap })
+    let said_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.92)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM), text_trim: .Cap })
+    for i in 0u64..m.cards.len() {
+        v.row_ix(i, ui.Box { style: card_st, w: .Fixed { pt: BT_CARD_W_PT }, h: .Fixed { pt: BT_CARD_H_PT }, gap: 8.0, align: .Center }) { mut v =>
+            v.on_click(BtMsg.CardGo(i))
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                v.decorative()
+                v.text_box("head", "${m.cards[i].title} · ${m.cards[i].age}", .Fill, .Hug, head_st)
+                v.decorative()
+                v.text_box("said", m.cards[i].said.clone(), .Fill, .Hug, said_st)
+                v.decorative()
+            }
+            v.button_box("close", "×", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, head_st, BtMsg.CardClose(i))
+        }
+    }
+}
+
+/// Whether a press is on the note or a card, which lie over the panes.
+priv fn bt_over_cards(m: BtWinModel, bar_h: f32, x: f32, y: f32) -> bool {
+    let right: f32 = m.win_w - 12.0
+    let top: f32 = bar_h + 10.0
+    if x > right { return false }
+    if !m.keys_note.is_empty() {
+        let h: f32 = bt_note_h(m.keys_note)
+        if x >= right - BT_NOTE_W_PT && y >= top && y < top + h { return true }
+        top += h + BT_STACK_GAP_PT
+    }
+    x >= right - BT_CARD_W_PT && y >= top && y < top + m.cards.len().to_f32() * (BT_CARD_H_PT + BT_STACK_GAP_PT)
+}

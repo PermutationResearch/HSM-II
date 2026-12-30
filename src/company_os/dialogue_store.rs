@@ -112,7 +112,7 @@ struct Manifest {
 pub struct DialogueStore {
     dir: PathBuf,
     manifest: Manifest,
-    _lock: fs::File,
+    lock: fs::File,
     pub recovery: RecoveryReport,
 }
 
@@ -121,6 +121,14 @@ fn refuse_symlinks(path: &Path) -> Result<(), DialogueStoreError> {
         return Err(DialogueStoreError::SymlinkRefused(path.to_path_buf()));
     }
     Ok(())
+}
+
+impl Drop for DialogueStore {
+    fn drop(&mut self) {
+        // A child between fork and exec can retain the file description beyond
+        // close. Release ownership now so a snapshot can be reopened immediately.
+        let _ = FileExt::unlock(&self.lock);
+    }
 }
 
 impl DialogueStore {
@@ -145,7 +153,7 @@ impl DialogueStore {
         let mut store = Self {
             dir: dir.to_path_buf(),
             manifest: Manifest::default(),
-            _lock: lock,
+            lock,
             recovery: RecoveryReport::default(),
         };
         store.recover()?;
@@ -659,6 +667,22 @@ mod tests {
         assert_eq!(store.recovery.truncated_tail_lines, 1);
         assert_eq!(store.event_count(), 3);
         assert!(store.load_thread().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn duplicated_descriptor_does_not_hold_a_closed_store_lock() {
+        let dir = tmp("inherited-lock");
+        let writer = DialogueStore::open(&dir).unwrap();
+        // Like a child between fork and exec, retain the file description.
+        let inherited = writer.lock.try_clone().unwrap();
+        assert!(DialogueStore::open(&dir).is_err());
+        drop(writer);
+        let reader = DialogueStore::open(&dir).expect("immediate snapshot verification");
+        drop(inherited);
+        assert!(DialogueStore::open(&dir).is_err());
+        drop(reader);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

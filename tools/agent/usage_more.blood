@@ -1,0 +1,109 @@
+namespace agent
+
+// `agent usage invalidate|clients|accounts`, and `--history`: what omp's `usage`
+// does beyond the live report.
+
+priv fn history_file() -> str needs { Machine } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "usage-history.jsonl") }
+
+/// Keeps what a server said, once an hour for each key, to be looked back on.
+fn remember_report(report: str) needs { Machine } {
+    let v = std.json.Value.parse(report) ?? return
+    let last: i64 = 0
+    for l in std.text.lines(std.sys.Fs.read_text(history_file()) ?? "") {
+        let had = std.json.Value.parse(l) ?? continue
+        if text_at(had, "provider") == text_at(v, "provider") && text_at(had, "key") == text_at(v, "key") { last = dig(had, ["fetchedAt"]).as_i64() ?? 0 }
+    }
+    if (dig(v, ["fetchedAt"]).as_i64() ?? 0) - last >= 3_600_000 { let _ = try append(history_file(), "$report\n") }
+}
+
+/// The snapshots since a time, in milliseconds.
+pub fn usage_history(provider: str, since_ms: i64) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for l in std.text.lines(std.sys.Fs.read_text(history_file()) ?? "") {
+        let v = std.json.Value.parse(l) ?? continue
+        if (dig(v, ["fetchedAt"]).as_i64() ?? 0) >= since_ms && (provider.is_empty() || text_at(v, "provider") == provider) { out.push(l.clone()) }
+    }
+    out
+}
+
+/// The shortest beginning of a name that no other has.
+priv fn redacted(name: str, all: [str]) -> str {
+    let n: u64 = 1
+    while n < name.len() {
+        let head = if std.text.is_char_boundary(name, n) { name[0..n].clone() } else { "" }
+        let others = false
+        for x in all { if x != name && x.starts_with(head) { others = true } }
+        if !head.is_empty() && !others { return "$head…" }
+        n += 1
+    }
+    name.clone()
+}
+
+/// Every account and key this computer can ask with, by name and never by value.
+priv fn usage_accounts(provider: str, redact: bool, json: bool) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let rows: Vec<(str, str, str)> = []
+    let stored = secret_names("agent-chat")
+    let lent = lent_snapshot() ?? std.json.Value.Null
+    for p in places()? {
+        if p.url.is_empty() || on_this_mac(p.url) || !provider.is_empty() && p.name != provider { continue }
+        let host = host_of(p.url)
+        if !p.env.is_empty() && !(std.sys.Env.var(p.env) ?? "").is_empty() { rows.push((p.name.clone(), "$$${p.env}", "environment")) }
+        for e in parts_of(dig(lent, ["credentials"])) { if text_at(e, "at") == host { rows.push((p.name.clone(), text_at(e, "identityKey"), "broker")) } }
+        let names: Vec<str> = [host.clone()]
+        for a in p.accounts { names.push("$host#$a") }
+        for n in names {
+            let there: bool = if stored is .Some(all) { all.contains(n) } else { !secret_get("agent-chat", n).is_empty() }
+            if there { rows.push((p.name.clone(), if n == host { "default" } else { n[host.len() + 1..n.len()].clone() }, "stored")) }
+        }
+    }
+    let every: Vec<str> = [r.1.clone() for r in rows]
+    let out: Vec<str> = []
+    for r in rows {
+        let name: str = if redact { redacted(r.1, every) } else { r.1.clone() }
+        out.push(if json { "{\"provider\":${std.json.encode(r.0)},\"identityKey\":${std.json.encode(name)},\"from\":\"${r.2}\"}" } else { "${padded(plain(r.0), 20)} ${plain(name)}  (${r.2})" })
+    }
+    std.sys.Stdio.write_out(if json { "[${std.text.join(out, ",")}]\n" } else if out.is_empty() { "there is no account; `agent key add PROVIDER [ACCOUNT]` stores a key\n" } else { "${std.text.join(out, "\n")}\n" })?
+}
+
+/// `agent usage`, with omp's actions and flags.
+pub fn usage_cli(first: str, provider: str, redact: bool, history: bool, days: u64, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let only: str = if provider.is_empty() && !one_of(["invalidate", "clients", "accounts", "reset"], first) { first.clone() } else { provider.clone() }
+    let since = std.sys.Clock.wall().ns / 1_000_000 - std.num.min(if days == 0 { 7 } else { days }, 3650).to_i64() * 86_400_000
+    match first {
+        "invalidate" => {
+            forget_reports(only)
+            if lender()? is .Some(l) {
+                let (status, text) = l.ask("POST", "/v1/usage/stale${if only.is_empty() { "" } else { "?provider=${web_quoted(only)}" }}", "{}", "", 20)
+                if status != 200 { fail Failed { why: "the broker did not forget ($status): ${clip(text, 200)}" } }
+            }
+            std.sys.Stdio.write_out("the next report is asked for anew\n")?
+            0
+        },
+        "clients" => {
+            let said: str = if lender()? is .Some(l) {
+                let (status, text) = l.ask("GET", "/v1/usage/clients?sinceMs=$since", "", "", 20)
+                if status != 200 { fail Failed { why: "the broker did not say ($status): ${clip(text, 200)}" } }
+                dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["clients"]).encode()
+            } else { spent_json(spent_file(), since / 1000, true) }
+            std.sys.Stdio.write_out("$said\n")?
+            0
+        },
+        "accounts" => { usage_accounts(only, redact, json)?; 0 },
+        // Saved rate-limit resets are a thing of ChatGPT's own service.
+        "reset" => fail Failed { why: "saved resets are kept by ChatGPT's private service, which this program does not call" },
+        _ => if history {
+            let rows = usage_history(only, since)
+            if json { std.sys.Stdio.write_out("[${std.text.join(rows, ",")}]\n")?; return 0 }
+            for x in rows {
+                let r = std.json.Value.parse(x) ?? std.json.Value.Null
+                for l in parts_of(dig(r, ["limits"])) {
+                    let words: Vec<str> = []
+                    for k in ["used", "limit", "remaining"] { if dig(l, [k.clone()]).as_f64() is .Some(n) { words.push("$k ${std.text.fmt_f64_fixed(n, 2)}") } }
+                    std.sys.Stdio.write_out("${day_of((dig(r, ["fetchedAt"]).as_i64() ?? 0) / 1000)} ${text_at(r, "provider")} ${plain(text_at(l, "label"))}: ${std.text.join(words, ", ")}\n")?
+                }
+            }
+            if rows.is_empty() { std.sys.Stdio.eprintln("nothing was recorded in that time; each report is kept once an hour") }
+            0
+        } else { usage_left(only, json)? },
+    }
+}

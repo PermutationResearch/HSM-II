@@ -1,0 +1,459 @@
+/// Templates: what a sandbox is made from. A template is an image or a snapshot
+/// of that name; here is what else is known of it, its tags and its builds.
+namespace microvm
+
+@derive(std.Json)
+pub struct TagMade { pub tag: str = "", pub target: str = "", pub createdAt: str = "" }
+
+@derive(std.Json)
+pub struct Template {
+    pub cpuCount: u32 = 0u32
+    pub memoryMB: u64 = 0u64
+    pub isPublic: bool = false
+    pub createdAt: str = ""
+    pub updatedAt: str = ""
+    pub lastSpawnedAt: str = ""
+    pub spawnCount: u64 = 0u64
+    pub tags: Vec<TagMade> = []
+    /// The team that made it; empty for the operator's, which all may use.
+    pub team: str = ""
+    /// Its builds through the server, oldest first.
+    pub builds: Vec<str> = []
+    /// The name its team knows it by, where that is not the name it is kept
+    /// under, as another had that one first.
+    @std.Json(omit_empty: true) pub alias: str = ""
+    /// Its E2B template ID; empty in one of before, whose ID comes from its name.
+    pub id: str = ""
+}
+
+@derive(std.Json)
+pub struct Built {
+    pub buildID: str = ""
+    pub templateID: str = ""
+    /// waiting, building, ready or error.
+    pub status: str = "waiting"
+    pub createdAt: str = ""
+    pub finishedAt: str = ""
+    pub reason: str = ""
+    /// The step at which it failed.
+    pub step: str = ""
+    pub start: str = ""
+    pub ready: str = ""
+    pub fresh: bool = false
+    /// The tags it was announced with.
+    pub tags: Vec<str> = []
+}
+
+priv fn templates() -> str needs { std.sys.Env } { std.path.join(main_home(), "templates") }
+priv fn builds() -> str needs { std.sys.Env } { std.path.join(home(), "builds") }
+
+/// Whether there is a recipe for `name`.
+pub fn known_template(name: str) -> bool {
+    match name { "base" | "code-interpreter-v1" | "cuda" | "desktop" | "ubuntu-systemd" | "mcp-gateway" | "debian-uefi" | "alpine-uefi" => true, _ => false }
+}
+
+/// What each of the known templates holds.
+pub fn builtin_recipe(name: str) -> str needs { Door } {
+    match name {
+        "base" => "FROM e2bdev/base\nUSER root\nRUN apt-get update && apt-get install -y --no-install-recommends sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
+        "code-interpreter-v1" => built_in(3i32),
+        "desktop" => built_in(7i32),
+        "cuda" => built_in(8i32),
+        "ubuntu-systemd" => "FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus bash ca-certificates curl procps sudo && rm -rf /var/lib/apt/lists/*\nRUN printf '%s\\n' '[Unit]' 'Description=vibemon probe: systemd starts enabled units at boot' '' '[Service]' 'Type=oneshot' 'RemainAfterExit=yes' \"ExecStart=/bin/sh -c 'echo ok > /run/vmon-probe'\" '' '[Install]' 'WantedBy=multi-user.target' >/etc/systemd/system/vmon-probe.service && mkdir -p /etc/systemd/system/multi-user.target.wants && ln -sf ../vmon-probe.service /etc/systemd/system/multi-user.target.wants/vmon-probe.service\nRUN printf '%s\\n' '#!/bin/sh' 'echo $$$$ > /tmp/vmon-heartbeat.pid' 'i=0' 'while :; do i=$$((i + 1)); echo \"$$i\" > /tmp/vmon-heartbeat.tmp; mv -f /tmp/vmon-heartbeat.tmp /tmp/vmon-heartbeat; sleep 1; done' >/usr/local/bin/vmon-heartbeat && chmod 0755 /usr/local/bin/vmon-heartbeat\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
+        "mcp-gateway" => "FROM e2bdev/base\nUSER root\nCOPY mcp-gateway.b64 /tmp/mcp-gateway.b64\nRUN base64 -d /tmp/mcp-gateway.b64 | tar -xz -C /tmp && sh /tmp/mcp-gateway/install.sh && rm -r /tmp/mcp-gateway /tmp/mcp-gateway.b64\nUSER user\nWORKDIR /home/user\n",
+        "debian-uefi" => "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y --no-install-recommends linux-image-cloud-arm64 initramfs-tools systemd-sysv udev dbus systemd-boot-efi dosfstools mtools bash ca-certificates curl procps sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
+        "alpine-uefi" => "FROM alpine:3.22\nRUN apk add --no-cache linux-virt openrc sudo systemd-boot dosfstools mtools bash\nRUN adduser -D -s /bin/bash user && echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user\nUSER user\nWORKDIR /home/user\n",
+        _ => "",
+    }
+}
+
+/// Builds one of the recipes above; `from` takes the place of its first image.
+pub fn build_builtin(name: str, from: str, me: str) needs { Stay, Door, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let recipe = builtin_recipe(name)
+    if recipe.is_empty() { fail Refused { why: "the templates known here are base, code-interpreter-v1, cuda, desktop, ubuntu-systemd, mcp-gateway, debian-uefi and alpine-uefi" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    // Their disks, which take the room that is written only.
+    let disk = match name { "desktop" => 24u64, "code-interpreter-v1" | "mcp-gateway" | "cuda" => 16u64, _ => 8u64 }
+    let text = recipe.clone()
+    if !from.is_empty() {
+        let lines = std.text.split(recipe, "\n")
+        let out: Vec<str> = []
+        for line in lines { out.push(if line.starts_with("FROM ") { "FROM $from" } else { line.clone() }) }
+        text = std.text.join(out, "\n")
+    }
+    // What the gateway's recipe copies in.
+    std.sys.Fs.write_atomic(std.path.join(work, "mcp-gateway.b64"), std.bytes.of_str(built_in(5i32)))?
+    if name == "cuda" { std.sys.Fs.write_atomic(std.path.join(work, "gpu-check.py"), std.bytes.of_str(built_in(9i32)))? }
+    let file = std.path.join(work, "Dockerfile")
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
+    build(Build { context: work.clone(), file, args: [], target: "", size: disk, fresh: false, me: me.clone() }, name)?
+    // vibemon's sizes for them.
+    let held = hold_template(name)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
+    match name {
+        "base" | "ubuntu-systemd" => { t.cpuCount = 2u32; t.memoryMB = 1024u64 },
+        "code-interpreter-v1" | "mcp-gateway" => { t.cpuCount = 2u32; t.memoryMB = 2048u64 },
+        "cuda" => { t.cpuCount = 2u32; t.memoryMB = 4096u64 },
+        "desktop" => { t.cpuCount = 8u32; t.memoryMB = 8192u64 },
+        _ => return,
+    }
+    note_template(held, t)?
+}
+
+pub fn template_info(name: str) -> Template needs { Stay } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(templates(), "$name.json"))
+    template_in(read ?? "")
+}
+
+priv fn template_in(text: str) -> Template {
+    let made = try std.json.decode<Template>(if text.is_empty() { "{}" } else { text.clone() })
+    match made { .Ok(t) => t.clone(), .Err(_) => Template {} }
+}
+
+/// vibemon's template ID, 20 letters and digits. One that was made before IDs
+/// were kept has the one that its name gives, so it is the same every time.
+pub fn template_id(name: str) -> str needs { Stay } {
+    let t = template_info(name)
+    if !t.id.is_empty() { return t.id.clone() }
+    hex_of(std.crypto.sha256(std.bytes.of_str("template $name")))[0..20].clone()
+}
+
+/// The name of the template that `text` names, by its name or by its ID.
+pub fn template_named(text: str) -> str needs { Stay } {
+    if text.len() != 20 { return text.clone() }
+    let names = template_names_all()
+    if names.contains(text) { return text.clone() }
+    for n in names { if template_id(n) == text { return n.clone() } }
+    text.clone()
+}
+
+/// The ID of the template that a sandbox was made from, as its maker said it:
+/// a name or an ID, perhaps with a team and a tag. Empty when nothing was said.
+pub fn shown_template(said: str) -> str needs { Stay } {
+    if said.is_empty() { return "" }
+    template_id(key_said(said))
+}
+
+/// The name of that template.
+pub fn shown_alias(said: str) -> str needs { Stay } {
+    if said.is_empty() { return "" }
+    alias_of(key_said(said))
+}
+
+priv fn key_said(said: str) -> str needs { Stay } {
+    let p = std.text.split_once(said, ":") ?? std.text.Pair { before: said.clone(), after: "" }
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    template_named(keyed(q.after))
+}
+
+/// What is known of a template is changed between this and `release_shared`.
+pub fn hold_template(name: str) -> Shared needs { Stay } fails { Refused, std.sys.IoError } {
+    if !good_name(name) { fail Refused { why: "a template name has 1 to 40 characters, from a to z, 0 to 9 and -" } }
+    if !there(templates()) { std.sys.Fs.make_dir_all(main_home())?; std.sys.Fs.create_dir_mode(templates(), 448)? }
+    hold_shared("templates/$name.json")?
+}
+
+pub fn note_template(held: Shared, t: Template) needs { Stay } fails { Refused, std.sys.IoError } {
+    put_shared(held, std.json.encode(t))?
+}
+
+pub fn note_spawn(name: str) needs { Stay } {
+    let _ = try {
+        let held = hold_template(name)?
+        defer { release_shared(held) }
+        let t = template_in(held.text)
+        t.spawnCount += 1u64
+        t.lastSpawnedAt = time_text()
+        note_template(held, t)?
+        true
+    } catch { Refused { .. } => false, std.sys.IoError { .. } => false }
+}
+
+/// The name that a team knows a template by.
+pub fn alias_of(key: str) -> str needs { Stay } {
+    let t = template_info(key)
+    if t.alias.is_empty() { key.clone() } else { t.alias.clone() }
+}
+
+/// Where a team's template of this name is kept when the name itself is taken.
+priv fn scoped_key(team: str, alias: str) -> str { "t-${hash_of("$team\n$alias")[0..32]}" }
+
+/// Where the team keeps its own template of this name, or "" when it has none.
+/// Each team has names of its own, as in vibemon. One made before that was so is
+/// kept under its name.
+pub fn team_key(team: str, alias: str) -> str needs { Stay } {
+    if team.is_empty() || !good_name(alias) { return "" }
+    let plain = template_info(alias)
+    if plain.team == team && plain.alias.is_empty() { return alias.clone() }
+    let scoped = scoped_key(team, alias)
+    if template_info(scoped).team == team { scoped } else { "" }
+}
+
+/// What the team in use means by a name or an id of a template.
+pub fn keyed(text: str) -> str needs { Stay } {
+    let own = team_key(current_team(), text)
+    if own.is_empty() { text.clone() } else { own }
+}
+
+/// Where the team in use is to keep a template that it makes under this name.
+pub fn new_key(alias: str) -> str needs { Stay } {
+    let team = current_team()
+    if team.is_empty() { return alias.clone() }
+    let own = team_key(team, alias)
+    if !own.is_empty() { return own }
+    if !template_names_all().contains(alias) || there(std.path.join(snapshots(), alias)) { alias.clone() } else { scoped_key(team, alias) }
+}
+
+/// The image or snapshot that a tag of the template kept as `key` stands for.
+priv fn tagged_target(key: str, tag: str, text: str) -> str needs { Stay } fails { Refused } {
+    let plain = tag.is_empty() || tag == "default" || tag == "latest"
+    let wanted = if tag.is_empty() { "default" } else { tag.clone() }
+    for t in template_info(key).tags { if t.tag == wanted { return t.target.clone() } }
+    if !plain { fail Refused { why: "there is no template $text" } }
+    key.clone()
+}
+
+/// A name, with or without `:tag`, as the image or snapshot it stands for.
+pub fn resolve_template(text: str) -> str needs { Stay } fails { Refused } {
+    let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
+    tagged_target(template_named(keyed(p.before)), p.after, text)?
+}
+
+/// The template that the team in use means by `text`, if it may start from it.
+/// Another team's public template goes by TEAM/NAME, and by its bare name only
+/// when that team is a system team.
+pub fn usable_template(text: str) -> Option<str> needs { Stay } fails { Refused } {
+    let team = current_team()
+    let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    let key = ""
+    let named_so = !q.before.is_empty()
+    let by_id = template_named(q.after)
+    if !named_so && by_id != q.after {
+        key = by_id
+    } else if named_so {
+        let theirs = ""
+        for id in team_ids() { if team_of(id).name == q.before { theirs = id.clone() } }
+        key = team_key(theirs, q.after)
+        if key.is_empty() {
+            // The operator's go by the name of the team that has no id, and so
+            // does a snapshot, which its team keeps by name alone.
+            let own = q.before == team_of(team).name || q.before == team_of("").name
+            // A name with a slash that names no team is a name of its own.
+            return usable_template(if own { "${q.after}:${p.after}" } else { name_from(text) })?
+        }
+    } else {
+        key = team_key(team, q.after)
+        // A team's snapshot is kept by its name alone, whoever else has that name.
+        if key.is_empty() && !team.is_empty() && there(std.path.join(snapshots(), q.after)) && p.after.is_empty() { return .Some(q.after.clone()) }
+        if key.is_empty() {
+            let t = template_info(q.after)
+            key = q.after.clone()
+            // Not the operator's: a system team's public one goes by its bare name.
+            if !t.team.is_empty() && t.team != team {
+                for id in team_ids() {
+                    let shared = team_key(id, q.after)
+                    if !shared.is_empty() && team_of(id).system && template_info(shared).isPublic { key = shared }
+                }
+            }
+        }
+    }
+    let real = tagged_target(key, p.after, text)?
+    let t = template_info(real)
+    if team.is_empty() || t.team.is_empty() || t.team == team { return .Some(real) }
+    if t.isPublic && (named_so || team_of(t.team).system) { .Some(real) } else { .None }
+}
+
+/// Whether the team in use may use this template, or change it.
+pub fn may_use(name: str) -> bool needs { Stay } {
+    let t = template_info(name)
+    let team = current_team()
+    team.is_empty() || t.team.is_empty() || t.team == team || t.isPublic || there(std.path.join(snapshots(), name))
+}
+
+pub fn may_change(name: str) -> bool needs { Stay } {
+    let team = current_team()
+    team.is_empty() || template_info(name).team == team || there(std.path.join(snapshots(), name))
+}
+
+/// The names of all templates: images, snapshots, and those only announced.
+pub fn template_names() -> Vec<str> needs { Stay } {
+    let out: Vec<str> = []
+    for n in template_names_all() { if may_use(n) { out.push(n.clone()) } }
+    out
+}
+
+/// Every team's.
+pub fn template_names_all() -> Vec<str> needs { Stay } {
+    let out = owned_names("snapshot")
+    for (top, suffix) in [(images(), ""), (snapshots(), ""), (templates(), ".json")] {
+        for e in std.sys.Fs.list(top) ?? [] {
+            if !e.name.ends_with(suffix) { continue }
+            let name = e.name[0..e.name.len() - suffix.len()].clone()
+            // What a snapshot's earlier tags stand for is no template of its own.
+            if good_name(name) && !name.starts_with("snap-was-") && !out.contains(name) { out.push(name.clone()) }
+        }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a, b) }
+    out
+}
+
+pub fn remove_template(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if !template_names().contains(name) { fail Refused { why: "there is no template $name" } }
+    if there(named(images(), name)?) { remove_image(name)? }
+    if there(named(snapshots(), name)?) { forget(name)? }
+    for t in template_info(name).tags {
+        if t.target.starts_with("snap-was-") && there(named(snapshots(), t.target)?) { forget(t.target)? }
+    }
+    let info = std.path.join(templates(), "$name.json")
+    if there(info) {
+        let held = hold_template(name)?
+        defer { release_shared(held) }
+        remove_shared(held)?
+    }
+    // Its builds go with it: their recipes, logs and the files sent for them.
+    for e in std.sys.Fs.list(builds()) ?? [] {
+        let made: Option<Built> = try built(e.name)
+        if made is .Some(b) && b.templateID == name {
+            // One that is still going would bring the template back.
+            if b.status == "building" { let _ = stop_build(std.path.join(builds(), e.name)) }
+            for f in ["build.json", "log"] {
+                let held = hold_shared(team_rel("builds/${e.name}/$f"))?
+                defer { release_shared(held) }
+                remove_shared(held)?
+            }
+            std.sys.Fs.remove_tree(std.path.join(builds(), e.name))?
+        }
+    }
+}
+
+/// How long a kept step of a build, or a file sent for one, is kept:
+/// MICROVM_STEP_DAYS days, which is 7. In nanoseconds.
+pub fn kept_for() -> i64 needs { std.sys.Env } {
+    (std.num.parse_u64(env_of("STEP_DAYS") ?? "") ?? 7u64).to_i64() * 86_400_000_000_000i64
+}
+
+/// The most steps of builds that are kept, as vibemon keeps them.
+priv const MOST_STEPS: u64 = 48u64
+
+priv struct StepKept { at: i64, path: str, bytes: u64 }
+
+/// What a file takes of the disk. A clone is counted whole, though it shares what
+/// it has not changed with what it was made from, so the sum is at most too high.
+priv fn taken(path: str) -> u64 needs { std.os.Libc } {
+    let st = std.sys.CStat { words: [0i64; 18] }
+    if std.os.lstat_code(path, mut st) != 0i32 { 0u64 } else { std.sys.stat_blocks(st).to_u64() * 512u64 }
+}
+
+/// How much the kept steps may take: MICROVM_STEP_CACHE_MB, or else a tenth of
+/// the disk they are on, as in vibemon.
+priv fn most_step_bytes() -> u64 needs { Stay } fails { std.sys.IoError } {
+    let said = std.num.parse_u64(env_of("STEP_CACHE_MB") ?? "") ?? 0u64
+    if said > 0u64 { return said * 1_048_576u64 }
+    let cmd = std.sys.command("/bin/df")
+    for a in ["-Pk", main_home()] { std.sys.arg(mut cmd, a) }
+    let ran = with_input(cmd, "")?
+    // The second line: name, size in KiB, used, free.
+    let words: Vec<str> = []
+    for w in std.text.split(std.text.lines(ran.stdout).get(1u64) ?? "", " ") { if !w.is_empty() { words.push(w.clone()) } }
+    (std.num.parse_u64(words.get(1u64) ?? "") ?? 0u64) * 1024u64 / 10u64
+}
+
+/// Throws away what builds left that is older than that, and of the kept steps
+/// all but those used last: no more than 48, and with MICROVM_STEP_CACHE_MB
+/// (vibemon's --step-cache-mb; 0 is a tenth of the disk) no more than that much.
+/// A step that is gone is done again, and a file that is gone is sent again.
+priv fn trim_steps() needs { Stay } fails { Refused, std.sys.IoError } {
+    let oldest = std.sys.Clock.wall().ns - kept_for()
+    for top in [steps(), std.path.join(home(), "uploads")] {
+        for e in std.sys.Fs.list(top) ?? [] {
+            let at = std.path.join(top, e.name)
+            let found: Option<std.sys.Stat> = try std.sys.Fs.stat(at)
+            if found is .Some(s) && s.modified.ns <= oldest {
+                if s.kind is .Dir { std.sys.Fs.remove_tree(at)? } else { std.sys.Fs.remove(at)? }
+            }
+        }
+    }
+    let kept: Vec<StepKept> = []
+    for e in std.sys.Fs.list(steps()) ?? [] {
+        let path = std.path.join(steps(), e.name)
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        if found is .Some(s) { kept.push(StepKept { at: s.modified.ns, path: path.clone(), bytes: taken(std.path.join(path, "disk")) }) }
+    }
+    kept.sort_by { a, b => std.Ord.cmp(b.at, a.at) }
+    let bytes: u64 = 0
+    for k in kept { bytes += k.bytes }
+    let most = most_step_bytes()?
+    let left = kept.len()
+    while left > 0u64 && (left > MOST_STEPS || bytes > most) {
+        left -= 1u64
+        bytes -= kept[left].bytes
+        std.sys.Fs.remove_tree(kept[left].path)?
+    }
+}
+
+// Builds through the server ------------------------------------------------------
+
+priv fn build_dir(id: str) -> str needs { std.sys.Env } fails { Refused } { named(builds(), id)? }
+
+pub fn built(id: str) -> Built needs { Stay } fails { Refused } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(build_dir(id)?, "build.json"))
+    let .Some(text) = read else { fail Refused { why: "there is no build $id" } }
+    let made = try std.json.decode<Built>(text)
+    match made { .Ok(b) => b.clone(), .Err(_) => fail Refused { why: "the build $id is damaged" } }
+}
+
+pub fn note_build(b: Built) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = build_dir(b.buildID)?
+    if !there(builds()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(builds(), 448)? }
+    if !there(dir) { std.sys.Fs.create_dir_mode(dir, 448)? }
+    std.sys.Fs.write_atomic(std.path.join(dir, "build.json"), std.bytes.of_str(std.json.encode(b)))?
+    publish_file(team_rel("builds/${b.buildID}/build.json"))?
+}
+
+/// What a build has printed, a line each.
+pub fn build_log(id: str) -> Vec<str> needs { Stay } fails { Refused } { lines_in(std.path.join(build_dir(id)?, "log")) }
+
+/// Runs the steps of the build whose recipe is in its folder; what stopped it
+/// is left beside it.
+pub fn build_steps(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let b = built(id)?
+    let dir = build_dir(id)?
+    let why = ""
+    try {
+        let turn = build_slot()?
+        defer { if move turn is .Some(held) { let _ = try std.sys.Fs.close(move held) } }
+        let context = std.path.join(dir, "context")
+        // A registry's login is kept no longer than it takes to read it.
+        let kept = std.path.join(dir, "registry.json")
+        let login: Option<str> = try std.sys.Fs.read_text(kept)
+        if login is .Some(_) { std.sys.Fs.remove(kept)? }
+        build(Build { context, file: std.path.join(dir, "Dockerfile"), args: [], target: "", size: 8u64, fresh: b.fresh, me: me.clone(), guarded: true, login: login ?? "" }, b.templateID)?
+        if !b.start.is_empty() || !b.ready.is_empty() {
+            std.sys.Stdio.eprintln("[finalize] Finalizing template build")
+            made_ready(b.templateID, b.templateID, if b.start.is_empty() { "true" } else { b.start.clone() }, b.ready.clone(), me, true)?
+        }
+    } catch {
+        Refused { why: w } => why = w.clone(),
+        std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
+    }
+    if why.is_empty() { return }
+    std.sys.Stdio.eprintln("microvm: $why")
+    std.sys.Fs.write_atomic(std.path.join(dir, "failure"), std.bytes.of_str(why))?
+}
+
+/// Starts a build in a program of its own, which writes to the build's log.
+pub fn start_build(id: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command(me)
+    for w in ["build-job", id.clone()] { std.sys.arg(mut cmd, w) }
+    let log = std.path.join(build_dir(id)?, "log")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+    let pid = child.pid()
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let the build go: ${error.kind.message()}" } },
+    }
+    std.sys.Fs.write_atomic(std.path.join(build_dir(id)?, "pid"), std.bytes.of_str("$pid"))?
+}

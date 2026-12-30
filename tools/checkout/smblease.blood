@@ -1,0 +1,211 @@
+namespace checkout
+
+// SMB leases, as `ovnfs` gives them: a client may keep what it read (R) and
+// keep a file open after its program closed it (H); with `smb_write_cache` also
+// keep what it writes for a while (W). A new open by anyone else breaks them
+// to nothing. A client with H or W must answer first, and the open waits for
+// that. What is changed beside us is found by looking, as for watched folders.
+
+const READ: u32 = 1
+const HANDLE: u32 = 2
+const WRITE: u32 = 4
+/// How long a client has to answer a break.
+const ANSWER_NS: i64 = 35_000_000_000
+
+pub struct Lease {
+    pub client: i32
+    pub key: Vec<u8>
+    pub path: str
+    /// The file when the client was last known to be right about it.
+    pub seen: str
+    pub opens: u64 = 1
+    pub state: u32
+    /// Which form the client spoke; the second counts its changes.
+    pub second: bool
+    /// The count of its changes, which starts from the client's own.
+    pub epoch: u16
+    /// Until when its answer to a break is waited for; 0 if none is.
+    pub breaking: i64 = 0
+}
+
+/// What a `CREATE` asks a lease with: the data of its context `RqLs`.
+pub fn asked_lease(body: [u8], message: [u8]) -> Option<Vec<u8>> {
+    if body.len() < 56 || body[3] != 255 { return .None }
+    let at = word32(body, 48).to_u64()
+    let len = word32(body, 52).to_u64()
+    if at == 0 || at > message.len() || len > message.len() - at { return .None }
+    let all = message[at..at + len]
+    let start: u64 = 0
+    while start + 16 <= all.len() {
+        let name = start + word16(all, start + 4).to_u64()
+        let data = start + word16(all, start + 10).to_u64()
+        let size = word32(all, start + 12).to_u64()
+        // `RqLs`.
+        if word16(all, start + 6) == 4 && name + 4 <= all.len() && word32(all, name) == 0x734c7152 {
+            return if (size == 32 || size == 52) && data + size <= all.len() { .Some(all[data..data + size].to_vec()) } else { .None }
+        }
+        let next = word32(all, start).to_u64()
+        if next == 0 { break }
+        start += next
+    }
+    .None
+}
+
+/// What a `CREATE` is answered: the lease it now holds, if any.
+pub struct Granted { pub state: u32 = 0, pub epoch: u16 = 0, pub breaking: bool = false }
+
+/// Takes note of a lease on `path`: none for a folder, and writing is kept back
+/// unless `write` allows it. A client that asks for more than it has, gets it.
+pub fn take_lease(mut leases: Vec<Lease>, client: i32, asked: [u8], path: str, n: Node, write: bool) -> Granted {
+    let wanted = word32(asked, 16)
+    if n.kind != FILE || wanted & READ == 0 { return Granted {} }
+    let offered = wanted & (READ | HANDLE | (if write { WRITE } else { 0 }))
+    let key = asked[0..16].to_vec()
+    for i in 0..leases.len() {
+        if leases[i].client == client && same_bytes(leases[i].key.view_of(), key.view_of()) {
+            // A key stands for one file.
+            if leases[i].path != path { return Granted {} }
+            leases[i].opens += 1
+            // What has to be given up is not changed meanwhile.
+            if leases[i].breaking != 0 { return Granted { state: leases[i].state, epoch: leases[i].epoch, breaking: true } }
+            if offered != leases[i].state && offered & leases[i].state == leases[i].state {
+                leases[i].state = offered
+                leases[i].epoch = next_epoch(leases[i].epoch)
+            }
+            return Granted { state: leases[i].state, epoch: leases[i].epoch }
+        }
+    }
+    let second = asked.len() == 52
+    let epoch: u16 = if second { next_epoch((asked[48].to_u64() + asked[49].to_u64() * 256).to_u16()) } else { 0 }
+    leases.push(Lease { client, key, path: path.clone(), seen: state_of(n), state: offered, second, epoch })
+    Granted { state: offered, epoch }
+}
+
+priv fn next_epoch(epoch: u16) -> u16 { ((epoch.to_u64() + 1) % 65536).to_u16() }
+
+/// The context of the answer to what was asked for.
+pub fn lease_context(asked: [u8], given: Granted, mut out: std.bytes.Bytes) {
+    out.push_u32_le(0)
+    // Its name, then from 24 its data.
+    out.push_u32_le(16 | (4 << 16))
+    out.push_u32_le(24 << 16)
+    out.push_u32_le(asked.len().to_u32())
+    out.push_u32_le(0x734c7152)
+    out.push_u32_le(0)
+    out.push_bytes(asked[0..16])
+    out.push_u32_le(given.state)
+    let breaking: u32 = if given.breaking { 2 } else { 0 }
+    if asked.len() == 52 {
+        // Whether it named the folder's lease, which is said back.
+        out.push_u32_le((word32(asked, 20) & 4) | breaking)
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+        out.push_bytes(asked[32..48])
+        out.push_u32_le(given.epoch.to_u32())
+    } else {
+        out.push_u32_le(breaking)
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+    }
+}
+
+/// A handle with this lease was closed; the last one takes the lease with it.
+pub fn end_lease(mut leases: Vec<Lease>, client: i32, key: [u8]) {
+    let left: Vec<Lease> = []
+    for l in leases {
+        let one = l.clone()
+        if one.client == client && same_bytes(one.key.view_of(), key) { one.opens -= 1 }
+        if one.opens > 0 { left.push(one) }
+    }
+    leases = left
+}
+
+/// What tells a client that it may no longer keep what it has.
+fn lease_break(l: Lease) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x424d53fe)
+    out.push_u32_le(64)
+    out.push_u32_le(0)
+    // `OPLOCK_BREAK`, from us, asked by nothing: the message number is all ones.
+    out.push_u32_le(18)
+    out.push_u32_le(1)
+    out.push_u32_le(0)
+    out.push_u32_le(0xffffffff)
+    out.push_u32_le(0xffffffff)
+    for _ in 0..8 { out.push_u32_le(0) }
+    out.push_u32_le(44 | ((if l.second { next_epoch(l.epoch).to_u32() } else { 0 }) << 16))
+    // Whether an answer is wanted.
+    out.push_u32_le(if l.state & (HANDLE | WRITE) != 0 { 1 } else { 0 })
+    out.push_bytes(l.key.view_of())
+    out.push_u32_le(l.state)
+    // To nothing.
+    for _ in 0..4 { out.push_u32_le(0) }
+    out
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Starts the break of one lease; false once nothing of it is left to wait for.
+priv fn break_one(mut l: Lease, now: i64, mut told: Vec<(i32, std.bytes.Bytes)>) -> bool {
+    // Told already: it stays until it answers or its time is up.
+    if l.breaking != 0 { return now < l.breaking }
+    told.push((l.client, lease_break(l)))
+    if l.state & (HANDLE | WRITE) == 0 { return false }
+    l.breaking = now + ANSWER_NS
+    true
+}
+
+/// Ends the leases on files that are no longer as their holders know them.
+/// `writer` knows what it did itself: Linux sets a file's times through another
+/// handle than the leased one.
+pub fn outdated(mut leases: Vec<Lease>, x: Export, writer: i32, now: i64, mut told: Vec<(i32, std.bytes.Bytes)>) needs { Disk } {
+    let left: Vec<Lease> = []
+    for l in leases {
+        let one = l.clone()
+        let is = match x.find(one.path) { .Some(n) => state_of(n), .None => "" }
+        if one.client == writer && !is.is_empty() { one.seen = is.clone() }
+        let changed = is != one.seen
+        one.seen = is
+        if (!changed && one.breaking == 0) || break_one(mut one, now, mut told) { left.push(one) }
+    }
+    leases = left
+}
+
+/// Breaks the leases of others on `path`, which is about to be opened. True
+/// while one of their holders has yet to answer. A `look` at its attributes only
+/// asks another client for what it wrote, so that the size is right; the holder's
+/// own kernel looks a file up that way while it holds the lease.
+pub fn make_way(mut leases: Vec<Lease>, client: i32, key: [u8], path: str, look: bool, now: i64, mut told: Vec<(i32, std.bytes.Bytes)>) -> bool {
+    let left: Vec<Lease> = []
+    let waiting = false
+    for l in leases {
+        let one = l.clone()
+        let stands = if look { one.client == client || one.state & WRITE == 0 } else { one.client == client && same_bytes(one.key.view_of(), key) }
+        if one.path != path || stands { left.push(one); continue }
+        if break_one(mut one, now, mut told) { waiting = true; left.push(one) }
+    }
+    leases = left
+    waiting
+}
+
+/// A client's answer to a break; false if none was waited for.
+pub fn lease_answered(mut leases: Vec<Lease>, client: i32, key: [u8]) -> bool {
+    let left: Vec<Lease> = []
+    let found = false
+    for l in leases {
+        if l.client == client && l.breaking != 0 && same_bytes(l.key.view_of(), key) { found = true } else { left.push(l.clone()) }
+    }
+    leases = left
+    found
+}
+
+/// The holder renamed the file, so its lease goes with it.
+pub fn lease_moved(mut leases: Vec<Lease>, client: i32, key: [u8], to: str) {
+    for i in 0..leases.len() {
+        if leases[i].client == client && same_bytes(leases[i].key.view_of(), key) { leases[i].path = to.clone() }
+    }
+}

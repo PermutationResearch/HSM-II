@@ -1,0 +1,44 @@
+namespace agent
+
+// `extensionRenderers.transcriptPresenters`: a module says how the block of a
+// tool call is drawn, and of a `!` run, a reminder, a rule that struck or an
+// advisor's word. It is asked when the block is drawn, and a call again when
+// its result is there.
+
+/// Asks, and sets how the view draws the next block. Without an answer it is
+/// drawn as `display.toolActivity` says.
+pub fn View.presented(mut v: View, desk: str, root: str, id: str, name: str, args: str, result: Option<str>) needs { Machine } fails { Failed } {
+    v.drawn_as = ""
+    v.drawn_label = ""
+    v.drawn_rows = []
+    if !v.screen || !ext_hears(desk, "transcript_presenter") || !knob_on(root, "extensionRenderers", "transcriptPresenters", false) { return }
+    let sound = try std.json.Value.parse(args)
+    let given = if sound is .Ok(_) { args.clone() } else { std.json.encode(args) }
+    let came: str = match result { .Some(text) => ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(clip(text, 40_000))}}]},\"isError\":${text.starts_with("Failed: ")},\"isPartial\":false", .None => ",\"isError\":false,\"isPartial\":true" }
+    let got = ext_present(desk, "{\"type\":\"toolCall\",\"id\":${std.json.encode(id)},\"toolName\":${std.json.encode(name)},\"args\":$given$came}")?
+    v.drawn_as = text_at(got, "mode")
+    v.drawn_label = text_at(got, "label")
+    v.drawn_rows = [ x.as_str() ?? "" for x in parts_of(dig(got, ["rows"])) ]
+}
+
+/// Asks about a block that is no tool call: `message` or `event`. Whether it was
+/// drawn as the module said; otherwise the caller draws it.
+pub fn View.block_presented(v: View, desk: str, root: str, block: str, summary: str) -> bool needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !v.screen || !ext_hears(desk, "transcript_presenter") || !knob_on(root, "extensionRenderers", "transcriptPresenters", false) { return false }
+    let got = ext_present(desk, block)?
+    match text_at(got, "mode") {
+        "hidden" => true,
+        "compact" => {
+            let label = text_at(got, "label")
+            v.say("$BLUE●$OFF ${plain(if label.is_empty() { summary } else { label })}\n")?
+            for x in parts_of(dig(got, ["rows"])) { v.say("$DIM  ${plain(x.as_str() ?? "")}$OFF\n")? }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// A rule that struck, as the block a presenter is asked about.
+pub fn rule_block(w: Watch) -> str {
+    "{\"type\":\"event\",\"id\":${std.json.encode("ttsr-${w.when}")},\"event\":{\"type\":\"ttsr_triggered\",\"rules\":[{\"when\":${std.json.encode(w.when)},\"say\":${std.json.encode(w.say)}}]}}"
+}

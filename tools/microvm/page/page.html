@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>microvm</title>
+    <link rel="stylesheet" href="/page.css" />
+  </head>
+  <body>
+    <form id="key-form">
+      <div class="brand">microvm <span>/</span> admin</div>
+      <h1>Sign in</h1>
+      <p>Use your team key to manage its sandboxes or an operator key to manage the fleet.</p>
+      <label
+        >Team or operator key
+        <input
+          id="key"
+          type="password"
+          required
+          autocomplete="off"
+          autofocus
+          placeholder="Paste key"
+        />
+      </label>
+      <p>Your key stays in this tab.</p>
+      <button class="primary">Sign in</button>
+      <details>
+        <summary>Find your key</summary>
+        <p>
+          Run <code>microvm key</code> for a team key or <code>microvm key --admin</code> for an
+          operator key.
+        </p>
+      </details>
+    </form>
+    <header id="nav" hidden>
+      <a class="skip" href="#view">Skip to content</a>
+      <div class="brand">microvm <span>/</span> <span id="role">admin</span></div>
+      <span id="cluster"></span>
+      <button id="sign-out" type="button">Sign out</button>
+      <nav aria-label="Platform">
+        <a href="#/" class="operator"
+          ><svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 12h6v6h-6z" /></svg
+          >Overview</a
+        >
+        <a href="#/sandboxes"
+          ><svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="m10 1 8 4.5v9L10 19l-8-4.5v-9zM2 5.5l8 4.5 8-4.5M10 10v9" /></svg
+          >Sandboxes <span id="running-count" aria-hidden="true"></span
+        ></a>
+        <a href="#/nodes" class="operator"
+          ><svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M2 2h16v6H2zM2 12h16v6H2zM5 5h2m-2 10h2" /></svg
+          >Nodes <span id="node-count" aria-hidden="true"></span
+        ></a>
+        <a href="#/teams" class="operator"
+          ><svg viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="8" cy="6" r="3.5" />
+            <path d="M1 18c0-8 14-8 14 0M14 3q6 3 0 6m1 3q4 2 4 6" /></svg
+          >Teams</a
+        >
+      </nav>
+    </header>
+    <p id="trouble" role="alert"></p>
+    <p id="missing" role="status" hidden></p>
+    <main id="view" tabindex="-1"></main>
+    <script src="/page.js"></script>
+  </body>
+</html>

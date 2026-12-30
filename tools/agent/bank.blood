@@ -1,0 +1,649 @@
+namespace agent
+
+// A database of memories for each project, and one for all. It is searched by
+// words and, with `bank.embed`, by meaning. What was said is kept as it was, a
+// model draws facts from it, and older parts are put together in the background.
+
+priv const BANK_TABLES: str = "CREATE TABLE IF NOT EXISTS memo(n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, store TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL, look TEXT NOT NULL, source TEXT NOT NULL, veracity TEXT NOT NULL, importance REAL NOT NULL, made INTEGER NOT NULL, changed INTEGER NOT NULL, chat TEXT NOT NULL, context TEXT NOT NULL, tier INTEGER NOT NULL DEFAULT 1, ended INTEGER NOT NULL DEFAULT 0, instead TEXT NOT NULL DEFAULT '', part_of TEXT NOT NULL DEFAULT '', vec TEXT NOT NULL DEFAULT '', vec_by TEXT NOT NULL DEFAULT '');
+CREATE VIRTUAL TABLE IF NOT EXISTS memo_words USING fts5(look, content='memo', content_rowid='n', tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS memo_new AFTER INSERT ON memo BEGIN INSERT INTO memo_words(rowid, look) VALUES (new.n, new.look); END;
+CREATE TRIGGER IF NOT EXISTS memo_gone AFTER DELETE ON memo BEGIN INSERT INTO memo_words(memo_words, rowid, look) VALUES ('delete', old.n, old.look); END;
+CREATE TRIGGER IF NOT EXISTS memo_else AFTER UPDATE OF look ON memo BEGIN INSERT INTO memo_words(memo_words, rowid, look) VALUES ('delete', old.n, old.look); INSERT INTO memo_words(rowid, look) VALUES (new.n, new.look); END;
+CREATE TABLE IF NOT EXISTS tie(a TEXT NOT NULL, b TEXT NOT NULL, why TEXT NOT NULL, PRIMARY KEY(a, b));
+CREATE TABLE IF NOT EXISTS answer(ask TEXT PRIMARY KEY, at INTEGER NOT NULL, found TEXT NOT NULL);
+"
+
+/// One memory, as the search sees it.
+pub struct Memo {
+    pub id: str
+    pub bank: str
+    pub store: str
+    pub kind: str
+    pub content: str
+    pub look: str
+    pub source: str
+    pub veracity: str
+    pub importance: f64
+    pub made: i64
+    pub tier: i64
+    pub n: i64
+    pub vec: str = ""
+    /// How well the words fit, from 0 to 1.
+    pub words: f64 = 0.0
+    pub near: f64 = 0.0
+    pub score: f64 = 0.0
+}
+
+/// `project` keeps each project to itself, `all` has one bank for everything,
+/// `both` writes to the project's and finds in both.
+pub fn bank_scope(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let word = (settings(root, "") ?? return "project").word("", "bank", "scope", "project")
+    // omp's words for the three are taken too.
+    match word { "all" | "global" => "all", "both" | "per-project-tagged" => "both", _ => "project" }
+}
+
+pub fn banks_folder(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let given = (settings(root, "") ?? return std.path.join(settings_folder(), "memory/banks")).word("", "bank", "folder", "")
+    if given.is_empty() { std.path.join(settings_folder(), "memory/banks") } else if given.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", given[2..given.len()].clone()) } else { given }
+}
+
+priv fn common_bank(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let given = (settings(root, "") ?? return "default").word("", "bank", "name", "default")
+    if given.is_empty() || given.contains("/") || given.starts_with(".") { "default" } else { given }
+}
+
+/// Where a new memory goes.
+priv fn bank_to(root: str, everywhere: bool) -> str needs { std.sys.Fs, std.sys.Env } {
+    if everywhere || bank_scope(root) == "all" { common_bank(root) } else { folder_name(root) }
+}
+
+/// The banks that are searched, the one written to first.
+priv fn bank_from(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    match bank_scope(root) { "all" => [common_bank(root)], "both" => [folder_name(root), common_bank(root)], _ => [folder_name(root)] }
+}
+
+priv fn bank_file(root: str, bank: str) -> str needs { std.sys.Fs, std.sys.Env } { std.path.join(banks_folder(root), "$bank.db") }
+
+priv fn sql_text(t: str) -> str { "'${std.text.replace(std.text.replace(t, "\0", ""), "'", "''")}'" }
+
+/// Runs SQL in a bank and gives the rows of its last question.
+priv fn bank_sql(root: str, bank: str, sql: str) -> Vec<std.json.Value> needs { Machine } fails { Failed } {
+    let file = bank_file(root, bank)
+    let new = !(std.sys.Fs.exists(file) ?? false)
+    if new { try { private_folder(banks_folder(root))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot make ${banks_folder(root)}: ${kind.message()}" } } }
+    let cmd = std.sys.command("/usr/bin/sqlite3")
+    for a in ["-batch", "-bail", "-init", "/dev/null", "-cmd", ".timeout 8000", "-json", file.clone()] { std.sys.arg(mut cmd, a) }
+    // Taken at once: a lock that is raised from reading to writing is refused
+    // without waiting where another chat makes the same tables.
+    let ran = try { talk(cmd, "${if new { "BEGIN IMMEDIATE;\n${BANK_TABLES}COMMIT;\n" } else { "" }}$sql\n")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run sqlite3: ${kind.message()}" } }
+    if ran.code != 0 { fail Failed { why: "the memory bank $bank: ${clip(std.text.trim(ran.note), 400)}" } }
+    let text = std.text.trim(ran.text)
+    if text.is_empty() { return [] }
+    parts_of(std.json.Value.parse(text) ?? fail Failed { why: "the memory bank $bank gave something else than rows" })
+}
+
+priv const MEMO_ROW: str = "n, id, store, kind, content, look, source, veracity, importance, made, tier"
+/// What is still true and is not told by something newer.
+priv const MEMO_LIVE: str = "ended = 0 AND part_of = ''"
+
+priv fn memo_of(v: std.json.Value, bank: str) -> Memo {
+    Memo {
+        id: text_at(v, "id"), bank: bank.clone(), store: text_at(v, "store"), kind: text_at(v, "kind"), content: text_at(v, "content"), look: text_at(v, "look"), source: text_at(v, "source"), veracity: text_at(v, "veracity"),
+        importance: dig(v, ["importance"]).as_f64() ?? 0.5, made: dig(v, ["made"]).as_i64() ?? 0, tier: dig(v, ["tier"]).as_i64() ?? 1, n: dig(v, ["n"]).as_i64() ?? 0, vec: text_at(v, "vec"),
+    }
+}
+
+priv const DULL: [str; 60] = ["the", "and", "for", "are", "was", "but", "not", "you", "your", "with", "this", "that", "have", "has", "had", "from", "they", "will", "would", "can", "could", "should", "what", "when", "where", "which", "who", "why", "how", "does", "did", "our", "its", "it", "is", "in", "on", "of", "to", "do", "we", "me", "my", "be", "as", "at", "by", "or", "an", "if", "so", "please", "there", "then", "than", "about", "into", "any", "all", "also"]
+
+/// The words that tell something, small, each once.
+pub fn telling(text: str) -> Vec<str> {
+    let low = std.text.lower(text)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..low.len() + 1 {
+        let b: u8 = if i < low.len() { low.byte(i) } else { 32 }
+        // All that is not plain Latin counts as part of a word.
+        if b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 95 || b >= 128 { continue }
+        if i > from + 1 {
+            let w = low[from..i].clone()
+            if !one_of(DULL, w) && !out.contains(w) { out.push(w) }
+        }
+        from = i + 1
+    }
+    out
+}
+
+/// Where and with which model texts become numbers: `bank.embed`, such as
+/// `ollama/nomic-embed-text`; empty for searching by words only.
+/// `bank.embed_variant` stands for omp's two models at a local Ollama.
+priv fn embed_word(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let set = settings(root, "") ?? return ""
+    let variant = match set.word("", "bank", "embed_variant", "") { "en" => "ollama/BAAI/bge-base-en-v1.5", "multilingual" => "ollama/intfloat/multilingual-e5-large", _ => "" }
+    set.word("", "bank", "embed", variant)
+}
+
+/// The meaning of texts as numbers, each made small: 8 bits for each part.
+priv fn embedded(root: str, texts: [str], asking: bool) -> Vec<str> needs { Machine } fails { Failed } {
+    let set = settings(root, "")?
+    let c = choose(embed_word(root), "")?
+    if !(c.place.cloud is .Nobody) || !(c.place.tongue is .Chat) { fail Failed { why: "${c.place.name} has no /embeddings as OpenAI's; name another place in bank.embed" } }
+    let prefix = if asking { set.word("", "bank", "embed_prefix", "") } else { "" }
+    let kind = if set.yes("bank", "embed_kind") { ",\"input_type\":\"${if asking { "query" } else { "passage" }}\"" } else { "" }
+    let input = [std.json.encode("$prefix${clip(t, 8_000)}") for t in texts]
+    let body = "{\"model\":${std.json.encode(c.model)},\"input\":[${std.text.join(input, ",")}]$kind}"
+    let ran = far_json("${c.place.url}/embeddings", "POST", body, c.place.signs(c.place.keys()?[0]), 60)?
+    let rows = parts_of(dig(ran, ["data"]))
+    if rows.len() != texts.len() { fail Failed { why: "${c.place.name} gave ${rows.len()} embeddings for ${texts.len()} texts" } }
+    let out: Vec<str> = ["" for _ in texts]
+    for k in 0..rows.len() {
+        let at = dig(rows[k], ["index"]).as_u64() ?? k
+        if at >= out.len() { fail Failed { why: "${c.place.name} gave embeddings that fit no text" } }
+        let numbers = [x.as_f64() ?? 0.0 for x in parts_of(dig(rows[k], ["embedding"]))]
+        out[at] = numbers_small(numbers)
+    }
+    for x in out { if x.is_empty() { fail Failed { why: "${c.place.name} gave an empty embedding" } } }
+    out
+}
+
+/// Numbers in two hexadecimal digits each. How long they are together is lost,
+/// which `nearness` does not need.
+pub fn numbers_small(v: [f64]) -> str {
+    // The largest part takes the whole range, so that little is lost.
+    let top: f64 = 0.0
+    for x in v { let a = if x < 0.0 { 0.0 - x } else { x }; if a > top { top = a } }
+    if top <= 0.0 { return "" }
+    let bytes: Vec<u8> = []
+    for x in v { bytes.push((x / top * 127.0 + 128.0).to_u8()) }
+    std.enc.hex_str(bytes)
+}
+
+/// How near two of them are: 1 for the same, 0 for nothing in common.
+pub fn nearness(a: str, b: str) -> f64 {
+    if a.len() != b.len() || a.is_empty() { return 0.0 }
+    let ab: i64 = 0
+    let aa: i64 = 0
+    let bb: i64 = 0
+    let i: u64 = 0
+    while i + 1 < a.len() {
+        let x = nibble(a.byte(i)).to_i64() * 16 + nibble(a.byte(i + 1)).to_i64() - 128
+        let y = nibble(b.byte(i)).to_i64() * 16 + nibble(b.byte(i + 1)).to_i64() - 128
+        ab += x * y
+        aa += x * x
+        bb += y * y
+        i += 2
+    }
+    if aa == 0 || bb == 0 { return 0.0 }
+    ab.to_f64() / (std.f64.sqrt(aa.to_f64()) * std.f64.sqrt(bb.to_f64()))
+}
+
+/// Gives every memory of a bank the numbers of the model in use. They are put
+/// in only when all of them are there, so a server that fails changes nothing.
+priv fn embed_all(root: str, bank: str) needs { Machine } fails { Failed } {
+    let by = embed_word(root)
+    if by.is_empty() || !(std.sys.Fs.exists(bank_file(root, bank)) ?? false) { return }
+    let rows = bank_sql(root, bank, "SELECT n, look FROM memo WHERE vec_by <> ${sql_text(by)} ORDER BY n;")?
+    if rows.is_empty() { return }
+    let sql: str = "BEGIN;"
+    let k: u64 = 0
+    while k < rows.len() {
+        let some = [r.clone() for r in rows[k..std.num.min(k + 32, rows.len())]]
+        let texts = [text_at(r, "look") for r in some]
+        let got = embedded(root, texts, false)?
+        for i in 0..some.len() { sql.push("UPDATE memo SET vec='${got[i]}', vec_by=${sql_text(by)} WHERE n=${dig(some[i], ["n"]).as_i64() ?? 0};") }
+        k += 32
+    }
+    let _ = bank_sql(root, bank, "${sql}DELETE FROM answer;COMMIT;")?
+}
+
+priv fn weight(name: str, usual: f64) -> f64 needs { std.sys.Env } {
+    let v = std.num.parse_f64(std.sys.Env.var(name) ?? "") ?? return usual
+    if v >= 0.0 { v } else { usual }
+}
+
+/// How much a memory counts for where it comes from and how old it is.
+priv fn trust_in(m: Memo) -> f64 needs { std.sys.Env } {
+    let v = match m.veracity {
+        "true" | "likely_true" => 1.0,
+        "false" => 0.0,
+        "stated" => weight("BANK_STATED_WEIGHT", 1.0),
+        "inferred" => weight("BANK_INFERRED_WEIGHT", 0.7),
+        "imported" => weight("BANK_IMPORTED_WEIGHT", 0.6),
+        "tool" => weight("BANK_TOOL_WEIGHT", 0.5),
+        _ => weight("BANK_UNKNOWN_WEIGHT", 0.8),
+    }
+    if m.store != "episodic" { return v }
+    v * (if m.tier <= 1 { weight("BANK_TIER1_WEIGHT", 1.0) } else if m.tier == 2 { weight("BANK_TIER2_WEIGHT", 0.85) } else { weight("BANK_TIER3_WEIGHT", 0.7) })
+}
+
+@derive(std.Json)
+priv struct Scored1 { id: str, score: f64 }
+
+/// The memories of one bank that fit, the best first.
+priv fn bank_search(root: str, bank: str, query: str, most: u64) -> Vec<Memo> needs { Machine } fails { Failed } {
+    if !(std.sys.Fs.exists(bank_file(root, bank)) ?? false) { return [] }
+    let set = settings(root, "")?
+    let words = telling(query)
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let by = embed_word(root)
+    let cached = set.yes("bank", "cache")
+    let voices = set.yes("bank", "voices")
+    let sorted = [w.clone() for w in words]
+    std.Vec.sort_by(mut sorted) { a, b => a.cmp(b) }
+    let key = "$most|$voices|$by|${std.text.join(sorted, " ")}"
+    if cached {
+        let had = bank_sql(root, bank, "SELECT found FROM answer WHERE ask=${sql_text(key)} AND at > ${now - 300};")?
+        if !had.is_empty() {
+            let ids = std.json.decode<Vec<Scored1>>(text_at(had[0], "found")) ?? []
+            let out: Vec<Memo> = []
+            for p in ids { for r in bank_sql(root, bank, "SELECT $MEMO_ROW FROM memo WHERE id=${sql_text(p.id)};")? { let m = memo_of(r, bank); m.score = p.score; out.push(m) } }
+            return out
+        }
+    }
+    let found: Vec<Memo> = []
+    if !words.is_empty() {
+        let any = std.text.join(["\"$w\"" for w in words[0..std.num.min(words.len(), 48)]], " OR ")
+        let rows = bank_sql(root, bank, "SELECT ${std.text.replace(std.text.replace(MEMO_ROW, "n, id", "memo.n AS n, id"), "look,", "memo.look AS look,")}, bm25(memo_words) AS fit FROM memo_words JOIN memo ON memo.n = memo_words.rowid WHERE memo_words MATCH ${sql_text(any)} AND $MEMO_LIVE ORDER BY fit LIMIT 60;")?
+        let best: f64 = 0.0
+        for r in rows { best = std.num.min(best, dig(r, ["fit"]).as_f64() ?? 0.0) }
+        for r in rows {
+            let m = memo_of(r, bank)
+            // A word that everything has says little, so how many of them are
+            // there counts too.
+            let have = telling(m.look)
+            let hits: u64 = 0
+            for w in words { for h in have { if h == w || w.len() > 3 && h.starts_with(w[0..w.len() - 1]) { hits += 1; break } } }
+            let share = hits.to_f64() / std.num.min(words.len(), 8).to_f64()
+            let fit = if best < 0.0 { (dig(r, ["fit"]).as_f64() ?? 0.0) / best } else { 1.0 }
+            m.words = 0.5 * fit + 0.5 * std.num.min(share, 1.0)
+            found.push(m)
+        }
+    }
+    if !by.is_empty() {
+        match (try embedded(root, [query.clone()], true)) {
+            .Ok(ask) => {
+                let least = set.number(-1.0, "bank", "min_match", if std.text.lower(by).contains("qwen3") || std.text.lower(by).contains("harrier") { 0.5 } else { 0.65 })
+                for r in bank_sql(root, bank, "SELECT $MEMO_ROW, vec FROM memo WHERE $MEMO_LIVE AND vec_by=${sql_text(by)} ORDER BY n DESC LIMIT 5000;")? {
+                    let m = memo_of(r, bank)
+                    let near = nearness(ask[0], m.vec)
+                    m.vec = ""
+                    match (std.Vec.find_index(found) { x => x.id == m.id }) { .Some(k) => found[k].near = near, .None => if near >= least { m.near = near; found.push(m) } }
+                }
+            },
+            .Err(e) => embed_trouble(root, e.why),
+        }
+    }
+    for k in 0..found.len() {
+        let m = found[k].clone()
+        let fits = if m.near > 0.0 { 0.45 * m.words + 0.55 * m.near } else { m.words }
+        let days = std.num.max(now - m.made, 0).to_f64() / 86_400.0
+        found[k].score = (0.75 * fits + 0.15 * m.importance + 0.10 / (1.0 + days / 30.0)) * trust_in(m)
+    }
+    std.Vec.sort_by(mut found) { a, b => larger_first(a.score, b.score) }
+    if voices { found = bank_voices(root, bank, query, found)? }
+    let out = [m.clone() for m in found[0..std.num.min(found.len(), most)] if m.score > 0.0]
+    if cached {
+        let ids = [Scored1 { id: m.id.clone(), score: m.score } for m in out]
+        let _ = try bank_sql(root, bank, "DELETE FROM answer WHERE at <= ${now - 300}; INSERT OR REPLACE INTO answer VALUES (${sql_text(key)}, $now, ${sql_text(std.json.encode(ids))});")
+    }
+    out
+}
+
+/// A failing embedding server is told once for each reason; words go on working.
+priv fn embed_trouble(root: str, why: str) needs { Machine } {
+    let at = std.path.join(memory_state(), "embed-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${embed_word(root)} $why")))[0..12]}")
+    // `bank.debug` writes down every failure, not the first of its kind.
+    if knob_on(root, "bank", "debug", false) { let _ = try append(std.path.join(memory_state(), "bank.log"), "embeddings: ${one_line(why, 600)}\n") }
+    if std.sys.Fs.exists(at) ?? false { return }
+    let _ = try std.sys.Fs.write_atomic(at, "")
+    memory_trouble(root, "bank: searching by words only: $why")
+}
+
+priv fn larger_first(a: f64, b: f64) -> std.Ordering { if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+
+/// Puts several ways to rank together by the places each gives: the usual one,
+/// meaning, ties between memories, facts, and time.
+priv fn bank_voices(root: str, bank: str, query: str, usual: [Memo]) -> Vec<Memo> needs { Machine } fails { Failed } {
+    let all: Vec<Memo> = [m.clone() for m in usual]
+    let lists: Vec<Vec<str>> = [[m.id.clone() for m in usual]]
+    let near = [m.clone() for m in usual if m.near > 0.0]
+    std.Vec.sort_by(mut near) { a, b => larger_first(a.near, b.near) }
+    lists.push([m.id.clone() for m in near])
+    let tied: Vec<str> = []
+    if !usual.is_empty() {
+        let from = std.text.join([sql_text(m.id) for m in usual[0..std.num.min(usual.len(), 5)]], ",")
+        for r in bank_sql(root, bank, "SELECT $MEMO_ROW FROM memo WHERE $MEMO_LIVE AND id IN (SELECT b FROM tie WHERE a IN ($from) UNION SELECT a FROM tie WHERE b IN ($from) UNION SELECT part_of FROM memo WHERE id IN ($from)) LIMIT 40;")? {
+            let m = memo_of(r, bank)
+            tied.push(m.id.clone())
+            if (std.Vec.find_index(all) { x => x.id == m.id }) is .None { all.push(m) }
+        }
+    }
+    lists.push(tied)
+    lists.push([m.id.clone() for m in usual if m.store == "fact" || m.kind == "fact"])
+    let low = std.text.lower(query)
+    let timely = false
+    for w in ["recent", "latest", "last ", "yesterday", "today", "newest", "this week", "just "] { if low.contains(w) { timely = true } }
+    if timely {
+        let by_time = [m.clone() for m in all]
+        std.Vec.sort_by(mut by_time) { a, b => b.made.cmp(a.made) }
+        lists.push([m.id.clone() for m in by_time])
+    }
+    for k in 0..all.len() {
+        let sum: f64 = 0.0
+        for l in lists { for i in 0..l.len() { if l[i] == all[k].id { sum += 1.0 / (60.0 + i.to_f64()) } } }
+        // As large as the usual score, so that both read the same.
+        all[k].score = sum * 60.0 / lists.len().to_f64() * (if all[k].veracity == "false" { 0.0 } else { 1.0 })
+    }
+    std.Vec.sort_by(mut all) { a, b => larger_first(a.score, b.score) }
+    all
+}
+
+/// The memories that fit from every bank of the project, each once.
+priv fn bank_found(root: str, query: str, most: u64) -> Vec<Memo> needs { Machine } fails { Failed } {
+    let out: Vec<Memo> = []
+    for b in bank_from(root) {
+        for m in bank_search(root, b, query, most)? { if (std.Vec.find_index(out) { x => x.id == m.id || x.content == m.content }) is .None { out.push(m.clone()) } }
+    }
+    std.Vec.sort_by(mut out) { a, b => larger_first(a.score, b.score) }
+    out.truncate(std.num.min(out.len(), most))
+    out
+}
+
+/// At most `most` letters of a memory: its beginning, or where more of the
+/// words are. `…` marks where it was cut.
+pub fn glimpse(text: str, query: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let words = telling(query)
+    let low = std.text.lower(text)
+    let best: u64 = 0
+    let hits: u64 = 0
+    // Lower case can be of another length; then only the beginning is right.
+    if low.len() == text.len() {
+        let from: u64 = 0
+        while from < text.len() {
+            while !std.text.is_char_boundary(low, from) { from += 1 }
+            let to = std.num.min(from + most, low.len())
+            while !std.text.is_char_boundary(low, to) { to -= 1 }
+            let n: u64 = 0
+            for w in words { if low[from..to].contains(w) { n += 1 } }
+            if n > hits { hits = n; best = from }
+            from += most / 2
+        }
+    }
+    let to = std.num.min(best + most, text.len())
+    while !std.text.is_char_boundary(text, to) { to -= 1 }
+    "${if best > 0 { "…" } else { "" }}${std.text.trim(text[best..to])}${if to < text.len() { "…" } else { "" }}"
+}
+
+priv fn memo_line(m: Memo, query: str) -> str { "- ${std.text.replace(glimpse(m.content, query, 500), "\n", "\n  ")} (id: ${m.id}) [${m.source}] (${day_of(m.made)}) c:${std.text.fmt_f64_fixed(m.score, 2)}" }
+
+/// Has a model say of each memory whether it is of use for what is asked.
+/// `true`, omp's `on`, and its `auto` where a judge is named.
+priv fn bank_judging(s: Settings) -> bool needs { std.sys.Env } {
+    s.yes("bank", "judge") || s.word("", "bank", "judge", "off") == "on" || s.word("", "bank", "judge", "off") == "auto" && !s.role("judge").is_empty()
+}
+
+priv fn bank_judged(root: str, query: str, move found: Vec<Memo>, h: Helpers) -> Vec<Memo> needs { Machine } {
+    if found.is_empty() || !bank_llm(root) || !bank_judging(settings(root, "") ?? return found) { return found }
+    let list = std.text.join(["${k + 1}. ${one_line(glimpse(found[k].content, query, 500), 500)}" for k in 0..found.len()], "\n")
+    let said = try worker_of(root, h).asked(root, "You judge whether notes from earlier work are of use for a task. Answer with one line for each note: its number, a colon, and relevant, irrelevant or uncertain. Nothing else.", "The task:\n${clip(query, 4_000)}\n\nThe notes:\n$list")
+    let .Ok(text) = said else { return found }
+    let good: Vec<u64> = []
+    for l in std.text.lines(text) {
+        let p = std.text.split(std.text.lower(l), ":")
+        if p.len() == 2 && std.text.trim(p[1]) == "relevant" { good.push(std.num.parse_u64(std.text.trim_matches(std.text.trim(p[0]), ".")) ?? 0) }
+    }
+    [found[k].clone() for k in 0..found.len() if good.contains(k + 1)]
+}
+
+/// For the tool `recall` and `/memory find`.
+pub fn bank_told(root: str, query: str) -> str needs { Machine } fails { Failed } {
+    let found = bank_found(root, query, bank_most(root))?
+    if found.is_empty() { return "No relevant memories found." }
+    "Found ${found.len()} relevant memor${if found.len() == 1 { "y" } else { "ies" }} (as of ${day_of(std.sys.Clock.wall().ns / 1_000_000_000)}):\n\n${std.text.join([memo_line(m, query) for m in found], "\n")}"
+}
+
+priv fn bank_most(root: str) -> u64 needs { std.sys.Fs, std.sys.Env } { std.num.max((settings(root, "") ?? return 8).number(-1.0, "bank", "most", 8.0), 1.0).to_u64() }
+
+/// What is put before the first question.
+pub fn bank_recalled(root: str, query: str, h: Helpers) -> str needs { Machine } fails { Failed } {
+    let found = bank_judged(root, query, bank_found(root, query, bank_most(root))?, h)
+    // About four letters make a token.
+    let left = settings(root, "")?.number(-1.0, "bank", "tokens", 5_000.0).to_u64() * 4
+    let out: Vec<str> = []
+    for m in found {
+        let l = memo_line(m, query)
+        if l.len() > left { break }
+        left -= l.len()
+        out.push(l)
+    }
+    std.text.join(out, "\n")
+}
+
+pub fn bank_reflect(root: str, query: str, context: str, h: Helpers) -> str needs { Machine } fails { Failed } {
+    let more = std.text.trim(context)
+    let ask = if more.is_empty() { query.clone() } else { "$query\n\nAdditional context: $more" }
+    let found = bank_found(root, ask, bank_most(root))?
+    if found.is_empty() { return "No relevant information found to reflect on." }
+    let notes = std.text.join(["- (${day_of(m.made)}, ${m.source}) ${clip(m.content, 3_000)}" for m in found], "\n")
+    if !bank_llm(root) { return notes }
+    worker_of(root, h).asked(root, "You answer from notes that were kept from earlier work, and from nothing else. Put together what belongs together, say which notes disagree, and say plainly when they do not answer the question. Be brief.", "The notes:\n$notes\n\nThe question: $ask")?
+}
+
+/// Names in a text that point to something: `code`, paths and words with
+/// capitals inside a sentence.
+pub fn names_told(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = "."
+    for w in std.text.split(std.text.replace(std.text.replace(text, "\n", " "), "\t", " "), " ") {
+        let bare = std.text.trim_matches(std.text.trim_matches(std.text.trim_matches(std.text.trim_matches(w, "."), ","), ":"), ")")
+        let ticked = w.contains("`")
+        bare = std.text.replace(std.text.replace(bare, "`", ""), "(", "")
+        let big = bare.len() > 2 && bare.byte(0) >= 65 && bare.byte(0) <= 90
+        if bare.len() > 2 && (ticked || bare.contains("/") || bare.contains("_") || big && !last.ends_with(".") && !last.ends_with(":")) && !out.contains(std.text.lower(bare)) { out.push(std.text.lower(bare)) }
+        if !w.is_empty() { last = w.clone() }
+    }
+    out
+}
+
+/// Puts a memory into a bank and gives back its id. What one chat says twice is
+/// one memory.
+pub fn bank_put(root: str, everywhere: bool, content: str, source: str, veracity: str, importance: f64, kind: str, chat: str, context: str) -> str needs { Machine } fails { Failed } {
+    bank_add(root, bank_to(root, everywhere), "working", content, "", source, veracity, importance, kind, chat, context)?
+}
+
+priv fn bank_add(root: str, bank: str, store: str, content: str, look: str, source: str, veracity: str, importance: f64, kind: str, chat: str, context: str) -> str needs { Machine } fails { Failed } {
+    let text = std.text.trim(hidden(content))
+    let seen = if look.is_empty() { text.clone() } else { hidden(look) }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let id = "m${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$bank\n$chat\n$store\n$text\n${std.sys.Clock.wall().ns}")))[0..12]}"
+    let row = bank_sql(root, bank, "SELECT id FROM memo WHERE content=${sql_text(text)} AND chat=${sql_text(chat)} AND store=${sql_text(store)} AND ended=0 LIMIT 1;")?
+    if !row.is_empty() {
+        let old = text_at(row[0], "id")
+        let _ = bank_sql(root, bank, "UPDATE memo SET changed=$now, importance=max(importance, $importance) WHERE id=${sql_text(old)}; DELETE FROM answer;")?
+        return old
+    }
+    let ties: str = ""
+    if settings(root, "")?.yes("bank", "ties") {
+        let names = names_told(text)
+        if !names.is_empty() {
+            for r in bank_sql(root, bank, "SELECT id, content FROM memo WHERE $MEMO_LIVE ORDER BY n DESC LIMIT 500;")? {
+                let theirs = names_told(text_at(r, "content"))
+                let both = [n.clone() for n in names if theirs.contains(n)]
+                if !both.is_empty() { ties.push("INSERT OR IGNORE INTO tie VALUES (${sql_text(id)}, ${sql_text(text_at(r, "id"))}, ${sql_text(std.text.join(both, " "))});") }
+            }
+        }
+    }
+    let _ = bank_sql(root, bank, "BEGIN IMMEDIATE; INSERT INTO memo(id, store, kind, content, look, source, veracity, importance, made, changed, chat, context) VALUES (${sql_text(id)}, ${sql_text(store)}, ${sql_text(kind)}, ${sql_text(text)}, ${sql_text(seen)}, ${sql_text(source)}, ${sql_text(veracity)}, $importance, $now, $now, ${sql_text(chat)}, ${sql_text(hidden(context))}); ${ties}DELETE FROM answer; COMMIT;")?
+    if (try embed_all(root, bank)) is .Err(e) { embed_trouble(root, e.why) }
+    id
+}
+
+/// The tool `retain`.
+pub fn bank_retain(root: str, items: [Kept1], chat: str) -> str needs { Machine } fails { Failed } {
+    let done: Vec<str> = []
+    for x in items {
+        match (try bank_put(root, x.scope == "global", x.content, "retain", "tool", 0.75, "fact", chat, x.context)) {
+            .Ok(id) => done.push(id.clone()),
+            .Err(e) => fail Failed { why: "item ${done.len() + 1} was not kept: ${e.why}.${if done.is_empty() { "" } else { " Kept before it: ${std.text.join(done, ", ")}." }}${if done.len() + 1 < items.len() { " The rest was not tried." } else { "" }}" },
+        }
+    }
+    "${done.len()} memor${if done.len() == 1 { "y" } else { "ies" }} stored."
+}
+
+@derive(std.Json)
+priv struct Mending { op: str, id: str, content: Option<str> = .None, importance: Option<f64> = .None, replacement_id: str = "" }
+
+/// Where a memory is, looked for as the search does and then in the common bank.
+priv fn bank_with(root: str, id: str) -> Option<(str, std.json.Value)> needs { Machine } fails { Failed } {
+    let banks = bank_from(root)
+    if !banks.contains(common_bank(root)) && bank_scope(root) != "project" { banks.push(common_bank(root)) }
+    for b in banks {
+        if !(std.sys.Fs.exists(bank_file(root, b)) ?? false) { continue }
+        let rows = bank_sql(root, b, "SELECT $MEMO_ROW, changed, chat, context, ended, instead, part_of FROM memo WHERE id=${sql_text(id)};")?
+        if !rows.is_empty() { return .Some((b.clone(), rows[0].clone())) }
+    }
+    .None
+}
+
+/// The tool `memory_edit`.
+pub fn bank_mend(root: str, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<Mending>("memory_edit", input)?
+    let (bank, row) = bank_with(root, a.id)? ?? return "Memory ${a.id} was not found."
+    let store = text_at(row, "store")
+    if store == "fact" { return "Memory ${a.id} is a read-only fact, drawn from what was said; it cannot be edited. Read it with memory://${a.id}." }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let id = sql_text(a.id)
+    let done: str = match a.op {
+        "update" => {
+            if a.content is .None && a.importance is .None { fail Failed { why: "update needs `content` or `importance`" } }
+            let sets: Vec<str> = ["changed=$now"]
+            if a.content is .Some(c) {
+                if std.text.trim(c).is_empty() { fail Failed { why: "`content` is empty; use `forget`" } }
+                let text = sql_text(std.text.trim(hidden(c)))
+                for s in ["content=$text", "look=$text", "vec=''", "vec_by=''"] { sets.push(s.clone()) }
+            }
+            if a.importance is .Some(i) { let least: f64 = 0.0; let most: f64 = 1.0; sets.push("importance=${std.num.max(least, std.num.min(most, i))}") }
+            let _ = bank_sql(root, bank, "UPDATE memo SET ${std.text.join(sets, ", ")} WHERE id=$id; DELETE FROM memo WHERE store='fact' AND source=$id; DELETE FROM answer;")?
+            if (try embed_all(root, bank)) is .Err(e) { embed_trouble(root, e.why) }
+            "updated"
+        },
+        // What was drawn from it goes with it.
+        "forget" => { let _ = bank_sql(root, bank, "BEGIN; DELETE FROM memo WHERE id=$id OR store='fact' AND source=$id; DELETE FROM tie WHERE a=$id OR b=$id; DELETE FROM answer; COMMIT;")?; "deleted" },
+        "invalidate" => {
+            if !a.replacement_id.is_empty() && bank_with(root, a.replacement_id)? is .None { fail Failed { why: "there is no memory ${a.replacement_id} to take its place" } }
+            let _ = bank_sql(root, bank, "BEGIN; UPDATE memo SET ended=$now, instead=${sql_text(a.replacement_id)} WHERE id=$id OR store='fact' AND source=$id; DELETE FROM answer; COMMIT;")?
+            "invalidated"
+        },
+        _ => fail Failed { why: "op is update, forget or invalidate" },
+    }
+    "Memory ${a.id} $done in bank $bank ($store)."
+}
+
+/// `memory://ID`: all of a memory, under what is known about it.
+pub fn bank_page(root: str, id: str) -> str needs { Machine } fails { Failed } {
+    let (bank, r) = bank_with(root, id)? ?? fail Failed { why: "there is no memory $id" }
+    let head: Vec<str> = ["id: $id", "bank: $bank"]
+    for p in [("store", "store"), ("memory_type", "kind"), ("source", "source"), ("veracity", "veracity"), ("session", "chat"), ("context", "context"), ("replaced_by", "instead"), ("part_of", "part_of")] { let x = text_at(r, p.1); if !x.is_empty() { head.push("${p.0}: ${one_line(x, 300)}") } }
+    head.push("importance: ${std.text.fmt_f64_fixed(dig(r, ["importance"]).as_f64() ?? 0.0, 2)}")
+    head.push("created: ${day_of(dig(r, ["made"]).as_i64() ?? 0)}")
+    head.push("updated: ${day_of(dig(r, ["changed"]).as_i64() ?? 0)}")
+    let ended = dig(r, ["ended"]).as_i64() ?? 0
+    if ended > 0 { head.push("no_longer_true_since: ${day_of(ended)}") }
+    "---\n${std.text.join(head, "\n")}\n---\n${text_at(r, "content")}"
+}
+
+priv const FACTS_FROM: str = "You draw lasting facts from a talk between a person and a coding agent: what the person wants or decided, limits they set, reasons, how things are named and connected, lessons that cost time. Leave out what was only true for the moment, what the code itself shows, and every secret. Write one fact a line, each beginning with \"- \", each understandable by itself, at most eight. If there is none, answer NONE."
+
+/// `bank.llm_mode: none` asks no model about what is kept.
+priv fn bank_llm(root: str) -> bool needs { std.sys.Fs, std.sys.Env } { knob_word(root, "bank", "llm_mode", "online") != "none" }
+
+/// Keeps the turns since the last time, and what a model draws from them.
+pub fn bank_hears(name: str, root: str, w: Worker) needs { Machine } fails { Failed } {
+    let all = exchanges(name)
+    let from = std.num.min(heard_to(name), all.len())
+    if from == all.len() { return }
+    let whole: Vec<str> = []
+    let bare: Vec<str> = []
+    for x in all[from..all.len()] {
+        let (asked, said) = (clip(x.asked, 6_000), clip(x.said, 6_000))
+        whole.push("[user]\n$asked\n\n[assistant]\n$said")
+        bare.push("$asked\n$said")
+    }
+    let bank = bank_to(root, false)
+    let id = bank_add(root, bank, "working", std.text.join(whole, "\n\n"), std.text.join(bare, "\n"), "chat", "unknown", 0.5, "talk", name, "")?
+    // From here on it is kept; the facts are only a gain.
+    try { std.sys.Fs.write_atomic(std.path.join(desk_of(name), "heard"), "${all.len()}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot note how far the chat was heard: ${kind.message()}" } }
+    if !memory_yes(settings(root, "")?, "bank", "facts") || !bank_llm(root) { return }
+    let said = w.asked(root, FACTS_FROM, "The talk:\n\n${std.text.join(whole, "\n\n")}")?
+    for l in std.text.lines(said) {
+        let line = std.text.trim(l)
+        if line.starts_with("- ") && line.len() > 6 { let _ = bank_add(root, bank, "fact", one_line(line[2..line.len()].clone(), 1_000), "", id, "inferred", 0.6, "fact", name, "")? }
+    }
+}
+
+priv const PUT_TOGETHER: str = "These are notes from earlier work on one project, the oldest first. Write down in at most twelve short lines what is worth knowing later: decisions and their reasons, what the person wants, how things are connected, lessons. Where a later note contradicts an earlier one, keep only the later. No secrets. Only the lines, without a heading."
+
+/// Puts what was said a while ago together, twenty talks at a time, and lets
+/// the oldest count less. With `now`, all that was said.
+pub fn bank_tidy(root: str, w: Worker, now: bool) -> str needs { Machine } fails { Failed } {
+    let bank = bank_to(root, false)
+    if !(std.sys.Fs.exists(bank_file(root, bank)) ?? false) { return "nothing to put together" }
+    if (try embed_all(root, bank)) is .Err(e) { embed_trouble(root, e.why) }
+    if !bank_llm(root) { return "nothing to put together: bank.llm_mode is none" }
+    let at = std.sys.Clock.wall().ns / 1_000_000_000
+    let _ = bank_sql(root, bank, "UPDATE memo SET tier=CASE WHEN made < ${at - 180 * 86_400} THEN 3 WHEN made < ${at - 30 * 86_400} THEN 2 ELSE 1 END WHERE store='episodic';")?
+    let done: u64 = 0
+    // Not mixed: what the person said counts more than what was heard.
+    for v in bank_sql(root, bank, "SELECT DISTINCT veracity FROM memo WHERE store='working' AND kind='talk' AND $MEMO_LIVE;")? {
+        let label = text_at(v, "veracity")
+        while true {
+            let rows = bank_sql(root, bank, "SELECT id, content, made, chat FROM memo WHERE store='working' AND kind='talk' AND $MEMO_LIVE AND veracity=${sql_text(label)}${if now { "" } else { " AND made < ${at - 86_400}" }} ORDER BY made, n LIMIT 20;")?
+            if rows.is_empty() || !now && rows.len() < 5 { break }
+            let notes = std.text.join(["[${day_of(dig(r, ["made"]).as_i64() ?? 0)}]\n${clip(text_at(r, "content"), 6_000)}" for r in rows], "\n\n")
+            let said = w.asked(root, PUT_TOGETHER, notes)?
+            let id = bank_add(root, bank, "episodic", said, "", "sleep", label, 0.6, "summary", "", "")?
+            let ids = std.text.join([sql_text(text_at(r, "id")) for r in rows], ",")
+            let _ = bank_sql(root, bank, "BEGIN; UPDATE memo SET part_of=${sql_text(id)} WHERE id IN ($ids); UPDATE memo SET made=${dig(rows[rows.len() - 1], ["made"]).as_i64() ?? at} WHERE id=${sql_text(id)}; DELETE FROM answer; COMMIT;")?
+            done += rows.len()
+        }
+    }
+    if done == 0 { "nothing to put together" } else { "$done talk${if done == 1 { "" } else { "s" }} put together" }
+}
+
+pub fn bank_queue(root: str) -> str needs { Machine } fails { Failed } {
+    let bank = bank_to(root, false)
+    if !(std.sys.Fs.exists(bank_file(root, bank)) ?? false) { return "nothing waits" }
+    let n = dig(bank_sql(root, bank, "SELECT count(*) AS n FROM memo WHERE store='working' AND kind='talk' AND $MEMO_LIVE;")?[0], ["n"]).as_u64() ?? 0
+    "$n talk${if n == 1 { "" } else { "s" }} not put together yet"
+}
+
+pub fn bank_stats(root: str) -> str needs { Machine } fails { Failed } {
+    let out: Vec<str> = []
+    for b in bank_from(root) {
+        if !(std.sys.Fs.exists(bank_file(root, b)) ?? false) { out.push("$b: empty"); continue }
+        let r = bank_sql(root, b, "SELECT sum(store='working') AS w, sum(store='episodic') AS e, sum(store='fact') AS f, sum(ended>0) AS x, sum(vec<>'') AS v, (SELECT count(*) FROM tie) AS t FROM memo;")?[0].clone()
+        out.push("$b: ${dig(r, ["w"]).as_i64() ?? 0} working, ${dig(r, ["e"]).as_i64() ?? 0} episodic, ${dig(r, ["f"]).as_i64() ?? 0} facts, ${dig(r, ["x"]).as_i64() ?? 0} no longer true, ${dig(r, ["v"]).as_i64() ?? 0} with an embedding, ${dig(r, ["t"]).as_i64() ?? 0} ties")
+    }
+    std.text.join(out, "\n")
+}
+
+pub fn bank_checked(root: str) -> str needs { Machine } {
+    let out: Vec<str> = ["scope: ${bank_scope(root)}"]
+    for b in bank_from(root) {
+        let file = bank_file(root, b)
+        if !(std.sys.Fs.exists(file) ?? false) { out.push("$file: not there yet"); continue }
+        out.push("$file: ${match (try bank_sql(root, b, "PRAGMA quick_check;")) { .Ok(r) => if r.is_empty() { "no answer" } else { text_at(r[0], "quick_check") }, .Err(e) => e.why.clone() }}")
+    }
+    let by = embed_word(root)
+    out.push("embeddings: ${if by.is_empty() { "off; words only" } else { match (try embedded(root, ["a"], true)) { .Ok(v) => "$by answers, ${v[0].len() / 2} numbers", .Err(e) => "$by fails: ${e.why}" } }}")
+    std.text.join(out, "\n")
+}
+
+pub fn bank_clear(root: str) -> str needs { Machine } fails { Failed } {
+    let bank = bank_to(root, false)
+    let file = bank_file(root, bank)
+    if !(std.sys.Fs.exists(file) ?? false) { return "the bank was empty" }
+    try { std.sys.Fs.remove(file)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot remove $file: ${kind.message()}" } }
+    for e in ["-journal", "-wal", "-shm"] { let _ = try std.sys.Fs.remove("$file$e") }
+    "the bank $bank is gone"
+}

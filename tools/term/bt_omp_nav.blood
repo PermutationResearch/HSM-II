@@ -1,0 +1,233 @@
+namespace bterm
+
+/// Keep the first visible event and its local line anchored. A parallel tool
+/// or a folded thought can change the number of rows above it at any time.
+priv struct BtOmpAnchor { source: u64, line: u64 }
+priv struct BtOmpWheel { precise: i64 = 0, discrete: i64 = 0 }
+
+priv fn bt_nav_anchor(chat: BtOmpChat, target: Option<u64>) -> Option<BtOmpAnchor> {
+    let i = target ?? return .None
+    if i >= chat.rows.len() { return .None }
+    let source = chat.rows[i].source
+    let first = i
+    while first > 0 && chat.rows[first - 1].source == source { first -= 1 }
+    .Some(BtOmpAnchor { source, line: i - first })
+}
+
+priv fn bt_nav_resolve(chat: BtOmpChat, position: Option<BtOmpAnchor>) -> Option<u64> {
+    let anchor = position ?? return .None
+    for i in 0u64..chat.rows.len() {
+        if chat.rows[i].source < anchor.source { continue }
+        if chat.rows[i].source > anchor.source { return .Some(i) }
+        let j = i
+        while j - i < anchor.line && j + 1 < chat.rows.len() && chat.rows[j + 1].source == anchor.source { j += 1 }
+        return .Some(j)
+    }
+    .None
+}
+
+/// Split exceptionally tall user messages into reachable pages. Never trim
+/// an earlier part of a prompt just because the composer grew.
+priv fn bt_nav_prompts(mut chat: BtOmpChat) {
+    let slots = std.f32.max(1.0, (chat.box.top - 95.0) / 22.0).to_u64()
+    let large = false
+    for row in chat.rows { if row.role is .User && row.lines.len() > slots { large = true; break } }
+    if !large { return }
+    let rows: Vec<BtOmpRow> = []
+    for row in chat.rows {
+        if !(row.role is .User) || row.lines.len() <= slots { rows.push(row.clone()); continue }
+        let i = 0u64
+        while i < row.lines.len() {
+            let lines: Vec<str> = []
+            let end = std.num.min(row.lines.len(), i + slots)
+            for j in i..end { lines.push(row.lines[j].clone()) }
+            rows.push(BtOmpRow { text: lines[0].clone(), role: .User, source: row.source, height: 37.0 + lines.len().to_f32() * 22.0, lines })
+            i = end
+        }
+    }
+    chat.rows = move rows
+}
+
+priv fn bt_nav_prompt(chat: BtOmpChat, i: u64) -> bool {
+    chat.rows[i].role is .User && (i == 0 || chat.rows[i].source == 0 || chat.rows[i - 1].source != chat.rows[i].source)
+}
+
+priv fn bt_nav_target(chat: BtOmpChat, action: str) -> Option<u64> {
+    let page = std.num.max(1u64, (chat.end - chat.start).saturating_sub(1u64))
+    match action {
+        "pageup" | "pagedown" => return bt_omp_scroll(chat, action == "pageup", page),
+        "up" | "down" => return bt_omp_scroll(chat, action == "up", 1u64),
+        "top" => return .Some(0u64),
+        "latest" => return .None,
+        "next" => {
+            for i in chat.start + 1..chat.rows.len() {
+                if bt_nav_prompt(chat, i) { return .Some(i) }
+            }
+        },
+        "previous" | "prompt" | "command" => {
+            let i = if action == "previous" { chat.start } else { chat.rows.len() }
+            let fallback: Option<u64> = .None
+            while i > 0 {
+                i -= 1
+                if action != "command" {
+                    if bt_nav_prompt(chat, i) { return .Some(i) }
+                } else if chat.rows[i].event is .Some(e) && e.kind == "tool" {
+                    if e.title.starts_with("Shell") || e.title.starts_with("Bash") || e.title.starts_with("Eval") { return .Some(i) }
+                    if fallback is .None { fallback = .Some(i) }
+                }
+            }
+            return fallback
+        },
+        _ => {}
+    }
+    .None
+}
+
+/// Match omp's fullscreen transcript shortcuts. Unmodified arrows, Home,
+/// End and history navigation belong to the draft editor.
+priv fn bt_nav_key(chord: BtChord) -> str {
+    if chord.super_key { return "" }
+    if chord.ctrl && !chord.alt {
+        if chord.key == ui.engine.HOST_KEY_UP { return "up" }
+        if chord.key == ui.engine.HOST_KEY_DOWN { return "down" }
+        if chord.shift { return "" }
+        if chord.key == ui.engine.HOST_KEY_HOME { return "top" }
+        if chord.key == ui.engine.HOST_KEY_END { return "latest" }
+        if chord.key == 111i32 { return "fold" }
+    }
+    if !chord.ctrl && !chord.shift {
+        if chord.key == ui.engine.HOST_KEY_PAGE_UP { return if chord.alt { "previous" } else { "pageup" } }
+        if chord.key == ui.engine.HOST_KEY_PAGE_DOWN { return if chord.alt { "next" } else { "pagedown" } }
+    }
+    ""
+}
+
+/// Host scroll distances use sixteenths of a point. Accumulate trackpad
+/// fragments per pane. A discrete 40 pt notch advances three transcript rows.
+priv fn bt_nav_delta(mut wheel: BtOmpWheel, raw: i32, precise: bool, phase: ui.ScrollPhase, speed: u64) -> i64 {
+    let scaled = raw.to_i64() * speed.to_i64()
+    if precise {
+        if phase is .Began { wheel.precise = 0 }
+        wheel.precise += scaled
+        let rows = wheel.precise / 320i64
+        wheel.precise -= rows * 320i64
+        if phase is .Ended || phase is .Cancelled { wheel.precise = 0 }
+        return rows
+    }
+    wheel.discrete += scaled * 3i64
+    let rows = wheel.discrete / 640i64
+    wheel.discrete -= rows * 640i64
+    rows
+}
+
+priv struct BtNavButton { action: str, caption: str, label: str, width: f32 }
+
+priv fn bt_nav_buttons(wide: bool) -> Vec<BtNavButton> {
+    [
+        BtNavButton { action: "previous", caption: "↑", label: "Previous prompt · Alt PageUp", width: 26.0 },
+        BtNavButton { action: "next", caption: "↓", label: "Next prompt · Alt PageDown", width: 26.0 },
+        BtNavButton { action: "prompt", caption: if wide { "Last prompt" } else { "↶" }, label: "Last prompt", width: if wide { 90.0 } else { 26.0 } },
+        BtNavButton { action: "command", caption: if wide { "Last command" } else { ">_" }, label: "Last command", width: if wide { 106.0 } else { 26.0 } },
+    ]
+}
+
+priv fn bt_nav_at(chat: BtOmpChat, x: f32, y: f32) -> str {
+    if chat.box.count > 0 || chat.tail == 0 { return "" }
+    if bt_latest_at(chat, x, y) { return "latest" }
+    if y < chat.box.top - 34.0 || y >= chat.box.top - 6.0 { return "" }
+    let wide = chat.box.width >= 570.0
+    let left = chat.box.left + chat.box.width - 12.0 - if wide { 260.0 } else { 116.0 }
+    for button in bt_nav_buttons(wide) {
+        if x >= left && x < left + button.width { return button.action.clone() }
+        left += button.width + 4.0
+    }
+    ""
+}
+
+priv fn bt_nav_draw(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat) {
+    let wide = chat.box.width >= 570.0
+    v.row("jumps", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center }) { mut v =>
+        for b in bt_nav_buttons(wide) {
+            let active = bt_nav_target(chat, b.action) is .Some(index) && (index < chat.start || index >= chat.end || index != chat.start && index <= chat.tail)
+            let ink = if active { ch_tone(pal, 0xC6C4D7, 0x555362) } else { ch_tone(pal, 0x747380, 0x94939C) }
+            let bg = v.style(ui.Style { radius: 9.0, hover_bg: if active { .Some(ch_tone(pal, 0x30303B, 0xE6E5EC)) } else { .None }, transition: .Curve(ui.motion.LEAD.enter) })
+            v.row(b.action, ui.Box { w: .Fixed { pt: b.width }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: bg }) { mut v =>
+                if active { bt_omp_button(mut v, .Content) }
+                v.describe(ch_selection(false), b.label.clone())
+                v.text("label", b.caption.clone(), ch_text_style(mut v, ink, 12.0, ui.FACE_MEDIUM))
+            }
+        }
+    }
+}
+
+priv struct BtNavTrack { y: f32, height: f32, travel: f32 }
+
+priv fn bt_nav_track(chat: BtOmpChat) -> BtNavTrack {
+    let span = std.f32.max(32.0, chat.box.top - 60.0)
+    let shown = chat.rows.len().saturating_sub(chat.tail)
+    let height = std.f32.max(32.0, span * shown.to_f32() / std.num.max(1u64, chat.rows.len()).to_f32())
+    let travel = span - height
+    let y = 12.0 + travel * chat.start.to_f32() / std.num.max(1u64, chat.tail).to_f32()
+    BtNavTrack { y, height, travel }
+}
+
+priv fn bt_track_seek(chat: BtOmpChat, top: f32) -> Option<u64> {
+    let track = bt_nav_track(chat)
+    if track.travel <= 0.0 || top >= 12.0 + track.travel { return .None }
+    let i = (std.f32.max(0.0, top - 12.0) / track.travel * chat.tail.to_f32() + 0.5).to_u64()
+    if i >= chat.tail { .None } else { .Some(i) }
+}
+
+priv fn bt_track_draw(mut v: ui.View<BtMsg>, pal: ChPalette, chat: BtOmpChat, w: f32) {
+    let track = bt_nav_track(chat)
+    if chat.end < chat.rows.len() && chat.box.left >= 116.0 {
+        v.col("jump_bottom", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: w - 49.0, right: 0.0, top: chat.box.top - 88.0, bottom: 0.0 } }) { mut v =>
+            let bg = v.style(ui.Style { corners: .Circle, bg: .Some(ch_tone(pal, 0x121216, 0xE6E5ED)), hover_bg: .Some(ch_tone(pal, 0x393644, 0xCECBDF)), transition: .Curve(ui.motion.LEAD.enter) })
+            v.row("latest", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: bg, align: .Center, justify: .Center }) { mut v =>
+                bt_omp_button(mut v, .Content)
+                v.describe(ch_selection(false), "Jump to latest output")
+                bt_omp_icon(mut v, "arrow.down", "↓", ch_tone(pal, 0xD6D3E6, 0x3E3952))
+            }
+        }
+    }
+    let span = std.f32.max(32.0, chat.box.top - 60.0)
+    let ink = ch_tone(pal, 0xABA8C0, 0x68677B)
+    let focus = ch_tone(pal, 0x997FF1, 0x7353B3)
+    let marks: Vec<f32> = []
+    for i in 0u64..chat.rows.len() {
+        if bt_nav_prompt(chat, i) { marks.push(span * i.to_f32() / chat.rows.len().to_f32()) }
+    }
+    v.col("position", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: w - 15.0, right: 0.0, top: 12.0, bottom: 0.0 } }) { mut v =>
+        v.canvas("marks", ui.Size { w: 12.0, h: span }, |mut c, time| {
+            for i in 0u64..marks.len() {
+                let y = std.f32.max(1.0, marks[i])
+                ui.canvas.Ctx.line(mut c, bt_mark_pt(5.0, y), bt_mark_pt(10.0, y), bt_mark_pen(ink, 1.6))
+            }
+            ui.canvas.Ctx.line(mut c, bt_mark_pt(2.0, span - 1.0), bt_mark_pt(10.0, span - 1.0), bt_mark_pen(focus, 2.0))
+        })
+    }
+    v.col("scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: w - 18.0, right: 3.0, top: track.y, bottom: 0.0 } }) { mut v =>
+        let style = v.style(ui.Style { radius: 3.0, bg: .Some(ch_tone(pal, 0x42414B, 0xB8B8C4)), hover_bg: .Some(ch_tone(pal, 0x9291A6, 0x7F7D8E)), transition: .Curve(ui.motion.LEAD.enter) })
+        v.row("handle", ui.Box { w: .Fill, h: .Fixed { pt: track.height }, justify: .Center }) { mut v =>
+            v.describe(ch_selection(false), "Scroll conversation")
+            v.rect("thumb", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fill, style })
+        }
+    }
+}
+
+priv fn bt_track_drag(mut app: BtApp, wi: u64, y: f32) -> bool {
+    let (pid, offset) = app.wins[wi].omp_drag ?? return false
+    let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) ?? return false
+    let rect = bt_pane_rect_for(app.wins[wi].model, pid)
+    let .Some(.Chat(chat)) = bt_omp_surface(app.wins[wi].model, pi, rect.w, rect.h) else { return false }
+    app.wins[wi].model.panes[pi].omp_scroll = bt_nav_anchor(chat, bt_track_seek(chat, y - rect.y - offset))
+    app.wins[wi].model.dirty = true
+    true
+}
+
+priv fn bt_nav_jump(mut pane: BtPaneEntry, chat: BtOmpChat, action: str) {
+    let target = bt_nav_target(chat, action)
+    if (action == "next" || action == "previous" || action == "prompt" || action == "command") && target is .None { return }
+    pane.omp_scroll = if target is .Some(i) && i < chat.tail { bt_nav_anchor(chat, target) } else { .None }
+    pane.omp_wheel = BtOmpWheel {}
+}

@@ -1,0 +1,138 @@
+namespace agent
+
+// `agent commit`: the model stages and writes the message; the changelog line
+// and the push are done here, so that neither is left to what it was told.
+
+/// What `agent commit` was asked for.
+pub struct StartCommit { pub push: bool, pub dry: bool, pub log: bool, pub context: str, pub model: str, pub me: str }
+
+/// What Git says, or nothing if it refuses.
+priv fn start_ask_git(words: [str]) -> str needs { Machine } fails { std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    for w in words { std.sys.arg(mut cmd, w) }
+    let ran = talk(cmd, "")?
+    if ran.code == 0 { std.text.trim(ran.text) } else { "" }
+}
+
+priv fn start_do_git(words: [str]) needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    for w in words { std.sys.arg(mut cmd, w) }
+    let ran = talk(cmd, "")?
+    if ran.code != 0 { fail Failed { why: "git: ${clip(std.text.trim("${ran.text}${ran.note}"), 2_000)}" } }
+}
+
+/// A changelog with these lines under its part that is not released yet.
+pub fn start_logged(text: str, lines: str) -> str {
+    let all = std.text.lines(text)
+    let at: Option<u64> = .None
+    for k in 0..all.len() {
+        if at is .None && all[k].starts_with("## ") && std.text.lower(all[k]).contains("unreleased") { at = .Some(k) }
+    }
+    let out: str = ""
+    let done = false
+    for k in 0..all.len() {
+        if !done && at is .None && all[k].starts_with("## ") { out.push("## [Unreleased]\n\n$lines\n"); done = true }
+        out.push("${all[k]}\n")
+        if !done && at == .Some(k) {
+            out.push("\n$lines")
+            if k + 1 < all.len() && !std.text.trim(all[k + 1]).is_empty() && !all[k + 1].starts_with("-") { out.push("\n") }
+            done = true
+        }
+    }
+    if !done { out.push("\n## [Unreleased]\n\n$lines") }
+    // The blank line a list already has after its heading is not doubled.
+    std.text.replace(out, "\n$lines\n-", "\n$lines-")
+}
+
+priv fn start_changelog(root: str, before: str, c: StartCommit) needs { Machine } fails { Failed, std.sys.IoError } {
+    let top = start_ask_git(["-C", root.clone(), "rev-parse", "--show-toplevel"])?
+    if top.is_empty() { return }
+    let path = std.path.join(top, "CHANGELOG.md")
+    let text = std.sys.Fs.read_text(path) ?? return
+    let range: str = if before.is_empty() { "HEAD" } else { "$before..HEAD" }
+    let touched = start_ask_git(["-C", top.clone(), "log", "--format=", "--name-only", range.clone()])?
+    if std.text.lines(touched).contains("CHANGELOG.md") { return }
+    let from: str = if before.is_empty() { start_ask_git(["-C", top.clone(), "hash-object", "-t", "tree", "/dev/null"])? } else { before.clone() }
+    let diff = start_ask_git(["-C", top.clone(), "diff", from, "HEAD"])?
+    let lines: str = ""
+    match commit_lines(top, diff, c.model, c.me) {
+        .Some(x) => lines = x.clone(),
+        // The subjects, when the model gave no lines.
+        .None => for s in std.text.lines(start_ask_git(["-C", top.clone(), "log", "--reverse", "--format=%s", range])?) { lines.push("- $s\n") },
+    }
+    std.sys.Fs.write_atomic(path, start_logged(text, lines))?
+    start_do_git(["-C", top, "commit", "--amend", "--no-edit", "--", "CHANGELOG.md"])?
+}
+
+/// Pushes the branch, never by force; the default branch only after a yes.
+priv fn start_push() -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let branch = start_ask_git(["symbolic-ref", "--quiet", "--short", "HEAD"])?
+    if branch.is_empty() { fail Failed { why: "no branch is checked out, so nothing was pushed" } }
+    let had = start_ask_git(["config", "branch.$branch.remote"])?
+    let remote = if had.is_empty() { "origin" } else { had.clone() }
+    let merge = start_ask_git(["config", "branch.$branch.merge"])?
+    let target = if merge.is_empty() { "refs/heads/$branch" } else { merge.clone() }
+    let name = std.text.replace(target, "refs/heads/", "")
+    let main = start_ask_git(["symbolic-ref", "--quiet", "--short", "refs/remotes/$remote/HEAD"])?
+    let usual = if main.is_empty() { name == "main" || name == "master" } else { main == "$remote/$name" }
+    if usual {
+        if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("$name is the default branch, so it was not pushed: push it yourself, or run this at a terminal"); return 1 }
+        std.sys.Stdio.write_out("$name is the default branch of $remote. Push to it? Type yes: ")?
+        let typed = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut typed)?
+        if std.text.trim(std.text.from_utf8_lossy(typed.view_of())) != "yes" { std.sys.Stdio.eprintln("nothing was pushed"); return 1 }
+    }
+    let words: Vec<str> = ["push"]
+    if had.is_empty() { words.push("-u") }
+    for w in ["--", remote.clone(), "HEAD:$target"] { words.push(w.clone()) }
+    start_do_git(words)?
+    std.sys.Stdio.eprintln("pushed to $remote $name")
+    0
+}
+
+/// `/commit` of a chat: the model commits, and what it committed gets its line
+/// in the changelog, as with `agent commit`.
+pub fn Talk.start_commit_order(mut t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let root = t.kept.root.clone()
+    let before = ""
+    let logged = ""
+    try {
+        before = start_ask_git(["-C", root.clone(), "rev-parse", "--quiet", "--verify", "HEAD"])?
+        logged = start_ask_git(["-C", root.clone(), "status", "--porcelain", "--", ":/CHANGELOG.md"])?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run git: ${kind.message()}" } }
+    t.turn("$COMMIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?
+    try {
+        if start_ask_git(["-C", root.clone(), "rev-parse", "--quiet", "--verify", "HEAD"])? == before { return }
+        if logged.is_empty() { start_changelog(root, before, StartCommit { push: false, dry: false, log: true, context: "", model: t.mind.model.clone(), me: t.mind.me.clone() })? } else { v.say("CHANGELOG.md had changes of its own, so no line was added to it\n")? }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "the changelog got no line: ${kind.message()}" }, _ => ? }
+}
+
+pub fn start_commit(c: StartCommit) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let said: str = if c.dry {
+        "Look at `git status` and `git diff HEAD`, and write the commit message these changes should have, and which files belong in it. Commit nothing and change nothing."
+    } else {
+        "Commit what has changed here. Look at `git status`, `git diff HEAD` and the last ten messages with `git log`. Leave out files that do not belong to one piece of work, secrets, and anything another person may be in the middle of, and say so. Stage by path. Write the message in the style of the ones before: what changes and why, not how. Keep all hooks. If a hook fails, mend the cause. Leave CHANGELOG files as they are, and do not push."
+    }
+    // A command of the chat is one line.
+    if !c.context.is_empty() { said.push(" About these changes: ${std.text.replace(c.context, "\n", " ")}") }
+    let top = start_ask_git(["rev-parse", "--show-toplevel"])?
+    let model = if c.model.is_empty() { settings(top, "")?.role("commit") } else { c.model.clone() }
+    said.push(commit_summed(top, start_ask_git(["diff", "HEAD"])?, model, c.me))
+    let before = start_ask_git(["rev-parse", "--quiet", "--verify", "HEAD"])?
+    let logged = start_ask_git(["status", "--porcelain", "--", ":/CHANGELOG.md"])?
+    let cmd = std.sys.command(c.me)
+    for w in ["chat", "--fleeting", "--approve=${if c.dry { "always" } else { "never" }}", "--say=$said"] { std.sys.arg(mut cmd, w) }
+    if !model.is_empty() { std.sys.arg(mut cmd, "--model=$model") }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    let code: u8 = match child.wait()? { .Code { code } => code, _ => 1 }
+    if code != 0 || c.dry { return code }
+    if start_ask_git(["rev-parse", "--quiet", "--verify", "HEAD"])? == before {
+        std.sys.Stdio.eprintln("nothing was committed")
+        return 1
+    }
+    // A changelog someone was in the middle of is not touched.
+    if c.log {
+        if logged.is_empty() { start_changelog(".", before, c)? } else { std.sys.Stdio.eprintln("CHANGELOG.md had changes of its own, so no line was added to it") }
+    }
+    if c.push { start_push()? } else { 0 }
+}

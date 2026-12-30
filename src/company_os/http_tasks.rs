@@ -38,7 +38,10 @@ use super::work_package_governance::{
     redact_text, redact_value, resolve_principal_tx, with_governance, PRINCIPAL_TOKEN_HEADER,
 };
 
+mod list_query;
 mod terminal_break_glass;
+
+use list_query::{normalize_list_tasks_query, ListTasksQuery};
 use terminal_break_glass::post_task_terminal_break_glass;
 #[cfg(test)]
 use terminal_break_glass::TerminalBreakGlassBody;
@@ -1832,73 +1835,6 @@ async fn list_recovery_executions(
     }))))
 }
 
-#[derive(Deserialize, Default)]
-struct ListTasksQuery {
-    #[serde(default)]
-    state: Option<String>,
-    #[serde(default)]
-    agent: Option<String>,
-    #[serde(default)]
-    limit: Option<i64>,
-    #[serde(default)]
-    offset: Option<i64>,
-}
-
-fn normalize_list_tasks_query(
-    query: ListTasksQuery,
-) -> Result<(Option<String>, Option<String>, i64, i64), ApiError> {
-    let state = query
-        .state
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    if state.as_deref().is_some_and(|state| {
-        !matches!(
-            state,
-            "open"
-                | "in_progress"
-                | "blocked"
-                | "waiting_admin"
-                | "close_pending"
-                | "done"
-                | "closed"
-                | "cancelled"
-        )
-    }) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"unknown task state filter","state":state})),
-        ));
-    }
-    let agent = query
-        .agent
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    if agent
-        .as_ref()
-        .is_some_and(|value| value.len() > 256 || value.chars().any(char::is_control))
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"agent filter exceeds identity bounds"})),
-        ));
-    }
-    let limit = query.limit.unwrap_or(500);
-    if !(1..=500).contains(&limit) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"limit must be between 1 and 500"})),
-        ));
-    }
-    let offset = query.offset.unwrap_or(0);
-    if !(0..=100_000).contains(&offset) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"offset must be between 0 and 100000"})),
-        ));
-    }
-    Ok((state, agent, limit, offset))
-}
-
 async fn get_task(
     State(st): State<ConsoleState>,
     Path((company_id, task_id)): Path<(Uuid, Uuid)>,
@@ -3351,16 +3287,15 @@ async fn patch_task_context(
         "owner_persona",
     )
     .await?;
-    // `task_company_id_tx` holds the task row before the authority lock and
-    // this event-row lock, matching the database trigger's predecessor check
-    // and preventing a stale expected_version from slipping into UPDATE.
+    // task_company_id_tx holds the task FOR UPDATE until commit, serializing
+    // metadata writers before this version check. The runtime can only read
+    // the append-only ledger. Its trigger locks the predecessor on update.
     let current_version: i64 = sqlx::query_scalar(
         r#"SELECT aggregate_version
              FROM company_task_metadata_events
             WHERE company_id=$1 AND task_id=$2
             ORDER BY aggregate_version DESC
-            LIMIT 1
-            FOR UPDATE"#,
+            LIMIT 1"#,
     )
     .bind(company_id)
     .bind(task_id)

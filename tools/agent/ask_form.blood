@@ -1,0 +1,559 @@
+namespace agent
+
+// `ask` with a whole HTML form, as omp has it. A terminal shows it on one
+// screen and an editor that can show forms gets it whole; on the shared page and
+// elsewhere the fields are asked one after the other and each is checked.
+
+priv struct AskTag { name: str, attrs: Vec<(str, str)> = [], closing: bool = false, text: str = "" }
+
+@derive(std.Json)
+priv struct AskOption { value: str, label: str, on: bool = false }
+
+@derive(std.Json)
+priv struct AskField {
+    name: str
+    /// radio, checkbox, select, many, card, hidden, textarea, or an input type.
+    kind: str
+    label: str = ""
+    /// What stood before it: shown before it is asked.
+    context: str = ""
+    options: Vec<AskOption> = []
+    value: str = ""
+    required: bool = false
+    least: str = ""
+    most: str = ""
+    short: u64 = 0
+    long: u64 = 0
+    pattern: str = ""
+    yes: str = "Yes"
+    no: str = "No"
+    /// The pictures that stood before it: files of the project, or `data:`.
+    pictures: Vec<str> = []
+}
+
+priv fn ask_plain(text: str) -> str {
+    let out = text.clone()
+    for (from, to) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"), ("&nbsp;", " "), ("&amp;", "&")] { out = std.text.replace(out, from, to) }
+    out
+}
+
+priv fn AskTag.get(t: AskTag, key: str) -> str {
+    for a in t.attrs { if a.0 == key { return a.1.clone() } }
+    ""
+}
+
+priv fn AskTag.has(t: AskTag, key: str) -> bool {
+    for a in t.attrs { if a.0 == key { return true } }
+    false
+}
+
+priv fn ask_space(b: u8) -> bool { b == 32 || b == 10 || b == 9 || b == 13 }
+
+/// The tags and the texts between them, in order; scripts and styles are left out.
+priv fn ask_tags(html: str) -> Vec<AskTag> {
+    let out: Vec<AskTag> = []
+    let k: u64 = 0
+    let n = html.len()
+    while k < n {
+        let open = place(html, "<", k) ?? n
+        if open > k { out.push(AskTag { name: "", text: ask_plain(html[k..open].clone()) }) }
+        if open >= n { break }
+        if html[open..n].starts_with("<!--") { k = (place(html, "-->", open) ?? n) + 3; continue }
+        let j = open + 1
+        let t = AskTag { name: "" }
+        if j < n && html.byte(j) == 47 { t.closing = true; j += 1 }
+        let from = j
+        while j < n && !ask_space(html.byte(j)) && html.byte(j) != 62 && html.byte(j) != 47 { j += 1 }
+        t.name = std.text.lower(html[from..j])
+        while j < n && html.byte(j) != 62 {
+            if ask_space(html.byte(j)) || html.byte(j) == 47 { j += 1; continue }
+            let a = j
+            while j < n && !ask_space(html.byte(j)) && html.byte(j) != 61 && html.byte(j) != 62 && html.byte(j) != 47 { j += 1 }
+            let key = std.text.lower(html[a..j])
+            let value: str = ""
+            if j < n && html.byte(j) == 61 {
+                j += 1
+                if j < n && (html.byte(j) == 34 || html.byte(j) == 39) {
+                    let end = place(html, if html.byte(j) == 34 { "\"" } else { "'" }, j + 1) ?? n
+                    value = ask_plain(html[j + 1..end].clone())
+                    j = std.num.min(end + 1, n)
+                } else {
+                    let v = j
+                    while j < n && !ask_space(html.byte(j)) && html.byte(j) != 62 { j += 1 }
+                    value = ask_plain(html[v..j].clone())
+                }
+            }
+            t.attrs.push((key, value))
+        }
+        k = std.num.min(j + 1, n)
+        if t.name == "script" || t.name == "style" {
+            if !t.closing { k = place(std.text.lower(html), "</${t.name}", k) ?? n }
+            continue
+        }
+        // A drawing is a picture: its words are not the form's.
+        if t.name == "svg" && !t.closing {
+            let end = place(std.text.lower(html), "</svg>", k) ?? n
+            let alt = t.get("aria-label")
+            if alt.is_empty() && place(html, "<title>", k) is .Some(a) && a < end && place(html, "</title>", a) is .Some(b) { alt = ask_plain(html[a + 7..b].clone()) }
+            out.push(AskTag { name: "img", attrs: [("alt", alt)] })
+            k = std.num.min(end + 6, n)
+            continue
+        }
+        out.push(t)
+    }
+    out
+}
+
+priv fn ask_add(mut fields: Vec<AskField>, f: AskField) -> u64 {
+    if f.kind == "radio" || f.kind == "checkbox" {
+        for k in 0..fields.len() {
+            if fields[k].name == f.name && (fields[k].kind == "radio" || fields[k].kind == "checkbox" || fields[k].kind == "many") {
+                if fields[k].kind == "checkbox" { fields[k].kind = "many" }
+                for o in f.options { fields[k].options.push(AskOption { value: o.value.clone(), label: o.label.clone(), on: o.on }) }
+                fields[k].required = fields[k].required || f.required
+                return k
+            }
+        }
+    }
+    fields.push(f.clone())
+    fields.len() - 1
+}
+
+/// The fields and cards of the first form, or of all the text if it has none.
+priv fn ask_parse(html: str) -> Vec<AskField> {
+    let tags = ask_tags(html)
+    let has_form = false
+    for t in tags { if t.name == "form" { has_form = true } }
+    let inside = !has_form
+    let fields: Vec<AskField> = []
+    let context: str = ""
+    let pictures: Vec<str> = []
+    let block: str = ""
+    let legend: str = ""
+    // An open label: its text, and the option or field it names.
+    let in_label = false
+    let label: str = ""
+    let labelled: Option<(u64, u64)> = .None
+    let labels: Vec<(str, str)> = []
+    let ids: Vec<(str, u64, u64)> = []
+    let label_for: str = ""
+    let in_legend = false
+    let option: Option<u64> = .None
+    let text_of: Option<u64> = .None
+    let many_select = false
+    let card: Option<AskField> = .None
+    let deck_yes: str = "Yes"
+    let deck_no: str = "No"
+    let pre = false
+    for t in tags {
+        if t.name == "form" { if has_form { if t.closing { break } else { inside = true } }; continue }
+        if !inside { continue }
+        if t.name.is_empty() {
+            let said = if pre { t.text.clone() } else { std.text.join([w.clone() for w in std.text.split(std.text.replace(std.text.replace(t.text, "\n", " "), "\t", " "), " ") if !w.is_empty()], " ") }
+            if std.text.trim(said).is_empty() { continue }
+            if option is .Some(k) { let last = fields[k].options.len() - 1; fields[k].options[last].label.push(said) }
+            else if text_of is .Some(k) { fields[k].value.push(t.text) }
+            else if card is .Some(_) { if card is .Some(c) { let grown = if c.label.is_empty() { said.clone() } else { "${c.label}\n$said" }; card = .Some(AskField { label: grown, name: c.name.clone(), kind: "card", yes: c.yes.clone(), no: c.no.clone() }) } }
+            else if in_label { if !label.is_empty() { label.push(" ") }; label.push(said) }
+            else if in_legend { legend.push(said) }
+            else { if !block.is_empty() { block.push(" ") }; block.push(said) }
+            continue
+        }
+        if t.closing {
+            match t.name {
+                "label" => {
+                    in_label = false
+                    if labelled is .Some((f, o)) {
+                        if fields[f].kind == "radio" || fields[f].kind == "checkbox" || fields[f].kind == "many" { if !label.is_empty() { fields[f].options[o].label = label.clone() } } else { fields[f].label = label.clone() }
+                    } else if !label_for.is_empty() { labels.push((label_for.clone(), label.clone())) }
+                    labelled = .None
+                },
+                "legend" => { in_legend = false },
+                "option" => { option = .None },
+                "select" => { option = .None },
+                "textarea" => { text_of = .None },
+                "fieldset" => { legend = "" },
+                "pre" => { pre = false },
+                "card" => {
+                    if card is .Some(c) { fields.push(AskField { name: c.name.clone(), kind: "card", label: c.label.clone(), yes: c.yes.clone(), no: c.no.clone(), context: context.clone(), pictures: pictures.clone() }); context = ""; pictures = [] }
+                    card = .None
+                },
+                _ => {},
+            }
+            if one_of(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "pre", "tr", "div", "table", "ul", "ol"], t.name) && !block.is_empty() { context.push("$block\n"); block = "" }
+            continue
+        }
+        match t.name {
+            "label" => { in_label = true; label = ""; labelled = .None; label_for = t.get("for") },
+            "legend" => { in_legend = true; legend = "" },
+            "pre" => { pre = true },
+            "booldeck" => { if !t.get("yes").is_empty() { deck_yes = t.get("yes") }; if !t.get("no").is_empty() { deck_no = t.get("no") } },
+            "card" => { card = .Some(AskField { name: t.get("name"), kind: "card", yes: if t.get("yes").is_empty() { deck_yes.clone() } else { t.get("yes") }, no: if t.get("no").is_empty() { deck_no.clone() } else { t.get("no") } }) },
+            "img" => {
+                if !t.get("src").is_empty() { pictures.push(t.get("src")) }
+                let alt = t.get("alt")
+                if in_label { label.push(alt) } else { block.push("[picture${if alt.is_empty() { "" } else { ": $alt" }}]") }
+            },
+            "option" => {
+                if fields.len() > 0 && !t.has("disabled") {
+                    let k = fields.len() - 1
+                    fields[k].options.push(AskOption { value: t.get("value"), label: "", on: t.has("selected") })
+                    option = .Some(k)
+                } else { option = .None }
+            },
+            "input" | "select" | "textarea" => {
+                let kind = if t.name == "input" { let k = std.text.lower(t.get("type")); if k.is_empty() { "text" } else { k } } else if t.name == "select" && t.has("multiple") { "many" } else { t.name.clone() }
+                let name = t.get("name")
+                if name.is_empty() || t.has("disabled") || card is .Some(_) || one_of(["submit", "button", "reset", "image", "file", "password"], kind) { continue }
+                if !block.is_empty() { context.push("$block\n"); block = "" }
+                many_select = t.name == "select"
+                let f = AskField {
+                    name: name.clone(), kind: kind.clone(), context: context.clone(),
+                    value: t.get("value"), required: t.has("required"), least: t.get("min"), most: t.get("max"),
+                    short: std.num.parse_u64(t.get("minlength")) ?? 0, long: std.num.parse_u64(t.get("maxlength")) ?? 0,
+                    pattern: t.get("pattern"),
+                    label: legend.clone(),
+                    pictures: pictures.clone(),
+                }
+                pictures = []
+                if (kind == "radio" || kind == "checkbox") && t.name == "input" {
+                    let value = if t.has("value") { t.get("value") } else { "on" }
+                    f.options.push(AskOption { value: value.clone(), label: value.clone(), on: t.has("checked") })
+                }
+                context = ""
+                let k = ask_add(mut fields, f)
+                let o = if fields[k].options.is_empty() { 0 } else { fields[k].options.len() - 1 }
+                if in_label { labelled = .Some((k, o)) }
+                if !t.get("id").is_empty() { ids.push((t.get("id"), k, o)) }
+                if t.name == "textarea" { text_of = .Some(k); fields[k].value = "" }
+            },
+            _ => {},
+        }
+    }
+    for l in labels {
+        for i in ids {
+            if i.0 != l.0 { continue }
+            let (f, o) = (i.1, i.2)
+            if fields[f].kind == "radio" || fields[f].kind == "checkbox" || fields[f].kind == "many" { fields[f].options[o].label = l.1.clone() } else { fields[f].label = l.1.clone() }
+        }
+    }
+    // An option without a value stands for its words.
+    for k in 0..fields.len() {
+        for o in 0..fields[k].options.len() {
+            if fields[k].options[o].value.is_empty() { fields[k].options[o].value = fields[k].options[o].label.clone() }
+            if fields[k].options[o].label.is_empty() { fields[k].options[o].label = fields[k].options[o].value.clone() }
+        }
+        // A select without a chosen option shows its first.
+        if fields[k].kind == "select" && !fields[k].options.is_empty() {
+            let any = false
+            for o in fields[k].options { if o.on { any = true } }
+            if !any { fields[k].options[0].on = true }
+        }
+    }
+    fields
+}
+
+priv fn ask_title(f: AskField) -> str {
+    if !f.label.is_empty() { return f.label.clone() }
+    let lines = [l.clone() for l in std.text.split(std.text.trim(f.context), "\n") if !l.is_empty()]
+    if lines.is_empty() { f.name.clone() } else { lines[lines.len() - 1].clone() }
+}
+
+/// Whether a radio or checkbox group gets a free answer beside its options.
+priv fn ask_other(f: AskField) -> bool {
+    if !(f.kind == "radio" || f.kind == "many") || f.options.len() < 2 { return false }
+    for o in f.options { if std.text.lower(o.label).starts_with("other") { return false } }
+    true
+}
+
+/// What is wrong with a value, if anything is.
+priv fn ask_wrong(f: AskField, said: str) -> Option<str> {
+    if said.is_empty() { return if f.required { .Some("an answer is needed") } else { .None } }
+    if f.kind == "number" || f.kind == "range" {
+        let n = std.num.parse_f64(said) ?? return .Some("give a number")
+        if !f.least.is_empty() && n < (std.num.parse_f64(f.least) ?? n) { return .Some("at least ${f.least}") }
+        if !f.most.is_empty() && n > (std.num.parse_f64(f.most) ?? n) { return .Some("at most ${f.most}") }
+    } else if f.kind == "date" {
+        if !f.least.is_empty() && said < f.least { return .Some("not before ${f.least}") }
+        if !f.most.is_empty() && said > f.most { return .Some("not after ${f.most}") }
+    }
+    if f.short > 0 && std.text.char_count(said) < f.short { return .Some("at least ${f.short} characters") }
+    if f.long > 0 && std.text.char_count(said) > f.long { return .Some("at most ${f.long} characters") }
+    if !f.pattern.is_empty() {
+        let parsed = regex.parse_runtime("^(${f.pattern})$") ?? return .None
+        let rule = regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime }) ?? return .None
+        if !regex.is_match(rule, said) { return .Some("it must fit ${f.pattern}") }
+    }
+    .None
+}
+
+/// The value the form holds before the person says anything, as JSON; empty
+/// for a field that is then left out.
+priv fn ask_preset(f: AskField) -> str {
+    let on: Vec<str> = [std.json.encode(o.value) for o in f.options if o.on]
+    match f.kind {
+        "radio" | "select" | "checkbox" => if on.is_empty() { "" } else { on[0].clone() },
+        "many" => if on.is_empty() { "" } else { "[${std.text.join(on, ",")}]" },
+        "card" => "",
+        "number" | "range" => if (try std.num.parse_f64(f.value)) is .Ok(_) { f.value.clone() } else { "" },
+        _ => if f.value.is_empty() && f.kind != "hidden" { "" } else { std.json.encode(f.value) },
+    }
+}
+
+/// The options a person's words name: numbers or labels, with commas between.
+priv fn ask_picked(f: AskField, said: str) -> (Vec<str>, Vec<str>) {
+    let found: Vec<str> = []
+    let rest: Vec<str> = []
+    let parts: Vec<str> = if f.kind == "many" { [x.clone() for x in std.text.split(said, ",")] } else { [said.clone()] }
+    for p in parts {
+        let one = std.text.trim(p).clone()
+        if one.is_empty() { continue }
+        let hit: Option<str> = .None
+        for k in 0..f.options.len() {
+            if std.text.lower(f.options[k].label) == std.text.lower(one) || f.options[k].value == one || (std.num.parse_u64(one) ?? 0) == k + 1 { hit = .Some(f.options[k].value.clone()); break }
+        }
+        match hit { .Some(v) => found.push(v), .None => rest.push(one) }
+    }
+    (found, rest)
+}
+
+priv struct AskTimed { said: str, late: bool = false }
+
+/// What the person added to an answer: `-- words` after it, or `?3 -- words`
+/// about an option without choosing it.
+@derive(std.Json)
+priv struct AskNote { name: str, option: str, value: str = "", unchosen: bool = false, text: str }
+
+/// An answer and the note after it.
+priv fn ask_noted(said: str) -> (str, str) {
+    match place(said, " -- ", 0) { .Some(at) => (std.text.trim(said[0..at]).clone(), std.text.trim(said[at + 4..said.len()]).clone()), .None => (said.clone(), "") }
+}
+
+priv fn ask_one(text: str, choices: Vec<str>, quiet: bool, wait: u64, lines: Vec<str> = []) -> AskTimed needs { Person, std.sys.Clock } fails { Failed } {
+    let before = std.sys.Clock.wall().ns
+    let said = Person.ask(Ask { kind: "ask", text: text.clone(), choices: choices.clone(), quiet, wait, lines: lines.clone() }) ?? fail Failed { why: "Ask tool requires interactive mode, or the person cancelled it" }
+    AskTimed { said: std.text.trim(said).clone(), late: said.is_empty() && wait > 0 && std.sys.Clock.wall().ns - before >= wait.to_i64() * 1_000_000_000 }
+}
+
+/// Asks for one field until what is said fits it. The second value says that
+/// the time ran out, so that the rest keeps what it holds.
+priv fn ask_field(f: AskField, quiet: bool, wait: u64, drawn: Vec<str>, mut notes: Vec<AskNote>) -> (str, bool) needs { Person, std.sys.Clock } fails { Failed } {
+    let head = "${if f.context.is_empty() { "" } else { "${std.text.trim_matches(f.context, "\n")}\n\n" }}${ask_title(f)}"
+    let choosing = one_of(["radio", "select", "many", "checkbox"], f.kind)
+    let wrong: str = ""
+    let again: u64 = 0
+    let tried: u64 = 0
+    while tried < 3 + again && tried < 20 {
+        tried += 1
+        let text = if wrong.is_empty() { head.clone() } else { "$wrong. ${ask_title(f)}" }
+        if f.kind == "card" {
+            let t = ask_one("$text\nA note: add ` -- words`.", [f.yes.clone(), f.no.clone(), "Skip"], quiet, wait, drawn)?
+            if t.late { return ("", true) }
+            let (said, note) = ask_noted(t.said)
+            let side = if said == f.yes || said == "1" { f.yes.clone() } else if said == f.no || said == "2" { f.no.clone() } else { "Skip" }
+            let value = if side == f.yes { "true" } else if side == f.no { "false" } else { "" }
+            if !note.is_empty() { notes.push(AskNote { name: f.name.clone(), option: side, value: value.clone(), text: note }) }
+            return (value.clone(), false)
+        }
+        if f.kind == "checkbox" {
+            let t = ask_one("$text\n${f.options[0].label}?${if f.options[0].on { " (default: yes)" } else { "" }}", ["yes", "no"], quiet, wait, drawn)?
+            if t.late { return (ask_preset(f), true) }
+            let yes = if t.said.is_empty() { f.options[0].on } else { std.text.lower(t.said) == "yes" }
+            if !yes && f.required { wrong = "it has to be checked"; continue }
+            return (if yes { std.json.encode(f.options[0].value) } else { "" }, false)
+        }
+        if choosing {
+            let on: Vec<str> = [o.label.clone() for o in f.options if o.on]
+            let labels: Vec<str> = [o.label.clone() for o in f.options]
+            if ask_other(f) { labels.push("Other (type your own)") }
+            let how = "\nA note: add ` -- words`; `?2 -- words` notes option 2 without choosing it.${if f.kind == "many" { "\nSeveral: their numbers with commas between." } else { "" }}${if on.is_empty() { "" } else { " (default: ${std.text.join(on, ", ")})" }}"
+            let t = ask_one("$text$how", labels, quiet, wait, drawn)?
+            if t.late { return (ask_preset(f), true) }
+            let (said, note) = ask_noted(t.said)
+            if said.starts_with("?") && !note.is_empty() {
+                let k: u64 = std.num.parse_u64(said[1..said.len()]) ?? 0
+                if k >= 1 && k <= f.options.len() { notes.push(AskNote { name: f.name.clone(), option: f.options[k - 1].label.clone(), unchosen: true, text: note }) }
+                wrong = "Noted. Now the answer"
+                again += 1
+                continue
+            }
+            if said.is_empty() {
+                if f.required && on.is_empty() { wrong = "an answer is needed"; continue }
+                return (ask_preset(f), false)
+            }
+            let (found, rest) = ask_picked(f, said)
+            if rest.len() > 0 {
+                if !ask_other(f) { wrong = "choose among the options"; continue }
+                let own = std.text.join(rest, ", ")
+                if own == "Other (type your own)" || (std.num.parse_u64(own) ?? 0) == f.options.len() + 1 {
+                    let more = ask_one("${ask_title(f)}: your own words", [], quiet, wait)?
+                    if more.late { return (ask_preset(f), true) }
+                    own = more.said.clone()
+                }
+                if !own.is_empty() { found.push(own) }
+            }
+            if found.is_empty() { if f.required { wrong = "an answer is needed"; continue }; return ("", false) }
+            if !note.is_empty() {
+                let label = found[found.len() - 1].clone()
+                for o in f.options { if o.value == found[found.len() - 1] { label = o.label.clone() } }
+                notes.push(AskNote { name: f.name.clone(), option: label, value: found[found.len() - 1].clone(), text: note })
+            }
+            if f.kind == "many" { let all: Vec<str> = [std.json.encode(x) for x in found]; return ("[${std.text.join(all, ",")}]", false) }
+            return (std.json.encode(found[0]), false)
+        }
+        let t = ask_one(if f.value.is_empty() { text } else { "$text (default: ${f.value})" }, [], quiet, wait, drawn)?
+        if t.late { return (ask_preset(f), true) }
+        let said = if t.said.is_empty() { f.value.clone() } else { t.said.clone() }
+        if ask_wrong(f, said) is .Some(why) { wrong = why; continue }
+        if said.is_empty() { return ("", false) }
+        return (if f.kind == "number" || f.kind == "range" { said } else { std.json.encode(said) }, false)
+    }
+    fail Failed { why: "no valid answer for ${f.name} after three tries: $wrong" }
+}
+
+/// The form as the schema an editor that shows forms understands.
+priv fn ask_schema(fields: [AskField]) -> str {
+    let all: Vec<str> = []
+    let needed: Vec<str> = []
+    for f in fields {
+        if f.kind == "hidden" { continue }
+        let values: Vec<str> = [std.json.encode(o.value) for o in f.options]
+        let shape = match f.kind {
+            "radio" | "select" => "\"type\":\"string\",\"enum\":[${std.text.join(values, ",")}]",
+            "many" => "\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[${std.text.join(values, ",")}]}",
+            "checkbox" | "card" => "\"type\":\"boolean\"",
+            "number" | "range" => "\"type\":\"number\"",
+            _ => "\"type\":\"string\"",
+        }
+        all.push("${std.json.encode(f.name)}:{$shape,\"title\":${std.json.encode(ask_title(f))}}")
+        if ask_other(f) { all.push("${std.json.encode("${f.name}_other")}:{\"type\":\"string\",\"title\":\"Other\"}") }
+        if f.required { needed.push(std.json.encode(f.name)) }
+    }
+    "{\"type\":\"object\",\"properties\":{${std.text.join(all, ",")}},\"required\":[${std.text.join(needed, ",")}]}"
+}
+
+/// What an editor sent back for one field, in our form of it.
+priv fn ask_from_editor(f: AskField, content: std.json.Value) -> str {
+    if f.kind == "hidden" { return ask_preset(f) }
+    let got = content.get(f.name) ?? std.json.Value.Null
+    let own = text_at(content, "${f.name}_other")
+    if f.kind == "checkbox" { return if got.as_bool() == .Some(true) { std.json.encode(f.options[0].value) } else { "" } }
+    if f.kind == "many" {
+        let all: Vec<str> = [x.encode() for x in parts_of(got)]
+        if !own.is_empty() { all.push(std.json.encode(own)) }
+        return if all.is_empty() { "" } else { "[${std.text.join(all, ",")}]" }
+    }
+    if f.kind == "radio" && !own.is_empty() { return std.json.encode(own) }
+    if got is .Null { "" } else { got.encode() }
+}
+
+/// The answers as indented JSON, one member for each field that has one.
+priv fn ask_indented(answers: [(str, str)]) -> str {
+    let all: Vec<str> = []
+    for a in answers {
+        if a.1.is_empty() { continue }
+        let value = a.1.clone()
+        if value.starts_with("[") {
+            let items: Vec<str> = [x.encode() for x in parts_of(std.json.Value.parse(value) ?? std.json.Value.Null)]
+            value = "[\n    ${std.text.join(items, ",\n    ")}\n  ]"
+        }
+        all.push("  ${std.json.encode(a.0)}: $value")
+    }
+    if all.is_empty() { "{}" } else { "{\n${std.text.join(all, ",\n")}\n}" }
+}
+
+/// A deck holds cards alone, each with a name of its own.
+priv fn ask_bad_deck(html: str, fields: [AskField]) -> Option<str> {
+    let cards: u64 = 0
+    let nameless: u64 = 0
+    for t in ask_tags(html) { if t.name == "card" && !t.closing { cards += 1; if t.get("name").is_empty() { nameless += 1 } } }
+    if cards == 0 { return .None }
+    if nameless > 0 { return .Some("every <card> of a <booldeck> needs a `name`") }
+    let seen: Vec<str> = []
+    for f in fields {
+        if f.kind != "card" && f.kind != "hidden" { return .Some("a <booldeck> form holds only cards; `${f.name}` belongs in a form of its own") }
+        if seen.contains(f.name) { return .Some("two cards are both named `${f.name}`") }
+        seen.push(f.name.clone())
+    }
+    .None
+}
+
+/// `ask` with `html`: the person fills in the form.
+pub fn Shop.ask_form(s: Shop, html: str, quiet: bool, wait: u64) -> str needs { Machine } fails { Failed } {
+    let fields = ask_parse(html)
+    let named = false
+    for f in fields { if f.kind != "hidden" { named = true } }
+    if !named { fail Failed { why: "the form has no control with a `name`, so there is nothing to answer" } }
+    if ask_bad_deck(html, fields) is .Some(why) { fail Failed { why } }
+    let answers: Vec<(str, str)> = []
+    let first = fields[0].context.clone()
+    let title: str = if first.is_empty() { "A form to fill in" } else { std.text.trim(first).clone() }
+    // A terminal gets the screen's state beside the schema, and the pictures.
+    let drawn: Vec<str> = []
+    for f in fields {
+        let seen = s.ask_drawn(f.pictures)?
+        if !seen.is_empty() { drawn.push(ask_title(f)); for l in seen { drawn.push(l.clone()) } }
+    }
+    let shown = ask_begun(fields)
+    let notes: Vec<AskNote> = []
+    let late = false
+    let screened = false
+    let whole: Option<str> = .None
+    while true {
+        whole = Person.ask(Ask { kind: "form", text: title.clone(), choices: [ask_schema(fields), std.json.encode(shown)], quiet, wait, lines: drawn.clone() })
+        let said = whole ?? ""
+        if !said.starts_with(ASK_SCREEN) { break }
+        screened = true
+        drawn = []
+        shown = std.json.decode<AskShown>(said[ASK_SCREEN.len()..said.len()]) ?? fail Failed { why: "Ask tool was cancelled by the user" }
+        if shown.did == "paste" {
+            match (try s.clipboard_picture()) { .Ok(path) => shown.pasted = path.clone(), .Err(e) => shown.told = e.why.clone() }
+            shown.did = ""
+            continue
+        }
+        break
+    }
+    if screened {
+        if shown.did == "stop" { fail Failed { why: "Ask tool was cancelled by the user" } }
+        late = shown.did == "late"
+        for i in 0..fields.len() { answers.push((fields[i].name.clone(), ask_value(fields[i], shown.state[i]))) }
+        notes = ask_notes(shown)
+    } else if whole is .Some(said) && !said.is_empty() {
+        // Nothing back means there is no editor that shows forms.
+        let v = std.json.Value.parse(said) ?? fail Failed { why: "Ask tool was cancelled by the user" }
+        for f in fields { answers.push((f.name.clone(), ask_from_editor(f, v))) }
+    } else {
+        for f in fields {
+            if f.kind == "hidden" || late { answers.push((f.name.clone(), ask_preset(f))); continue }
+            let (value, out) = ask_field(f, quiet, wait, s.ask_drawn(f.pictures)?, mut notes)?
+            late = out
+            answers.push((f.name.clone(), value))
+        }
+    }
+    let noted: Vec<str> = ["- ${n.name} / ${n.option}${if n.unchosen { " (not chosen)" } else { "" }}: ${n.text}" for n in notes]
+    s.ask_pictured("${if late { "No answer before the timeout; submitted the form's current values:" } else { "User answers:" }}\n${ask_indented(answers)}${if noted.is_empty() { "" } else { "\nOption notes:\n${std.text.join(noted, "\n")}" }}", shown.pictures)?
+}
+
+priv const ASK_MOST_PICTURE: u64 = 10_485_760
+
+/// The pictures as this terminal draws them: kitty or iTerm sequences. None
+/// where it draws none; a remote address is not fetched.
+priv fn Shop.ask_drawn(s: Shop, pictures: [str]) -> Vec<str> needs { Machine } fails { Failed } {
+    let out: Vec<str> = []
+    if pictures.is_empty() { return out }
+    let kind = graphics_kind()
+    if kind.is_empty() { return out }
+    for src in pictures {
+        let data: str = ""
+        if src.starts_with("data:image/") {
+            data = match place(src, ";base64,", 0) { .Some(at) => src[at + 8..src.len()].clone(), .None => "" }
+        } else if !src.contains("://") {
+            // Read inside the walls, as the model's own reading is.
+            let ran = s.run(["/bin/bash", "-c", "exec base64 < ${shell_line([src.clone()])}"], 10)?
+            if ran.code == 0 { data = std.text.replace(std.text.trim(ran.text), "\n", "") }
+        }
+        if data.is_empty() || data.len() > ASK_MOST_PICTURE { continue }
+        if kind == "iterm" { out.push(iterm_picture(data, "height=12")) } else if data.starts_with("iVBOR") { out.push(kitty_picture(data, "r=12,")) }
+    }
+    out
+}

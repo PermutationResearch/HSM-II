@@ -1,0 +1,15 @@
+namespace look
+
+test "a sheet dropped near an edge names that side" {
+    assert plane_drop_target(2, 10, 80, 24) == "left"
+    assert plane_drop_target(78, 10, 80, 24) == "right"
+    assert plane_drop_target(40, 12, 80, 24) == "swap"
+    assert plane_drop_target(-1, 0, 80, 24) == ""
+}
+
+test "picture-in-picture sits in the named corner and subagents get titles" {
+    let pip = plane_pip_place("se", 90, 30)
+    assert pip.x + pip.w < 90 && pip.y + pip.h < 30
+    assert plane_subagent_title("review", "lint") == "review / lint"
+    assert plane_split_subagents([("tool", "grep"), ("subagent", "lint")]).len() == 1u64
+}

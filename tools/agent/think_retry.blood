@@ -1,0 +1,112 @@
+namespace agent
+
+// Trying again, and going on with another model (retry.*).
+
+/// A quota or rate limit, which waiting or another account may lift.
+pub fn usage_limit(why: str) -> bool {
+    let w = std.text.lower(why)
+    for x in ["error: 429", "rate limit", "rate_limit", "quota", "usage limit", "too many requests", "insufficient", "credit balance", "spend cap"] { if w.contains(x) { return true } }
+    false
+}
+
+/// A failure that may pass: the server is busy, broken or out of reach.
+pub fn passing(why: str) -> bool {
+    let w = std.text.lower(why)
+    // A refusal of who asks, or of what is asked, stays one.
+    for x in ["error: 400", "error: 401", "error: 403"] { if w.contains(x) { return false } }
+    for x in ["error: 408", "error: 500", "error: 502", "error: 503", "error: 504", "error: 520", "error: 522", "error: 524", "error: 529", "overloaded", "high demand", "service unavailable", "internal server error", "server_error", "connection reset", "socket hang up", "timed out", "stream_incomplete", "retry your request"] { if w.contains(x) { return true } }
+    // What curl says when the way there broke.
+    for x in ["curl: (5)", "curl: (6)", "curl: (7)", "curl: (18)", "curl: (28)", "curl: (35)", "curl: (52)", "curl: (55)", "curl: (56)", "curl: (92)"] { if w.contains(x) { return true } }
+    usage_limit(why)
+}
+
+/// The wait the server asks for in its answer's head, in milliseconds.
+pub fn asked_wait(headers: str) -> Option<u64> {
+    let seconds: Option<u64> = .None
+    for line in std.text.lines(headers) {
+        let at = std.text.find(line, ":") ?? continue
+        let name = std.text.lower(std.text.trim(line[0..at]))
+        if name != "retry-after" && name != "retry-after-ms" { continue }
+        let n = std.num.parse_f64(std.text.trim(line[at + 1..line.len()])) ?? continue
+        if name == "retry-after-ms" { return .Some(n.to_u64()) }
+        seconds = .Some((n * 1000.0).to_u64())
+    }
+    seconds
+}
+
+/// Doubles from `retry.base_delay_ms` up to eight seconds, then spread over
+/// the last quarter, so that many do not come back at once.
+pub fn backoff(base: u64, attempt: u64) -> u64 needs { std.sys.Clock } {
+    let ms = base
+    for _ in 1..attempt { if ms >= 8_000 { break }; ms = ms * 2 }
+    ms = std.num.min(ms, 8_000)
+    let spread = ms / 4
+    ms - spread + (std.sys.Clock.wall().ns % 1_000_000).to_u64() % (spread + 1)
+}
+
+/// Whether this failure may move the talk to another model (retry.fallback_on).
+pub fn Retrying.walks(r: Retrying, why: str) -> bool {
+    // `retry.usage_reserve_policy: fail-closed` refuses, and nothing stands in.
+    if !r.models || why.ends_with(FAIL_CLOSED) { return false }
+    match r.when { "usage-limit" => usage_limit(why), "except-usage-limit" => !usage_limit(why), _ => true }
+}
+
+/// A model that stays for good, such as after a handoff or a promotion.
+pub fn Mind.stay_on(m: Mind, model: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "fallen"), std.json.encode(Fallen { model: model.clone(), until: 9_000_000_000_000_000_000 }))
+}
+
+/// The models that may stand in for `named`, which is `whole` as
+/// PROVIDER/MODEL: from the chain of that name, else of the provider, else of
+/// `default`.
+pub fn stand_ins(chains: std.json.Value, named: str, whole: str, roles: [str]) -> Vec<str> {
+    let provider = whole[0..std.text.find(whole, "/") ?? 0].clone()
+    let model = whole[std.num.min(provider.len() + 1, whole.len())..whole.len()].clone()
+    let keys: Vec<str> = [named.clone(), whole.clone()]
+    for r in roles { keys.push(r.clone()) }
+    for k in ["$provider/*", "default"] { keys.push(k.clone()) }
+    for key in keys {
+        let list = dig(chains, [key.clone()])
+        if list is .Null { continue }
+        let out: Vec<str> = []
+        for x in parts_of(list) {
+            let word = x.as_str() ?? continue
+            // `other/*` is this model at another provider.
+            let next = if word.ends_with("/*") { "${word[0..word.len() - 1]}$model" } else { word }
+            if next != named && next != whole && !out.contains(next) { out.push(next) }
+        }
+        return out
+    }
+    []
+}
+
+@derive(std.Json)
+priv struct Fallen { model: str = "", until: i64 = 0 }
+
+priv const COOLING: i64 = 300_000_000_000
+
+/// Keeps the model that stood in, for the turns to come: until the first one
+/// has cooled down, or for good with `retry.fallback_revert: never`.
+pub fn Mind.fell_to(m: Mind, model: str, wait_ms: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let until = if m.how.retry.back == "never" { 9_000_000_000_000_000_000 } else if wait_ms > 0 { std.sys.Clock.wall().ns + wait_ms.to_i64() * 1_000_000 } else { std.sys.Clock.wall().ns + COOLING }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "fallen"), std.json.encode(Fallen { model: model.clone(), until }))
+}
+
+/// The model that still stands in from an earlier turn.
+pub fn Mind.fallen(m: Mind) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let path = std.path.join(m.desk, "fallen")
+    let f = std.json.decode<Fallen>(std.sys.Fs.read_text(path) ?? return .None) ?? return .None
+    if f.until > std.sys.Clock.wall().ns { return .Some(f.model.clone()) }
+    let _ = try std.sys.Fs.remove(path)
+    .None
+}
+
+/// Waits before the next try, unless the person stops it.
+pub fn pause_ms(ms: u64) -> bool needs { std.sys.Clock, Halt } {
+    let until = std.sys.Clock.wall().ns + ms.to_i64() * 1_000_000
+    while std.sys.Clock.wall().ns < until {
+        if Halt.asked() { return false }
+        std.sys.Clock.sleep(std.time.millis(std.num.min(ms, 50).to_i64()))
+    }
+    !Halt.asked()
+}

@@ -1,0 +1,206 @@
+/// The syntaxes that come with look, written as Sublime writes them. One in
+/// ~/.config/look/syntaxes wins over these for the same file name ending.
+namespace look
+
+priv const RUST: str = r##"
+name: Rust
+file_extensions: [rs, blood]
+contexts:
+  main:
+    - match: '//.*'
+      scope: comment.line
+    - match: '/\*'
+      scope: comment.block
+      push:
+        - meta_scope: comment.block
+        - match: '\*/'
+          scope: comment.block
+          pop: true
+    - match: '"'
+      scope: string.quoted
+      push:
+        - meta_scope: string.quoted
+        - match: '\\.'
+          scope: constant.character.escape
+        - match: '"'
+          scope: string.quoted
+          pop: true
+    - match: "'(\\\\.|[^'\\\\])'"
+      scope: string.quoted
+    - match: '\b(fn|struct|enum|trait|impl|type|const|static|let|mut|pub|priv|use|mod|namespace|bundle|effect)\b\s*([A-Za-z_][A-Za-z0-9_]*)?'
+      captures:
+        1: storage.type
+        2: entity.name
+    - match: '\b(if|else|match|for|while|loop|return|break|continue|where|in|as|ref|move|unsafe|async|await|needs|fails|try|catch|fail|provide|view)\b'
+      scope: keyword.control
+    - match: '\b(true|false|None|Some|Ok|Err|self|Self)\b'
+      scope: constant.language
+    - match: '\b[0-9][0-9_]*(\.[0-9]+)?([iu](8|16|32|64|128|size)|f32|f64)?\b'
+      scope: constant.numeric
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)!?(?=\()'
+      scope: variable.function
+"##
+
+priv const PYTHON: str = r##"
+name: Python
+file_extensions: [py, pyi]
+contexts:
+  main:
+    - match: '#.*'
+      scope: comment.line
+    - match: '"""'
+      push:
+        - meta_scope: string.quoted
+        - match: '"""'
+          scope: string.quoted
+          pop: true
+    - match: '"([^"\\]|\\.)*"'
+      scope: string.quoted
+    - match: "'([^'\\\\]|\\\\.)*'"
+      scope: string.quoted
+    - match: '\b(def|class)\b\s*([A-Za-z_][A-Za-z0-9_]*)?'
+      captures:
+        1: storage.type
+        2: entity.name
+    - match: '\b(if|elif|else|for|while|return|yield|break|continue|import|from|as|with|try|except|finally|raise|in|is|not|and|or|lambda|pass|global|nonlocal|assert|async|await|del)\b'
+      scope: keyword.control
+    - match: '\b(True|False|None|self)\b'
+      scope: constant.language
+    - match: '\b[0-9][0-9_]*(\.[0-9]+)?\b'
+      scope: constant.numeric
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)(?=\()'
+      scope: variable.function
+"##
+
+priv const JAVASCRIPT: str = r##"
+name: JavaScript
+file_extensions: [js, mjs, cjs, jsx, ts, tsx]
+contexts:
+  main:
+    - match: '//.*'
+      scope: comment.line
+    - match: '/\*'
+      push:
+        - meta_scope: comment.block
+        - match: '\*/'
+          scope: comment.block
+          pop: true
+    - match: '"([^"\\]|\\.)*"'
+      scope: string.quoted
+    - match: "'([^'\\\\]|\\\\.)*'"
+      scope: string.quoted
+    - match: '`'
+      push:
+        - meta_scope: string.template
+        - match: '`'
+          scope: string.template
+          pop: true
+    - match: '\b(function|class|const|let|var|interface|type|enum)\b\s*([A-Za-z_$][A-Za-z0-9_$]*)?'
+      captures:
+        1: storage.type
+        2: entity.name
+    - match: '\b(if|else|for|while|do|return|break|continue|switch|case|default|new|delete|typeof|instanceof|in|of|try|catch|finally|throw|import|export|from|as|extends|implements|async|await|yield)\b'
+      scope: keyword.control
+    - match: '\b(true|false|null|undefined|this|super)\b'
+      scope: constant.language
+    - match: '\b[0-9][0-9_]*(\.[0-9]+)?\b'
+      scope: constant.numeric
+    - match: '\b([A-Za-z_$][A-Za-z0-9_$]*)(?=\()'
+      scope: variable.function
+"##
+
+priv const SHELL: str = r##"
+name: Shell
+file_extensions: [sh, bash, zsh, fish]
+contexts:
+  main:
+    - match: '(^|\s)#.*'
+      scope: comment.line
+    - match: '"'
+      push:
+        - meta_scope: string.quoted
+        - match: '\\.'
+          scope: constant.character.escape
+        - match: '"'
+          scope: string.quoted
+          pop: true
+    - match: "'[^']*'"
+      scope: string.quoted
+    - match: '\b(if|then|elif|else|fi|for|while|until|do|done|case|esac|in|function|return|break|continue|local|export|set|end)\b'
+      scope: keyword.control
+    - match: '\$\{?[A-Za-z_0-9#@?*!$-]+\}?'
+      scope: variable.other
+"##
+
+priv const C: str = r##"
+name: C
+file_extensions: [c, h, m, cc, cpp, hpp, go, java, swift]
+contexts:
+  main:
+    - match: '//.*'
+      scope: comment.line
+    - match: '/\*'
+      push:
+        - meta_scope: comment.block
+        - match: '\*/'
+          scope: comment.block
+          pop: true
+    - match: '"([^"\\]|\\.)*"'
+      scope: string.quoted
+    - match: '^\s*#\s*[a-z]+'
+      scope: keyword.control
+    - match: '\b(if|else|for|while|do|return|break|continue|switch|case|default|goto|sizeof|func|package|import|defer|go|chan|select|guard)\b'
+      scope: keyword.control
+    - match: '\b(int|char|void|float|double|long|short|unsigned|signed|struct|union|enum|typedef|static|const|extern|class|public|private|protected|var|let|bool|string)\b'
+      scope: storage.type
+    - match: '\b[0-9][0-9_]*(\.[0-9]+)?\b'
+      scope: constant.numeric
+"##
+
+priv const DATA: str = r##"
+name: Data
+file_extensions: [json, jsonl, toml, yaml, yml, ini, sublime-syntax]
+contexts:
+  main:
+    - match: '(^|\s)#.*'
+      scope: comment.line
+    - match: '"([^"\\]|\\.)*"(?=\s*:)'
+      scope: entity.name.tag
+    - match: '^\s*-?\s*([A-Za-z0-9_.-]+)\s*(?=[:=])'
+      captures:
+        1: entity.name.tag
+    - match: '^\s*\[.*\]\s*$'
+      scope: markup.heading
+    - match: '"([^"\\]|\\.)*"'
+      scope: string.quoted
+    - match: "'[^']*'"
+      scope: string.quoted
+    - match: '\b(true|false|null)\b'
+      scope: constant.language
+    - match: '-?\b[0-9]+(\.[0-9]+)?\b'
+      scope: constant.numeric
+"##
+
+priv const MARKDOWN: str = r##"
+name: Markdown
+file_extensions: [md, markdown]
+contexts:
+  main:
+    - match: '^```.*'
+      scope: markup.raw
+      push:
+        - meta_scope: markup.raw
+        - match: '^```\s*$'
+          scope: markup.raw
+          pop: true
+    - match: '^#{1,6} .*'
+      scope: markup.heading
+    - match: '\*\*[^*]+\*\*'
+      scope: markup.bold
+    - match: '\*[^*]+\*'
+      scope: markup.italic
+    - match: '`[^`]+`'
+      scope: markup.raw
+    - match: '\[\[[^\]]*\]\]|\[[^\]]*\]\([^)]*\)'
+      scope: markup.underline.link
+"##

@@ -1,0 +1,103 @@
+namespace checkout
+
+// `--take` from a version of the source, as `ovnfs` has it, and the contents
+// of Git LFS files that a version names only by a pointer.
+
+/// What `--take` was given: a file or folder to copy, or a version of a path.
+pub struct Take {
+    /// For a version: `.` the files, empty the index, else a revision.
+    pub source: str
+    pub path: str
+    pub version: bool
+}
+
+/// `SRC:PATH`. SRC is a version if it is `.`, empty or a revision, and no file
+/// or folder of that name is here.
+pub fn take_of(folder_of: str, given: str) -> Take needs { Disk } fails { Refused } {
+    let parts = std.text.split(given, ":")
+    if parts.len() < 2 { fail Refused { why: "--take is SRC:PATH, not $given" } }
+    let path = inside_path(parts[parts.len() - 1], "--take")?
+    let source = given[0..given.len() - parts[parts.len() - 1].len() - 1].clone()
+    if source.is_empty() || source == "." { return Take { source, path, version: true } }
+    if kind_of(source).is_some() {
+        let found = try std.sys.Fs.resolve(source)
+        if found is .Ok(full) { return Take { source: full.clone(), path, version: false } }
+    }
+    if ask(folder_of, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$source^{commit}"])?.is_none() { fail Refused { why: "--take $given: there is no $source" } }
+    Take { source, path, version: true }
+}
+
+/// Replaces `take.path` of the checkout with that version of it.
+pub fn Places.take_version(p: Places, r: Record, from: Repo, take: Take) needs { Disk } fails { Refused } {
+    let path = take.path.clone()
+    if class_of(r.rules, path, false) == "hidden" { fail Refused { why: "--take cannot bring $path" } }
+    let to = std.path.join(r.path, path)
+    if kind_of(to) is .Some(_) { remove_under(to)? }
+    if take.source == "." {
+        let real = std.path.join(r.source, path)
+        if kind_of(real).is_none() { fail Refused { why: "--take .:$path: there is no $path" } }
+        folder(std.path.parent(to) ?? r.path)?
+        clone(real, to)?
+        hide(r, path)?
+        return
+    }
+    let index = std.path.join(from.store, "take.index")
+    defer { let _ = try std.sys.Fs.remove(index) }
+    let repo = Repo { store: from.store.clone(), tree: r.path.clone(), index: index.clone() }
+    if take.source.is_empty() {
+        let theirs = ask(r.source, ["rev-parse", "--path-format=absolute", "--git-path", "index"])? ?? fail Refused { why: "cannot read the repository in ${r.source}" }
+        clone(std.text.trim(theirs), index)?
+    } else {
+        // Named as the folder's repository has it; our store has no HEAD of its own.
+        let id = ask(r.source, ["rev-parse", "--verify", "--quiet", "--end-of-options", "${take.source}^{commit}"])? ?? fail Refused { why: "--take: there is no ${take.source}" }
+        repo.git(["read-tree", std.text.trim(id)])?
+    }
+    let files = items(repo.git(["ls-files", "-z", "--", path.clone()])?)
+    let wanted = [f.clone() for f in files if !is_secret(f) && class_of(r.rules, f, false) != "hidden"]
+    if wanted.is_empty() {
+        let what = if take.source.is_empty() { "the index" } else { take.source.clone() }
+        fail Refused { why: "--take: there is no $path in $what" }
+    }
+    repo.feed(["checkout-index", "-f", "-z", "--stdin"], wanted)?
+    pointers(r.source, r.path, wanted)?
+}
+
+priv fn remove_under(path: str) needs { Disk } fails { Refused } {
+    let gone = if kind_of(path) is .Some(.Dir) { try std.sys.Fs.remove_tree(path) } else { try std.sys.Fs.remove(path) }
+    if gone is .Err(e) { fail Refused { why: "cannot replace $path: ${e.kind.message()}" } }
+}
+
+/// Where the repository of `source` keeps the contents of its LFS files.
+pub fn lfs_objects(source: str) -> Option<str> needs { Disk } fails { Refused } {
+    let common = ask(source, ["rev-parse", "--path-format=absolute", "--git-common-dir"])? ?? return .None
+    let dir = std.path.join(std.text.trim(common), "lfs/objects")
+    if kind_of(dir) is .Some(_) { .Some(dir) } else { .None }
+}
+
+/// Puts the contents in place of the LFS pointers among these files of `root`,
+/// where the repository of `source` has them. The others stay pointers.
+pub fn pointers(source: str, root: str, paths: Vec<str>) needs { Disk } fails { Refused } {
+    let objects = lfs_objects(source)? ?? return
+    for path in paths {
+        let file = std.path.join(root, path)
+        let found = try std.sys.Fs.lstat(file)
+        let small = match found { .Ok(s) => s.kind is .File && s.len < 1024, .Err(_) => false }
+        if !small { continue }
+        let got: Option<str> = try std.sys.Fs.read_text(file)
+        let text = got ?? continue
+        if !text.starts_with("version https://git-lfs.github.com/spec/v1\n") { continue }
+        for line in std.text.lines(text) {
+            if !line.starts_with("oid sha256:") { continue }
+            let oid = line["oid sha256:".len()..line.len()].clone()
+            if oid.len() != 64 || oid.contains("/") || oid.contains(".") { continue }
+            let object = std.path.join(objects, "${oid[0..2]}/${oid[2..4]}/$oid")
+            if kind_of(object).is_none() { continue }
+            let mode = match found { .Ok(s) => s.mode, .Err(_) => 420 }
+            remove_under(file)?
+            clone(object, file)?
+            // Git LFS keeps its objects read only.
+            let set = try set_mode(file, mode.to_u32())
+            if set is .Err(e) { fail Refused { why: "cannot set the mode of $file" } }
+        }
+    }
+}

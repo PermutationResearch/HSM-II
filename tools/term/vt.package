@@ -1,0 +1,7 @@
+/// Blood's terminal emulator (pkg/vt) with vt.patch over it.
+Package {
+    name: "vt"
+    src: "."
+    caps: [.Env]
+    deps: [Dep { name: "ui.tokens", source: .Blood }]
+}

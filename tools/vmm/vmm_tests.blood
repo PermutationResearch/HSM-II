@@ -1,0 +1,50 @@
+/// What of the machine can be tried without one.
+namespace vmm
+
+priv fn big(bytes: [u8], at: u64) -> u32 {
+    let v = 0u32
+    for i in at..at + 4u64 { v = (v << 8u32) | bytes[i].to_u32() }
+    v
+}
+
+test "the device tree has its header, and is written for the other tools to read" {
+    let tree = device_tree(Board { memory: 0x2000_0000u64, cmdline: "console=ttyS0 x", dist_size: 0x1_0000u64, redist_size: 0x2_0000u64 })
+    let all = tree.view_of()
+    assert(big(all, 0u64) == 0xd00d_feedu32 && big(all, 4u64).to_u64() == all.len())
+    let structure = big(all, 8u64)
+    let names = big(all, 12u64)
+    assert(structure + big(all, 36u64) == names && (names + big(all, 32u64)).to_u64() == all.len())
+    assert(structure % 4u32 == 0u32 && big(all, structure.to_u64()) == 1u32 && big(all, (names - 4u32).to_u64()) == 9u32)
+    // For check.sh, which gives it to dtc.
+    let hex: Vec<u8> = []
+    for b in all {
+        for n in [b >> 4u8, b & 15u8] { hex.push(if n < 10u8 { 48u8 + n } else { 87u8 + n }) }
+    }
+    let _ = dbg("tree:${std.text.from_utf8_lossy(hex.view_of())}")
+}
+
+test "what the processor leaves for" {
+    // A store of a byte from w5, and a load of a word into w2, to no memory.
+    let store = 0x24u64 << 26u32 | 1u64 << 24u32 | 5u64 << 16u32 | 1u64 << 6u32
+    let load = 0x24u64 << 26u32 | 1u64 << 24u32 | 2u64 << 22u32 | 2u64 << 16u32
+    assert(match decode(store) { .Access { write, size, register } => write && size == 1u64 && register == 5u32, _ => false })
+    assert(match decode(load) { .Access { write, size, register } => !write && size == 4u64 && register == 2u32, _ => false })
+    assert(match decode(0x24u64 << 26u32) { .Unknown => true, _ => false })
+    assert(match decode(0x16u64 << 26u32) { .Call { advance } => !advance, _ => false })
+    assert(match decode(0x17u64 << 26u32) { .Call { advance } => advance, _ => false })
+    assert(match decode(0x01u64 << 26u32) { .Idle => true, _ => false })
+    // mrs x3, oslsr_el1
+    assert(match decode(0x18u64 << 26u32 | 3u64 << 5u32 | 1u64) { .Lock { read, register } => read && register == 3u32, _ => false })
+}
+
+test "firmware calls and the serial port" {
+    assert(match psci(0x8400_0000u64) { .Answer(v) => v == 0x1_0000u64, _ => false })
+    assert(match psci(0x8400_0008u64) { .Stop => true, _ => false })
+    assert(match psci(0xc400_0003u64) { .Answer(v) => v == 0xffff_ffff_ffff_ffffu64, _ => false })
+    assert(serial_read(5u64) == 0x60u64 && serial_read(0u64) == 0u64)
+    let latch = false
+    assert(serial_write(mut latch, 0u64, 65u64) == .Some(65u8))
+    // While the speed is set, the first address prints nothing.
+    assert(serial_write(mut latch, 3u64, 0x80u64) is .None && serial_write(mut latch, 0u64, 1u64) is .None)
+    assert(serial_write(mut latch, 3u64, 3u64) is .None && serial_write(mut latch, 0u64, 66u64) == .Some(66u8))
+}

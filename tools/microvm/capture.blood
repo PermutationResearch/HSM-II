@@ -1,0 +1,112 @@
+/// Commands of our own in a machine, and what they say.
+namespace microvm
+
+/// What a command said, for our own use.
+pub struct Said { pub code: u8, pub out: Vec<u8>, pub err: Vec<u8> }
+
+/// Runs a command and keeps what it says, 16 MiB of it at most.
+pub fn capture(name: str, move o: Order, me: str) -> Said needs { Stay } fails { Refused, std.sys.IoError } {
+    let c = command_in(name, move o, me)?
+    defer { leave(c.line) }
+    let _ = send(c.line, IN, [])
+    let said = Said { code: 125u8, out: [], err: [] }
+    let end = std.sys.Clock.wall().ns + 60_000_000_000
+    while true {
+        while next_piece(mut c)? is .Some(f) {
+            if said.out.len() + said.err.len() > 16_777_216 { fail Refused { why: "the machine said too much" } }
+            if f.kind == ERR { said.err.push_bytes(f.body.view_of()) } else { said.out.push_bytes(f.body.view_of()) }
+        }
+        if c.over { break }
+        if std.sys.Clock.wall().ns > end { fail Refused { why: "the machine did not answer within a minute" } }
+        if wait([c.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(c.line, mut c.box) && c.box.at >= c.box.held.len() { fail Refused { why: "the machine has ended" } }
+    }
+    said.code = c.code
+    said
+}
+
+@derive(std.Json)
+pub struct Metrics {
+    pub cpuCount: u64 = 0u64
+    pub cpuUsedPct: f64 = 0.0f64
+    pub memTotal: u64 = 0u64
+    pub memUsed: u64 = 0u64
+    pub memCache: u64 = 0u64
+    pub diskTotal: u64 = 0u64
+    pub diskUsed: u64 = 0u64
+    pub timestamp: str = ""
+    pub timestampUnix: i64 = 0i64
+}
+
+/// One sample of each stretch of time counted from `from`, the latest, as vibemon
+/// thins them: the longer the range, the longer the stretch.
+pub fn thinned(all: Vec<Metrics>, from: i64, to: i64) -> Vec<Metrics> {
+    let range = to - from
+    let step: i64 = if range < 3600i64 { 5i64 } else if range < 21_600i64 { 30i64 } else if range < 43_200i64 { 60i64 } else if range < 86_400i64 { 120i64 } else if range < 604_800i64 { 300i64 } else { 900i64 }
+    let out: Vec<Metrics> = []
+    let last = -1i64
+    for m in all {
+        let stretch = (m.timestampUnix - from) / step
+        if stretch == last { let _ = try out.pop() }
+        last = stretch
+        out.push(m.clone())
+    }
+    out
+}
+
+/// What a running machine uses. A paused one is not woken for it, and asking
+/// does not count as use.
+/// Every field is 0 where nothing was said, and no running machine has none of
+/// these, so such an answer is not a reading.
+priv fn whole_reading(m: Metrics) -> bool { m.cpuCount > 0u64 && m.memTotal > 0u64 && m.memUsed > 0u64 && m.diskTotal > 0u64 }
+
+pub fn metrics_of(name: str, me: str) -> Metrics needs { Stay } fails { Refused, std.sys.IoError } {
+    if doing(name) is .None { fail Refused { why: "$name does not run" } }
+    let said = capture(name, Order { words: ["\x01metrics"], folder: "/", user: "root", quiet: true }, me)?
+    let text = std.text.from_utf8_lossy(said.out.view_of())
+    let m = std.json.decode<Metrics>(text) ?? Metrics {}
+    if !whole_reading(m) { fail Refused { why: "$name gave no numbers: ${std.text.trim(text)}" } }
+    m.timestamp = time_text()
+    m.timestampUnix = now_s()
+    m
+}
+
+/// How much history a machine keeps: at one line every five seconds, more than a
+/// day of it. When that is full the older half goes.
+priv const MOST_HISTORY: u64 = 4_194_304u64
+
+priv fn history_of(dir: str) -> str { std.path.join(dir, "metrics.jsonl") }
+
+/// Keeps what the guest said it uses, with the time.
+priv fn record_metrics(dir: str, said: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let made = try std.json.decode<Metrics>(said)
+    let .Ok(m) = made else { return }
+    if !whole_reading(m) { return }
+    let one = m.clone()
+    one.timestamp = time_text()
+    one.timestampUnix = now_s()
+    let path = history_of(dir)
+    let size: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if size is .Some(s) && s.len > MOST_HISTORY {
+        let all = lines_in(path)
+        let newer = ""
+        for i in all.len() / 2u64..all.len() { newer = "$newer${all[i]}\n" }
+        let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(newer))
+    }
+    if !there(path) { make_file(path) }
+    append_line(path, std.json.encode(one))
+}
+
+/// What a machine used from `from` to `until`, in seconds since 1970, oldest
+/// first. A paused one has what it had while it ran.
+pub fn metrics_history(name: str, from: i64, until: i64) -> Vec<Metrics> needs { Stay } fails { Refused } {
+    readings_in(named(machines(), name)?, from, until)
+}
+
+priv fn readings_in(dir: str, from: i64, until: i64) -> Vec<Metrics> needs { std.sys.Fs } {
+    let out: Vec<Metrics> = []
+    for l in lines_in(history_of(dir)) {
+        let made = try std.json.decode<Metrics>(l)
+        if made is .Ok(m) && m.timestampUnix >= from && m.timestampUnix <= until { out.push(m.clone()) }
+    }
+    out
+}

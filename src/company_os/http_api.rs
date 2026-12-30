@@ -19,11 +19,7 @@ pub use super::http_ops::{
     start_worker_environment_lease_reconciler,
 };
 
-/// Company OS HTTP composition root.
-///
-/// Route implementations belong to focused modules. Keeping this file as a
-/// small orchestration surface makes the 500-line budget an enforceable
-/// ratchet instead of a warning attached to a god-file.
+/// Compose Company OS routes here. Keep each handler in its owning module.
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .merge(company_skills::router())

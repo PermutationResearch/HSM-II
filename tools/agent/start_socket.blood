@@ -1,0 +1,231 @@
+namespace agent
+
+// OpenAI's Responses over a WebSocket (providers.openaiResponsesWebsockets),
+// with what the person types steered into the answer as it comes
+// (providers.openaiLiveSteering).
+
+/// Opens a WebSocket on a server: by itself for an `http` address, through
+/// `openssl`, which checks who it is, for an `https` one. `openssl` joins us on
+/// a port only for it, with a word only it was told, and ends once our side of
+/// that is closed, as it is when we end.
+pub fn start_dial(url: str, road: str, heads: str, desk: str) -> Ws needs { Machine } fails { Failed } {
+    let far = url.starts_with("https://")
+    let rest = url[(place(url, "://", 0) ?? 0) + 3..url.len()].clone()
+    let host = rest[0..place(rest, "/", 0) ?? rest.len()].clone()
+    let colon = std.text.rfind(host, ":") ?? host.len()
+    let machine = host[0..colon].clone()
+    let port = if colon < host.len() { host[colon + 1..host.len()].clone() } else if far { "443" } else { "80" }
+    if !far {
+        let sock = dialled(if machine == "localhost" { "127.0.0.1" } else { machine }, ((std.num.parse_u64(port) ?? 0) % 65_536).to_u16()) ?? fail Failed { why: "nothing listens at $host" }
+        return ws_on(sock, host, road, heads, url)?
+    }
+    let program = std.sys.which("openssl", .AllowScripts) ?? fail Failed { why: "a secure socket to $host needs openssl" }
+    // The one of macOS cannot check the name of a server.
+    let which = try { hear_all(std.sys.argv_command([program.clone(), "version"]), 5)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run openssl: ${kind.message()}" } }
+    if !which.text.starts_with("OpenSSL ") { fail Failed { why: "a secure socket to $host needs OpenSSL itself, not ${one_line(which.text, 40)}: brew install openssl" } }
+    let word = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${std.sys.Clock.wall().ns}/${Posix.pid()}/$heads")))
+    let door = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot listen: ${kind.message()}" } }
+    let here = std.sys.Net.local_port(door) ?? 0u16
+    let raw = loose(move door)
+    let cmd = with_env("exec 3<>/dev/tcp/127.0.0.1/$$NEAR; printf '%s\\n' \"$$WORD\" >&3; exec \"$$PROGRAM\" s_client -quiet -no_ign_eof -nocommands -verify_return_error -verify_hostname \"$$FAR\" -servername \"$$FAR\" -connect \"$$FAR:$$PORT\" <&3 >&3", [("NEAR", "$here"), ("WORD", word.clone()), ("PROGRAM", program), ("FAR", machine), ("PORT", port)])
+    let note = std.path.join(desk, "socket.err")
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: note.clone() }, own_group: true, reset_sigpipe: true, detached: true })
+    match move made {
+        .Err(e) => { shut(raw); fail Failed { why: "cannot run openssl: ${e.kind.message()}" } },
+        .Ok(child) => {
+            let joined = try start_let_in(raw, word, host, road, heads, url)
+            shut(raw)
+            let said = std.text.trim(file_text(note) ?? "")
+            let _ = try std.sys.Fs.remove(note)
+            match joined {
+                // It goes on by itself, until the server closes.
+                .Ok(ws) => { match child.detach() { .Ok(_) => {}, .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still) }; ws },
+                .Err(e) => { child.abort(); fail Failed { why: if said.contains("verify error") { "$host is not who it says: ${one_line(said, 200)}" } else { e.why } } },
+            }
+        },
+    }
+}
+
+/// Waits for `openssl` to come, and knows it by its word.
+priv fn start_let_in(door: i32, word: str, host: str, road: str, heads: str, url: str) -> Ws needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + 10_000_000_000
+    while std.sys.Clock.wall().ns < until {
+        let fd = std.os.from_raw(door)
+        let new = try std.sys.Net.accept_nonblocking(fd)
+        let _ = std.os.into_raw(move fd)
+        match move new {
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(5)),
+            .Ok(l) => {
+                let sock = loose(move l)
+                let got = std.bytes.Bytes.new()
+                while got.len() < word.len() + 1 && std.sys.Clock.wall().ns < until { match came(sock, mut got) { .Some => {}, .End => break, .Nothing => std.sys.Clock.sleep(std.time.millis(2)) } }
+                if std.text.from_utf8_lossy(got.view_of()) != "$word\n" { shut(sock); continue }
+                return ws_on(sock, host, road, heads, url)?
+            },
+        }
+    }
+    fail Failed { why: "cannot reach $host" }
+}
+
+/// The socket is asked for, and this model can have it.
+pub fn start_over_socket(c: Choice) -> bool needs { Machine } {
+    if !(c.place.tongue is .Replies) || !(c.place.cloud is .Nobody) { return false }
+    let found = try settings(".", "")
+    let .Ok(set) = found else { return false }
+    set.yes("providers", "openaiResponsesWebsockets")
+}
+
+priv fn start_typed(text: str) -> str { "{\"role\":\"user\",\"content\":${std.json.encode(text)}}" }
+
+/// How long a socket is left open for the next request, as omp leaves it.
+priv const START_IDLE: i64 = 30_000_000_000
+
+/// The socket kept from the last request of this chat, if it is to the same
+/// server with the same key, young enough and still open.
+priv fn start_kept_line(mark: str) -> Option<Ws> needs { Machine } {
+    let fd = std.num.parse_i64(Addons.noted("socket")) ?? return .None
+    let young = std.sys.Clock.wall().ns - (std.num.parse_i64(Addons.noted("socket.at")) ?? 0) < START_IDLE
+    Addons.note("socket", "")
+    let ws = Ws { sock: fd.to_i32() }
+    let open = try ws.ready()
+    if young && open is .Ok(false) && Addons.noted("socket.mark") == mark { return .Some(ws) }
+    ws.close()
+    .None
+}
+
+/// One answer over the socket. None where the server takes none, which HTTP
+/// then answers.
+pub fn Mind.start_socket_once(m: Mind, c: Choice, body: str, key: str, look: Option<Shop>, mut v: View) -> Option<Answer> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let url = c.road(true)
+    let road = url[(place(url, "/", (place(url, "://", 0) ?? 0) + 3) ?? url.len())..url.len()].clone()
+    let heads: str = ""
+    for line in std.text.lines(c.place.signs(key)) {
+        if line.starts_with("header = \"") { heads.push("${std.text.replace(line[10..line.len() - 1].clone(), "\\\"", "\"")}\r\n") }
+    }
+    let _ = try std.sys.Fs.remove(std.path.join(m.desk, "response.headers"))
+    let mark = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$url\n$heads")))
+    let kept = start_kept_line(mark)
+    let again = kept is .Some(_)
+    let ws = match kept {
+        .Some(w) => w,
+        .None => {
+            let opened = try start_dial(url, road, heads, m.desk)
+            let .Ok(w) = opened else { return .None }
+            w
+        },
+    }
+    let went = try m.start_converse(c, body, mut ws, again, look, mut v)
+    match went {
+        // It stays for the next request.
+        .Ok(x) => if x.1 {
+            Addons.note("socket", "${ws.sock}")
+            Addons.note("socket.mark", mark)
+            Addons.note("socket.at", "${std.sys.Clock.wall().ns}")
+            .Some(x.0)
+        } else {
+            ws.close()
+            .Some(x.0)
+        },
+        .Err(e) => { ws.close(); fail e },
+    }
+}
+
+/// Asks over an open socket. Also says whether the socket is fit for more.
+priv fn Mind.start_converse(m: Mind, c: Choice, body: str, mut ws: Ws, again: bool, look: Option<Shop>, mut v: View) -> (Answer, bool) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let asked = std.json.Value.parse(changed(std.json.Value.parse(body) ?? std.json.Value.Null, "stream", .None)) ?? std.json.Value.Null
+    let whole = changed(asked, "type", .Some("\"response.create\""))
+    let rows: Vec<str> = [x.encode() for x in parts_of(dig(asked, ["input"]))]
+    let rest = changed(asked, "input", .None)
+    // On the same socket the server still has what was said: only what is new is
+    // sent, unless anything before it has changed.
+    let message = whole.clone()
+    let chained = false
+    let seen: Vec<str> = [x.clone() for x in std.text.lines(Addons.noted("socket.seen"))]
+    if again && !seen.is_empty() && rows.len() > seen.len() && rest == Addons.noted("socket.rest") && std.text.join([x.clone() for x in rows[0..seen.len()]], "\n") == std.text.join(seen, "\n") {
+        let new = std.json.Value.parse(changed(std.json.Value.parse(whole) ?? std.json.Value.Null, "input", .Some("[${std.text.join([x.clone() for x in rows[seen.len()..rows.len()]], ",")}]"))) ?? std.json.Value.Null
+        message = changed(new, "previous_response_id", .Some(std.json.encode(Addons.noted("socket.id"))))
+        chained = true
+    }
+    Addons.note("socket.seen", "")
+    ws.send(message)?
+    let found = try settings(".", "")
+    let steers = match found { .Ok(set) => set.yes("providers", "openaiLiveSteering"), .Err(_) => false }
+    let a = Answer {}
+    let e = Ear { tongue: c.place.tongue }
+    let dialect = inband_dialect(m.how.inband.format, c.model, c.bare)
+    let heard = ext_hears(m.desk, "message_update") || ext_hears(m.desk, "message_start")
+    let wait = (if m.how.retry.idle_seconds > 0 { m.how.retry.idle_seconds.to_i64() } else { 300 }) * 1_000_000_000
+    let by = std.sys.Clock.wall().ns + wait
+    let id: str = ""
+    let ended: str = ""
+    let steered = false
+    // Steered in, and not yet taken or refused.
+    let sent: Vec<str> = []
+    let before: u64 = 0
+    while !a.whole {
+        if Halt.asked() { a.halted = true; break }
+        if !ws.ready()? {
+            if std.sys.Clock.wall().ns > by { e.trouble = "the server went silent"; break }
+            if steers && !id.is_empty() {
+                let typed: Option<str> = match next_post(m.desk) { .Some(line) => .Some(line.clone()), .None => Person.sent() }
+                if typed is .Some(line) {
+                    ws.send("{\"type\":\"response.steer\",\"previous_response_id\":${std.json.encode(id)},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${std.json.encode(line)}}]}]}")?
+                    v.rest()?
+                    v.say("› ${plain(line)}\n")?
+                    v.tells(Fed { kind: "ask", text: line.clone() })
+                    sent.push(line.clone())
+                    steered = true
+                    continue
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        let piece = ws.read(by)?
+        by = std.sys.Clock.wall().ns + wait
+        let event = std.json.Value.parse(piece) ?? std.json.Value.Null
+        let kind = text_at(event, "type")
+        if kind == "response.created" { id = text_at(dig(event, ["response"]), "id") }
+        if kind == "response.steer.accepted" || kind == "response.steer.failed" {
+            if !sent.is_empty() {
+                if kind == "response.steer.accepted" { a.start_heard.push(start_typed(sent[0])) } else { a.start_unheard.push(start_typed(sent[0])) }
+                sent = [x.clone() for x in sent[1..sent.len()]]
+            }
+            continue
+        }
+        // Cut off to take the words in: the answer to them follows.
+        if kind == "response.incomplete" && text_at(dig(event, ["response", "incomplete_details"]), "reason") == "steered" {
+            before += number_at(dig(event, ["response", "usage"]), "output_tokens")
+            id = ""
+            continue
+        }
+        if kind == "response.completed" { ended = text_at(dig(event, ["response"]), "id") }
+        if kind == "error" {
+            // The server no longer has what we built on: all of it again.
+            if chained && a.said.is_empty() && piece.contains("previous_response_not_found") {
+                chained = false
+                ws.send(whole)?
+                continue
+            }
+            e.trouble = text_at(event, "message")
+            if e.trouble.is_empty() { e.trouble = text_at(dig(event, ["error"]), "message") }
+            break
+        }
+        m.start_take(mut a, mut e, piece, heard, dialect, look.clone(), mut v)?
+    }
+    for line in sent { a.start_unheard.push(start_typed(line)) }
+    a.usage.completion_tokens += before
+    v.rest()?
+    let fit = a.whole && !a.halted && !steered && e.trouble.is_empty() && !ended.is_empty()
+    if fit {
+        for p in e.parts { rows.push(p.encode()) }
+        Addons.note("socket.seen", std.text.join(rows, "\n"))
+        Addons.note("socket.rest", rest)
+        Addons.note("socket.id", ended)
+    }
+    e.finish(mut a, c.model)
+    a.why = e.trouble.clone()
+    if !a.halted && !e.trouble.is_empty() && (a.whole || a.said.is_empty()) { fail Failed { why: "the model server: ${clip(e.trouble, 600)}" } }
+    if !a.whole { a.calls = [] }
+    (a, fit)
+}

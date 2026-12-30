@@ -1,0 +1,41 @@
+namespace agent
+
+// omp's `--output-schema` for a run and for a headless chat: the last answer
+// must be JSON that fits, it is asked for again when it does not, and it alone
+// is written to standard output. `ask` does this in fitting.blood.
+
+pub struct Shaping {
+    pub shape: str = "",
+    /// An answer that never fits ends with 4; else it is taken with a warning.
+    pub strict: bool = true,
+    priv tries: u64 = 0,
+}
+
+/// The schema of this run, if one was asked for.
+pub fn shaping_asked() -> Option<Shaping> needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    let given = std.sys.Env.var("AGENT_SCHEMA") ?? return .None
+    let schema = std.json.Value.parse(file_text(given) ?? given) ?? fail Failed { why: "--output-schema is a JSON Schema, or a file with one" }
+    let mode: str = std.sys.Env.var("AGENT_SCHEMA_MODE") ?? "strict"
+    if !one_of(["strict", "permissive"], mode) { fail Failed { why: "--output-schema-mode is strict or permissive" } }
+    .Some(Shaping { shape: schema.encode(), strict: mode == "strict" })
+}
+
+/// What to say next when the answer does not do. Else the answer is written and
+/// this is nothing, with the code to end with.
+pub fn Shaping.judge(mut s: Shaping, said: str) -> (Option<str>, u8) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let why = match shaped(said, s.shape) {
+        .Ok(answer) => { std.sys.Stdio.write_out("$answer\n")?; return (.None, 0) },
+        .Err(why) => why.clone(),
+    }
+    if s.tries < 2 {
+        s.tries += 1
+        return (.Some("Your answer does not do: $why. Answer again, with only JSON that fits this schema:\n${s.shape}"), 0)
+    }
+    if !s.strict && json_in(said) is .Some(near) {
+        std.sys.Stdio.eprintln("warning: the answer does not fit the schema: $why")
+        std.sys.Stdio.write_out("${near.encode()}\n")?
+        return (.None, 0)
+    }
+    std.sys.Stdio.eprintln("no answer that fits the schema: $why")
+    (.None, 4)
+}

@@ -1,0 +1,132 @@
+/// Branch trials work on a private stack. Discarding a rejected trial also
+/// discards its colors, so a failure on a later line never repaints old rows.
+namespace look
+
+priv struct Trial {
+    point: str = "", floor: u64 = 0, depth: u64 = 0,
+}
+
+priv fn choose_branch(g: Grammars, lang: u64, rule: Rule, line: str, start: u64, stack: Vec<SyntaxFrame>, lines: Vec<str>, index: u64, rows: Vec<Row>, side: str, depth: u64) -> Option<u64> {
+    if depth >= 8 { return .None }
+    let probe = Trial { point: rule.point.clone(), floor: stack.len(), depth: depth + 1 }
+    for name in rule.branches {
+        let .Some(ctx) = g.all[lang].named(name) else { continue }
+        let trial = stack.clone()
+        trial.push(SyntaxFrame { lang, context: ctx })
+        let rejected = false
+        let body = line.clone()
+        let at = start
+        let i = index
+        while true {
+            let (_, failed) = scan_line(g, body, mut trial, at, probe, lines, i, rows, side)
+            if failed { rejected = true; break }
+            if trial.len() <= probe.floor || i >= index + 128 { break }
+            i += 1
+            at = 0
+            if i < lines.len() {
+                body = lines[i].clone()
+            } else if i < rows.len() {
+                if side.is_empty() {
+                    let t = rows[i].text.clone()
+                    let prefix = leading(t) + "${i + 1}".len() + 2
+                    if prefix > t.len() { break }
+                    body = t[prefix..t.len()].clone()
+                } else {
+                    while i < rows.len() && i <= index + 128 && (rows[i].text.starts_with("+") || rows[i].text.starts_with("-")) && !rows[i].text.starts_with(side) { i += 1 }
+                    if i == rows.len() || i > index + 128 { break }
+                    let t = rows[i].text.clone()
+                    if !t.starts_with(" ") && !t.starts_with(side) { break }
+                    body = t[1..t.len()].clone()
+                }
+            } else { break }
+        }
+        if !rejected { return .Some(ctx) }
+    }
+    .None
+}
+
+pub fn highlight(g: Grammars, lang: u64, line: str, mut stack: Vec<SyntaxFrame>, lines: Vec<str> = [], index: u64 = 0, rows: Vec<Row> = [], side: str = "") -> Vec<Ink> {
+    if stack.is_empty() {
+        let .Some(main) = g.all[lang].named("main") else { return [] }
+        stack.push(SyntaxFrame { lang, context: main })
+    }
+    let (inks, _) = scan_line(g, line, mut stack, 0, Trial {}, lines, index, rows, side)
+    inks
+}
+
+priv fn scan_line(g: Grammars, line: str, mut stack: Vec<SyntaxFrame>, start: u64, probe: Trial, lines: Vec<str>, index: u64, rows: Vec<Row>, side: str) -> (Vec<Ink>, bool) {
+    let out: Vec<Ink> = []
+    let text = "$line\n"
+    let bytes = std.bytes.of_str(text)
+    let at = start
+    let turns: u64 = 0
+    let exit = next_exit(g, stack, bytes.view_of(), at)
+    while at < text.len() && turns < text.len() * 2 + 32 && stack.len() > probe.floor {
+        turns += 1
+        let lang = stack[stack.len() - 1].lang
+        let top = stack[stack.len() - 1].context
+        let s: view Syntax = g.all[lang]
+        let rules: Vec<(u64, u64)> = []
+        if !s.contexts[top].alone && s.named("prototype") is .Some(p) && p != top { s.gather(p, 0, mut rules) }
+        s.gather(top, 0, mut rules)
+        let meta = s.contexts[top].meta.clone()
+        if meta.is_empty() {
+            for f in stack {
+                if f.guard is .Some(h) { meta = g.all[h.host].contexts[h.context].rules[h.rule].inside.clone() }
+            }
+        }
+        let best: Option<regex.Span> = .None
+        let chosen: (u64, u64) = (0, 0)
+        for (c, r) in rules {
+            if s.pats[s.contexts[c].rules[r].pat].find_at(bytes.view_of(), at) is .Some(m) {
+                let better = match best { .Some(b) => m.lo < b.lo, .None => true }
+                if better { best = .Some(m); chosen = (c, r) }
+            }
+        }
+        if exit is .Some(e) {
+            if best is .None || (best is .Some(m) && e.span.lo <= m.lo) {
+                if !meta.is_empty() && at < e.span.lo { out.push(Ink { lo: at, hi: e.span.lo, scope: meta }) }
+                for ink in e.captures { out.push(ink.clone()) }
+                while stack.len() > e.depth { let _ = try stack.pop() }
+                at = e.span.hi
+                exit = next_exit(g, stack, bytes.view_of(), at)
+                continue
+            }
+        }
+        let .Some(found) = best else {
+            if !meta.is_empty() && at < line.len() { out.push(Ink { lo: at, hi: line.len(), scope: meta }) }
+            break
+        }
+        let (c, r) = chosen
+        let rule: view Rule = s.contexts[c].rules[r]
+        if !rule.reject.is_empty() && rule.reject == probe.point { return ([], true) }
+        if !meta.is_empty() && found.lo > at { out.push(Ink { lo: at, hi: found.lo, scope: meta.clone() }) }
+        let scope = rule.scope.clone()
+        if scope.is_empty() {
+            for name in rule.push { if s.named(name) is .Some(there) { scope = s.contexts[there].meta.clone() } }
+        }
+        let color = if scope.is_empty() { meta.clone() } else { scope }
+        let hi = match exit { .Some(e) => std.num.min(e.span.lo, found.hi), .None => found.hi }
+        if !color.is_empty() && hi > found.lo { out.push(Ink { lo: found.lo, hi: std.num.min(hi, line.len()), scope: color }) }
+        if !rule.caps.is_empty() { out.append_move(capture_inks(s.pats[rule.pat], rule.caps, bytes.view_of(), found.lo, std.num.min(hi, line.len()))) }
+        if hi < found.hi { at = hi; continue }
+        let depth = stack.len()
+        for _ in 0..rule.pops { if stack.len() > 1 { let _ = try stack.pop() } }
+        if rule.swap && stack.len() > 1 { let _ = try stack.pop() }
+        if stack.len() < depth { exit = next_exit(g, stack, bytes.view_of(), hi) }
+        for name in rule.push { if s.named(name) is .Some(there) && stack.len() < 64 { stack.push(SyntaxFrame { lang, context: there }) } }
+        if !rule.branches.is_empty() && stack.len() < 64 {
+            if choose_branch(g, lang, rule, line, hi, stack, lines, index, rows, side, probe.depth) is .Some(there) { stack.push(SyntaxFrame { lang, context: there }) }
+        }
+        if !rule.embed.is_empty() && stack.len() < 64 && embedded_context(g, lang, rule.embed) is .Some(guest) {
+            let guard = Guard { host: lang, context: c, rule: r }
+            if has_backref(rule.escape) && s.pats[rule.pat].captures_at(bytes.view_of(), found.lo) is .Some(groups) {
+                guard.dynamic = escape_pattern(rule.escape, text, groups)
+            }
+            stack.push(SyntaxFrame { lang: guest.0, context: guest.1, guard: .Some(guard) })
+            exit = next_exit(g, stack, bytes.view_of(), hi)
+        }
+        if hi == at && stack.len() == depth && stack[stack.len() - 1].context == top { at = after(text, at) } else { at = hi }
+    }
+    (out, false)
+}

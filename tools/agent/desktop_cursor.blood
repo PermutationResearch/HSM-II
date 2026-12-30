@@ -1,0 +1,252 @@
+namespace agent
+
+/// A ring that shows where the agent points, on an X display or a Mac; its colour
+/// is the third argument, as rrggbb. It takes
+/// no clicks, never moves the pointer, is put away while a picture is taken and
+/// fades a moment after the last action. It glides from where it last was,
+/// pulses once per click and follows a drag. It reads a file:
+/// `x y seconds [clicks [to_x to_y]]`, or nothing, and writes it back to a file
+/// `.seen` once it has arrived and pulsed.
+priv const CURSOR: str = r#"import ctypes as C, os, sys, time
+FILE, OWNER, SIZE = sys.argv[1], int(sys.argv[2]), 32
+x, shape = C.CDLL("libX11.so.6"), C.CDLL("libXext.so.6")
+P, W, I = C.c_void_p, C.c_ulong, C.c_int
+x.XOpenDisplay.restype, x.XOpenDisplay.argtypes = P, [C.c_char_p]
+x.XDefaultRootWindow.restype, x.XDefaultRootWindow.argtypes = W, [P]
+class Attributes(C.Structure):
+    _fields_ = [("background_pixmap", W), ("background_pixel", W), ("border_pixmap", W), ("border_pixel", W),
+        ("bit_gravity", I), ("win_gravity", I), ("backing_store", I), ("backing_planes", W), ("backing_pixel", W),
+        ("save_under", I), ("event_mask", C.c_long), ("do_not_propagate_mask", C.c_long), ("override_redirect", I),
+        ("colormap", W), ("cursor", W)]
+x.XCreateWindow.restype = W
+x.XCreateWindow.argtypes = [P, W, I, I, C.c_uint, C.c_uint, C.c_uint, I, C.c_uint, P, W, P]
+x.XStoreName.argtypes = [P, W, C.c_char_p]
+x.XMoveWindow.argtypes = [P, W, I, I]
+x.XResizeWindow.argtypes = [P, W, C.c_uint, C.c_uint]
+x.XInternAtom.restype, x.XInternAtom.argtypes = W, [P, C.c_char_p, I]
+x.XChangeProperty.argtypes = [P, W, W, W, I, I, P, I]
+for f in (x.XMapRaised, x.XUnmapWindow): f.argtypes = [P, W]
+x.XSync.argtypes = [P, I]
+class Rect(C.Structure): _fields_ = [("x", C.c_short), ("y", C.c_short), ("w", C.c_ushort), ("h", C.c_ushort)]
+shape.XShapeCombineRectangles.argtypes = [P, W, I, I, I, P, I, I, I]
+d = x.XOpenDisplay(None)
+if not d: sys.exit("no display")
+paint = Attributes(background_pixel=int(sys.argv[3], 16), override_redirect=1)
+w = x.XCreateWindow(d, x.XDefaultRootWindow(d), 0, 0, SIZE, SIZE, 0, 0, 1, None, (1 << 1) | (1 << 9), C.byref(paint))
+x.XStoreName(d, w, b"agent-cursor")
+shape.XShapeCombineRectangles(d, w, 2, 0, 0, None, 0, 0, 0)
+# The ring, row by row, as the window's outline; nothing of it takes a click.
+def ring(size):
+    r, rows = size / 2, []
+    for y in range(size):
+        half = lambda radius: max(radius * radius - (y + 0.5 - r) ** 2, 0) ** 0.5
+        outer, inner = int(round(half(r))), int(round(half(r - 5)))
+        if inner == 0: rows.append((int(r) - outer, y, 2 * outer, 1))
+        else: rows += [(int(r) - outer, y, outer - inner, 1), (int(r) + inner, y, outer - inner, 1)]
+    rects = (Rect * len(rows))(*[Rect(*v) for v in rows])
+    x.XResizeWindow(d, w, size, size)
+    shape.XShapeCombineRectangles(d, w, 0, 0, 0, rects, len(rows), 0, 0)
+ring(SIZE)
+OPACITY = x.XInternAtom(d, b"_NET_WM_WINDOW_OPACITY", 0)
+def opacity(part):
+    value = C.c_ulong(int(part * 0xffffffff))
+    x.XChangeProperty(d, w, OPACITY, 6, 32, 0, C.byref(value), 1)
+at = None
+def put(px, py, size=SIZE):
+    x.XMoveWindow(d, w, px - size // 2, py - size // 2)
+    x.XSync(d, 0)
+def glide(px, py, seconds):
+    global at
+    if at:
+        sx, sy, began = at[0], at[1], time.time()
+        while time.time() - began < seconds:
+            t = 1 - (1 - (time.time() - began) / seconds) ** 3
+            put(round(sx + (px - sx) * t), round(sy + (py - sy) * t))
+            time.sleep(0.008)
+    put(px, py)
+    at = (px, py)
+last, until = None, 0
+while True:
+    try: os.kill(OWNER, 0)
+    except OSError: break
+    try: said = open(FILE).read().split()
+    except OSError: said = []
+    seen = FILE + ".seen"
+    if said != last or not os.path.exists(seen):
+        follow = None
+        if len(said) >= 3:
+            opacity(1)
+            if at: put(*at)
+            x.XMapRaised(d, w)
+            glide(int(said[0]), int(said[1]), 0.18)
+            for _ in range(int(said[3]) if len(said) > 3 else 0):
+                for size in (40, 48, 40, SIZE):
+                    ring(size)
+                    put(at[0], at[1], size)
+                    time.sleep(0.02)
+            if len(said) > 5: follow = (int(said[4]), int(said[5]))
+        else: x.XUnmapWindow(d, w)
+        x.XSync(d, 0)
+        open(seen, "w").write(" ".join(said))
+        last = said
+        if follow: glide(follow[0], follow[1], 0.25)
+        if len(said) >= 3: until = time.time() + float(said[2])
+    elif until:
+        left = until - time.time()
+        if left <= 0:
+            x.XUnmapWindow(d, w)
+            until = 0
+        elif left < 0.4: opacity(left / 0.4)
+        x.XSync(d, 0)
+    time.sleep(0.02)
+"#
+
+/// The same on a Mac: a window that lets every click through, above the others,
+/// and left out of pictures of the screen.
+priv const CURSOR_M: str = r#"#import <Cocoa/Cocoa.h>
+#include <signal.h>
+@interface Ring : NSView
+@end
+static unsigned paint;
+@implementation Ring
+- (void)drawRect:(NSRect)r {
+  NSBezierPath *p = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(self.bounds, 3, 3)];
+  p.lineWidth = 5;
+  [[NSColor colorWithSRGBRed:(paint >> 16 & 255) / 255.0 green:(paint >> 8 & 255) / 255.0 blue:(paint & 255) / 255.0 alpha:1] setStroke];
+  [p stroke];
+}
+@end
+static BOOL placed;
+static void turn(double seconds) {
+  NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:seconds] inMode:NSDefaultRunLoopMode dequeue:YES];
+  if (e) [NSApp sendEvent:e];
+}
+/* x and y count from the top of the main screen, Cocoa from its foot. */
+static void glide(NSWindow *w, double x, double y, double seconds) {
+  CGFloat high = NSScreen.screens.firstObject.frame.size.height;
+  NSPoint from = w.frame.origin, to = NSMakePoint(x - w.frame.size.width / 2, high - y - w.frame.size.height / 2);
+  if (placed && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+    NSDate *began = [NSDate date];
+    for (double p = 0; p < 1; p = -began.timeIntervalSinceNow / seconds) {
+      double t = 1 - pow(1 - p, 3);
+      [w setFrameOrigin:NSMakePoint(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)];
+      turn(0.008);
+    }
+  }
+  [w setFrameOrigin:to];
+  placed = YES;
+}
+static void pulse(NSWindow *w) {
+  NSRect was = w.frame;
+  for (NSNumber *grown in @[@4, @8, @4, @0]) {
+    [w setFrame:NSInsetRect(was, -grown.doubleValue, -grown.doubleValue) display:YES];
+    turn(0.02);
+  }
+}
+int main(int argc, char **argv) {
+  if (argc < 4) return 2;
+  paint = (unsigned)strtoul(argv[3], NULL, 16);
+  @autoreleasepool {
+    NSString *file = @(argv[1]), *seen = [file stringByAppendingString:@".seen"], *last = nil;
+    pid_t owner = (pid_t)atoi(argv[2]);
+    NSDate *until = nil;
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 32, 32) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    w.opaque = NO;
+    w.backgroundColor = NSColor.clearColor;
+    w.ignoresMouseEvents = YES;
+    w.level = NSScreenSaverWindowLevel;
+    w.sharingType = NSWindowSharingNone;
+    w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces;
+    w.contentView = [[Ring alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)];
+    while (kill(owner, 0) == 0) {
+      @autoreleasepool {
+        NSString *said = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+        if (![said isEqualToString:last] || ![NSFileManager.defaultManager fileExistsAtPath:seen]) {
+          NSArray<NSString *> *at = [said componentsSeparatedByString:@" "];
+          NSArray<NSString *> *follow = nil;
+          if (at.count >= 3) {
+            w.alphaValue = 1;
+            [w orderFrontRegardless];
+            glide(w, at[0].doubleValue, at[1].doubleValue, 0.18);
+            for (int k = 0; k < (at.count > 3 ? at[3].intValue : 0); k++) pulse(w);
+            if (at.count > 5) follow = at;
+          } else {
+            [w orderOut:nil];
+            until = nil;
+          }
+          [said writeToFile:seen atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+          last = said;
+          if (follow) glide(w, follow[4].doubleValue, follow[5].doubleValue, 0.25);
+          if (at.count >= 3) until = [NSDate dateWithTimeIntervalSinceNow:at[2].doubleValue];
+        } else if (until) {
+          NSTimeInterval left = until.timeIntervalSinceNow;
+          if (left <= 0) {
+            [w orderOut:nil];
+            until = nil;
+          } else if (left < 0.4) w.alphaValue = left / 0.4;
+        }
+        turn(0.02);
+      }
+    }
+  }
+  return 0;
+}
+"#
+
+priv fn Shop.cursor_umbra(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let set = settings(s.root, "") ?? return false
+    match set.value("tools", "agentCursorStyle") { .Some(v) => v.as_str() == .Some("umbra"), .None => false }
+}
+
+priv fn Shop.cursor_wanted(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if wayland() { return false }
+    let set = settings(s.root, "") ?? return false
+    match set.value("computer", "agent_cursor") { .Some(v) => v.as_bool() ?? true, .None => true }
+}
+
+/// Writes where the ring is to be and for how long, or nothing, and waits for it to say
+/// it has seen that.
+priv fn Shop.ring_at(s: Shop, place_text: str) needs { Machine } fails { Failed } {
+    let file = std.path.join(s.desk(), "cursor")
+    let seen = "$file.seen"
+    let _ = try std.sys.Fs.remove(seen)
+    try { std.sys.Fs.write_atomic(file, place_text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let pid_file = std.path.join(s.desk(), "cursor.pid")
+    let pid: i32 = (std.num.parse_u64(file_text(pid_file) ?? "") ?? 0).to_i32()
+    if pid <= 0 || !Posix.alive(pid) {
+        let owner = if s.owner > 0 { s.owner } else { Posix.pid() }
+        let program: Vec<str> = if std.os.linux() { ["/usr/bin/python3", "-I", "-c", CURSOR.clone()] } else { [mac_built("cursor", "m", CURSOR_M, ["-fobjc-arc", "-framework", "Cocoa"])?] }
+        let cmd = std.sys.command(program[0])
+        for w in program[1..program.len()] { std.sys.arg(mut cmd, w) }
+        // omp's two arrows are light (raster) and dark (umbra): so is the ring.
+        let paint: str = if s.cursor_umbra() { "1c1230" } else { "ff0000" }
+        for w in [file.clone(), "$owner", paint] { std.sys.arg(mut cmd, w) }
+        let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot show the cursor: ${kind.message()}" } }
+        let started = child.pid()
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still) },
+        }
+        let _ = try std.sys.Fs.write_atomic(pid_file, "$started")
+        pid = started.to_i32()
+    }
+    // A ring that cannot come up holds nothing back.
+    let until = std.sys.Clock.wall().ns + 3_000_000_000
+    while file_text(seen) is .None && Posix.alive(pid) && std.sys.Clock.wall().ns < until && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(10)) }
+}
+
+/// Before an action: the ring goes where it points, or away for a picture.
+pub fn Shop.show_cursor(s: Shop, a: Move) needs { Machine } fails { Failed } {
+    if !s.cursor_wanted() { return }
+    if one_of(["click", "move", "drag", "hold"], a.action) && (a.x > 0 || a.y > 0) {
+        let (x, y) = s.placed(a.x, a.y, a.window, a.display)?
+        let more: str = if a.action == "click" { " ${std.num.max(a.count, 1)}" } else { "" }
+        if a.action == "drag" && (a.to_x > 0 || a.to_y > 0) {
+            let (tx, ty) = s.placed(a.to_x, a.to_y, a.window, a.display)?
+            more = " 0 $tx $ty"
+        }
+        s.ring_at("$x $y ${if a.action == "hold" { "${a.seconds + 1.0}" } else { "1.5" }}$more")?
+    } else if one_of(["screenshot", "zoom", "ocr", "frames", "observe"], a.action) { s.ring_at("")? }
+}

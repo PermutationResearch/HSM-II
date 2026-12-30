@@ -1,0 +1,557 @@
+/// `bterm ctl` in Tern's own words: blocks named by id, `@focused`, title or
+/// program, the window they are looked for in, answers as JSON, and `send`,
+/// `capture`, `new`, `close`, `rename`, `run` and `kill`.
+namespace bterm
+
+/// The short commands use exactly the same control client as `bterm ctl`.
+/// Other arguments still go through the regular option and folder parser.
+priv fn bt_direct_command(argv: [str]) -> Option<Vec<str>> {
+    if argv.is_empty() { return .None }
+    let words: Vec<str> = []
+    match argv[0u64] {
+        "ctl" => {},
+        "report" => words.push("feedback"),
+        "shot" | "serve" | "film" | "whoami" | "quick" | "ask" => words.push(argv[0u64].clone()),
+        "reopen" => words.push("reopen-window"),
+        "restart" => {
+            if argv.len() > 2u64 || (argv.len() == 2u64 && argv[1u64] != "--headless") { return .Some([]) }
+            words.push("restart-app")
+        },
+        "daemon" => {
+            if argv.len() == 2u64 && argv[1u64] == "stop" { return .Some(["quit", "--end-programs"]) }
+            return .Some([])
+        },
+        _ => return .None,
+    }
+    for i in 1u64..argv.len() { words.push(argv[i].clone()) }
+    .Some(words)
+}
+
+/// Where the verbs that act on a block take its name.
+priv fn bt_block_at(verb: str, words: [str]) -> Option<u64> {
+    let at: u64 = match verb {
+        "focus" | "gone" | "move" | "offer-completions" | "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" | "composing" | "close-pane" | "close" | "send" | "capture" | "state" | "run" | "process" | "restart" | "park" | "keep-open" | "type" | "send-pane" | "clip" | "pip" | "hibernate" | "wake" => if verb == "clip" { 1u64 } else { 0u64 },
+        "cd" => 1u64,
+        // `split BLOCK right|down` as Tern writes it, `split right|down BLOCK` as before.
+        "split" => if words.len() > 0u64 && (words[0u64] == "right" || words[0u64] == "down") { 1u64 } else { 0u64 },
+        "answer" => if words.len() == 2u64 { 0u64 } else { return .None },
+        _ => return .None,
+    }
+    if at < words.len() { .Some(at) } else { .None }
+}
+
+/// Whether one of the programs under `pid` is called `name`.
+priv fn bt_runs(table: str, pid: u64, name: str) -> bool {
+    let under: Vec<u64> = [pid]
+    let rows: Vec<str> = std.text.split(table, "\n")
+    let at: u64 = 0u64
+    while at < under.len() {
+        for row in rows {
+            let parts: Vec<str> = bt_words_of(row)
+            if parts.len() < 3u64 { continue }
+            let id: u64 = bt_number(parts[0u64]) ?? continue
+            let parent: u64 = bt_number(parts[1u64]) ?? continue
+            // `comm` is a path on some systems.
+            let called: str = std.text.split(parts[2u64], "/")[std.text.split(parts[2u64], "/").len() - 1u64].clone()
+            if id == under[at] && called == name { return true }
+            if parent == under[at] && id != parent { under.push(id) }
+        }
+        at += 1u64
+    }
+    false
+}
+
+priv fn bt_words_of(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    for part in std.text.split(line, " ") { if !part.is_empty() { out.push(part.clone()) } }
+    out
+}
+
+/// The block `text` names: a number or W.P, `@focused`, a title or a program,
+/// as SESSION/BLOCK to look in one session. The window asked about comes first.
+priv fn bt_block_named(app: BtApp, win_id: u64, text: str) -> Option<(u64, PaneId)> needs { std.sys.Process } {
+    let session: str = ""
+    let name: str = text.clone()
+    for w in app.wins {
+        let head: str = "${w.model.session}/"
+        if text.starts_with(head) { session = w.model.session.clone(); name = text[head.len()..text.len()].clone() }
+    }
+    let order: Vec<u64> = Vec.new<u64>()
+    for i in 0u64..app.wins.len() { if app.wins[i].model.win_id == win_id { order.push(i) } }
+    for i in 0u64..app.wins.len() { if app.wins[i].model.win_id != win_id { order.push(i) } }
+    if !session.is_empty() {
+        let only: Vec<u64> = Vec.new<u64>()
+        for i in order { if app.wins[i].model.session == session { only.push(i) } }
+        order = only
+    }
+    if name == "@focused" {
+        for i in order { if ly_active_pane(app.wins[i].model.ws) is .Some(p) { return .Some((i, p)) } }
+        return .None
+    }
+    // A pane number is local to its window. Resolve it after applying the
+    // session filter, just as for a title, even for a fully qualified W.P.
+    for i in order {
+        if bt_pane_numbered(app.wins[i..i + 1u64], name) is .Some(found) {
+            let (_, pane) = found
+            return .Some((i, pane))
+        }
+    }
+    // A kept shell's environment cannot change when it moves to another window.
+    if name.starts_with("@kept:") {
+        for i in order {
+            for p in app.wins[i].model.panes {
+                if !p.kept.is_empty() && name == "@kept:${p.kept}" { return .Some((i, p.id)) }
+            }
+        }
+        return .None
+    }
+    for i in order {
+        for p in app.wins[i].model.panes { if p.title == name { return .Some((i, p.id)) } }
+    }
+    let programs: Vec<BtProgram> = bt_programs(app)
+    let ps: std.sys.Command = std.sys.command("ps")
+    ps.args = ["-A", "-o", "pid=,ppid=,comm="]
+    ps.timeout_ns = 5_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(ps)
+    let table: str = if ran is .Some(said) { said.stdout.clone() } else { "" }
+    for i in order {
+        for p in app.wins[i].model.panes {
+            for k in programs { if k.name == p.kept && bt_runs(table, k.pid, name) { return .Some((i, p.id)) } }
+        }
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct BtDoneSaid { ok: bool = true, pane: str = "", text: str = "" }
+
+/// Everything `bterm ctl` asks, with what Tern lets every command take.
+priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let (words, program) = bt_split_words(asked.words.view_of())
+    if words.is_empty() { return bt_refuse(BT_CTL_HELP) }
+    let verb: str = words[0u64].clone()
+    let _ = words.try_remove(0u64)
+    let win_id: u64 = bt_ctl_window(app) ?? return bt_refuse("there is no window")
+    // The window's key, as `inspect` shows it; empty is the first one.
+    if verb != "move-tab-window" && bt_flag_value(mut words, "--window") is .Some(key) {
+        win_id = if key.is_empty() { 1u64 } else { bt_number(key) ?? 0u64 }
+        if bt_find_win_idx(app.wins.view_of(), win_id) is .None { return bt_refuse("there is no window $key") }
+        app.focused_win_id = win_id
+    }
+    let json: bool = verb != "ls" && verb != "inspect" && bt_flag(mut words, "--json")
+    if verb == "reopen-window" {
+        if !program.is_empty() { return bt_refuse("reopen [KEY...] [--json]") }
+        return bt_reopen_windows(mut app, win_id, words.view_of(), json, asked.started, mux, now_ns)
+    }
+    let named: str = ""
+    if bt_block_at(verb, words.view_of()) is .Some(i) && !words[i].is_empty() {
+        if bt_block_named(app, win_id, words[i]) is .Some(found) {
+            let (at, pane) = found
+            named = "${app.wins[at].model.win_id}.${ly_pane_raw(pane)}"
+            words[i] = named.clone()
+        } else if verb != "gone" {
+            return bt_refuse("there is no pane ${words[i]}")
+        }
+    }
+    let once: bool = verb == "split" && words.len() > 1u64 && !named.is_empty() && words[0u64] == named
+    if once {
+        words[0u64] = words[1u64].clone()
+        words[1u64] = named.clone()
+    }
+    let said: Result<str, str> = match verb {
+        "new" | "split" => bt_ctl_launch(mut app, win_id, verb, once, mut words, program.view_of(), asked.cwd.clone(), mux, now_ns),
+        "close" | "rename" | "run" | "kill" | "send" | "capture" | "state" | "ended-session" => bt_ctl_block(mut app, win_id, verb, mut words, program.view_of(), mux, now_ns),
+        "move" => bt_ctl_move(mut app, win_id, mut words, mux, now_ns),
+        "keep-open" if words.len() == 2u64 => bt_ctl_block(mut app, win_id, verb, mut words, program.view_of(), mux, now_ns),
+        _ => {
+            let all: Vec<str> = [verb.clone()]
+            for w in words { all.push(w.clone()) }
+            if !program.is_empty() { all.push("--"); for w in program { all.push(w.clone()) } }
+            bt_ctl_words(mut app, BtAsk { words: all, cwd: asked.cwd.clone() }, mux, now_ns)
+        },
+    }
+    if !json { return said }
+    let text: str = said?
+    if verb == "whoami" {
+        for row in bt_pane_rows(app, true) {
+            if text.starts_with("${row.window}.${row.pane}  ") { return bt_done("${std.json.encode(row)}\n") }
+        }
+    }
+    let line: str = std.text.trim_end(text).clone()
+    // A lone W.P is the block that was made or acted on.
+    if bt_pane_numbered(app.wins.view_of(), line) is .Some(_) && verb != "capture" { named = line.clone(); line = "" }
+    bt_done("${std.json.encode(BtDoneSaid { pane: named, text: line })}\n")
+}
+
+/// `new session NAME`, `new tab [SESSION]` and `split right|down [BLOCK]`, each
+/// with [--cwd DIR] [--keep-open] [--end-on-success] [-- COMMAND...].
+priv fn bt_ctl_launch(mut app: BtApp, win_id: u64, verb: str, once: bool, mut words: Vec<str>, program: [str], from: str, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let folder: Option<str> = match bt_flag_value(mut words, "--cwd") { .Some(d) => .Some(if d.starts_with("/") { d.clone() } else { std.path.join(from, d) }), .None => .None }
+    if folder is .Some(d) && (try std.sys.Fs.list(d)) is .Err(_) { return bt_refuse("there is no folder $d") }
+    let stays: bool = bt_flag(mut words, "--keep-open")
+    let ends: bool = bt_flag(mut words, "--end-on-success")
+    // `new`, and `split BLOCK`, end with their program; the older
+    // `split right -- PROGRAM` leaves a shell behind it.
+    let cmd: str = if program.is_empty() { "" }
+        else if once || verb == "new" || stays || ends { bt_command_once(program) }
+        else { bt_command_line(program) }
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+    let was: str = app.wins[wi].model.session.clone()
+    let here: u64 = win_id
+    let session: str = was.clone()
+    let what: str = if words.is_empty() { "" } else { words[0u64].clone() }
+    if verb == "new" {
+        if what != "session" && what != "tab" { return bt_refuse("new session NAME | new tab [SESSION]") }
+        let name: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
+        if what == "session" {
+            if name.is_empty() { return bt_refuse("new session NAME") }
+            if bt_has_name(bt_stored_sessions(app.extra.dir).view_of(), name) { return bt_refuse("there is a session of that name") }
+            for w in app.wins { if w.model.session == name { return bt_refuse("there is a session of that name") } }
+        }
+        if !name.is_empty() {
+            if bt_switch_session(mut app, win_id, name, mux, now_ns) is .Err(why) { return bt_refuse(why.clone()) }
+            here = bt_ctl_window(app) ?? win_id
+            session = name.clone()
+        }
+    } else if what != "right" && what != "down" {
+        return bt_refuse("split BLOCK right|down")
+    } else if words.len() > 1u64 {
+        let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[1u64]) ?? return bt_refuse("there is no pane ${words[1u64]}")
+        bt_go_to(mut app, at, pane, mux, now_ns)
+        here = app.wins[at].model.win_id
+        session = app.wins[at].model.session.clone()
+    }
+    if ends {
+        if session == BT_MAIN_SESSION { return bt_refuse("the main session stays, so --end-on-success cannot end it") }
+        let shell: str = if cmd.is_empty() { "\"$$SHELL\"" } else { cmd.clone() }
+        cmd = "{ $shell\n} && \"$$HSM_BTERM\" ctl ended-session ${desk.quoted(session)} ${desk.quoted(was)}"
+    }
+    // A session just made has one tab with a shell, which is what was asked for
+    // unless a folder or a command was named.
+    let fresh: bool = verb == "new" && what == "session"
+    if !(fresh && cmd.is_empty() && folder is .None) {
+        let dir: str = match folder { .Some(d) => d.clone(), .None => if verb == "split" || fresh { from.clone() } else { bt_focused_cwd(app, here) } }
+        if verb == "split" {
+            // A split takes the folder of the pane beside it, so the command goes there itself.
+            if folder is .Some(d) { cmd = "cd -- ${desk.quoted(d)} && ${if cmd.is_empty() { "exec \"$$SHELL\" -l" } else { cmd.clone() }}" }
+            bt_exec_split(mut app, here, if what == "right" { SplitDir.Horizontal } else { SplitDir.Vertical }, cmd, mux, now_ns)
+        } else {
+            bt_open_tab(mut app, here, dir, cmd, mux, now_ns)
+            if fresh { bt_close_tab_force(mut app, here, 0u64, mux, now_ns) }
+        }
+    }
+    let at: u64 = bt_find_win_idx(app.wins.view_of(), here) ?? return bt_refuse("there is no window")
+    if stays && bt_active_index(app, at) is .Some(pi) {
+        let kept: str = app.wins[at].model.panes[pi].kept.clone()
+        if !kept.is_empty() { app.extra.stays.push(kept) }
+    }
+    bt_done(bt_focused_text(app, here))
+}
+
+/// A mouse button by the name Tern gives it.
+priv fn bt_button(name: str) -> Option<vt.MouseButton> {
+    match name { "left" => .Some(.Left), "middle" => .Some(.Middle), "right" => .Some(.Right), "none" => .Some(.None), _ => .None }
+}
+
+/// The verbs that act on one block, or on a session.
+priv fn bt_ctl_block(mut app: BtApp, win_id: u64, verb: str, mut words: Vec<str>, program: [str], mux: view BtMux, now_ns: u64) -> Result<str, str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if verb == "kill" {
+        if words.len() != 2u64 || words[0u64] != "session" { return bt_refuse("kill session SESSION") }
+        return match bt_close_session(mut app, win_id, words[1u64], mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+    }
+    if verb == "ended-session" {
+        if words.len() != 2u64 { return bt_refuse("ended-session NAME BACK") }
+        for i in 0u64..app.wins.len() {
+            if app.wins[i].model.session != words[0u64] { continue }
+            if bt_switch_session(mut app, app.wins[i].model.win_id, words[1u64], mux, now_ns) is .Err(why) { return bt_refuse(why.clone()) }
+            break
+        }
+        return match bt_close_session(mut app, win_id, words[0u64], mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+    }
+    if words.is_empty() { return bt_refuse("$verb BLOCK") }
+    if verb == "rename" {
+        if words.len() != 2u64 { return bt_refuse("rename SESSION|BLOCK NAME") }
+        for i in 0u64..app.wins.len() {
+            if app.wins[i].model.session != words[0u64] { continue }
+            return match bt_rename_session(mut app, app.wins[i].model.win_id, words[1u64]) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        }
+        let (at, pane) = bt_block_named(app, win_id, words[0u64]) ?? return bt_refuse("there is no session or pane ${words[0u64]}")
+        for t in 0u64..app.wins[at].model.ws.tabs.len() {
+            for p in ly_tab_panes(app.wins[at].model.ws.tabs[t]) {
+                if p == pane { let _ = ly_rename_tab(mut app.wins[at].model.ws, t, if words[1u64].trim().is_empty() { .None } else { .Some(words[1u64].clone()) }) }
+            }
+        }
+        app.wins[at].model.dirty = true
+        return bt_done("")
+    }
+    let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
+    let spot: str = "${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n"
+    if verb == "close" {
+        bt_close_pane_force(mut app, app.wins[at].model.win_id, pane, mux, now_ns)
+        return bt_done("")
+    }
+    let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane ${words[0u64]}")
+    if verb == "keep-open" {
+        if words[1u64] != "on" && words[1u64] != "off" { return bt_refuse("keep-open BLOCK on|off") }
+        let kept: str = app.wins[at].model.panes[pi].kept.clone()
+        if kept.is_empty() { return bt_refuse("its program is not kept") }
+        let stays: Vec<str> = Vec.new<str>()
+        for name in app.extra.stays { if name != kept { stays.push(name.clone()) } }
+        if words[1u64] == "on" { stays.push(kept) }
+        app.extra.stays = stays
+        return bt_done(spot)
+    }
+    if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
+    // What `wait` asks: the kept program, whether it runs, how it ended, and
+    // whether the shell is back at its prompt.
+    if verb == "state" {
+        let running: bool = app.wins[at].model.panes[pi].running
+        // One who goes to `keep` next has to find the program there.
+        if running && !app.wins[at].model.panes[pi].kept.is_empty() { let _ = bt_wait_begun(app, app.wins[at].model.panes[pi].kept) }
+        let status: str = ""
+        for part in bt_words_of(app.wins[at].model.panes[pi].exit_status.replace("]", "")) {
+            if bt_number(part) is .Some(n) { status = if app.wins[at].model.panes[pi].exit_status.contains("signal") { "${n + 128u64}" } else { "$n" } }
+        }
+        let all: Vec<BtCommand> = bt_commands(app.wins[at].model.panes[pi].state.term)
+        let prompt: bool = all.len() > 0u64 && (all[all.len() - 1u64].from is .None || all[all.len() - 1u64].to is .Some(_))
+        return bt_done("${app.wins[at].model.panes[pi].kept}\t${if running { 1u64 } else { 0u64 }}\t$status\t${if prompt { 1u64 } else { 0u64 }}\t$spot")
+    }
+    if verb == "capture" {
+        let html: bool = bt_flag(mut words, "--html")
+        let ansi: bool = bt_flag(mut words, "--ansi")
+        // Nothing here draws surfaces over the text, so there is none to add.
+        let _ = bt_flag(mut words, "--surfaces")
+        let back: bool = bt_flag(mut words, "--scrollback")
+        if words.len() != 1u64 || (html && ansi) { return bt_refuse("capture BLOCK [--html|--ansi] [--scrollback]") }
+        if back { app.wins[at].model.panes[pi].state.term.decompress_all_scrollback() }
+        let rows: u64 = if back { 1_000_000_000u64 } else { 0u64 }
+        let text: str = if html { app.wins[at].model.panes[pi].state.term.format_html(rows) }
+            else if ansi { app.wins[at].model.panes[pi].state.term.format_vt(rows) }
+            else { std.text.trim_end(app.wins[at].model.panes[pi].state.term.format_plain(rows)).clone() }
+        return bt_done("$text\n")
+    }
+    let _ = words.try_remove(0u64)
+    if verb == "run" {
+        for w in program { words.push(w.clone()) }
+        if words.is_empty() { return bt_refuse("run BLOCK COMMAND...") }
+        if !bt_type_into(mut app, at, pane, "${std.text.join(words, " ")}\r", mux) { return bt_refuse("its program has ended") }
+        return bt_done(spot)
+    }
+    let how: str = "send BLOCK keys COMBO... | text TEXT | paste TEXT | mouse press|release|move COL ROW [--button B] [--mods M]"
+    for w in program { words.push(w.clone()) }
+    if words.is_empty() { return bt_refuse(how) }
+    let kind: str = words[0u64].clone()
+    let _ = words.try_remove(0u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    match kind {
+        "text" => {
+            if words.len() != 1u64 { return bt_refuse(how) }
+            out.push_str(words[0u64])
+        },
+        "paste" => {
+            if words.len() != 1u64 { return bt_refuse(how) }
+            vt.encode_paste_into(words[0u64], app.wins[at].model.panes[pi].state.term.modes().bracketed_paste, mut out)
+        },
+        "keys" => {
+            if words.is_empty() { return bt_refuse(how) }
+            for word in words {
+                let chord: BtChord = km_parse_chord(word, app.platform) ?? return bt_refuse("$word is not a key")
+                let mods: vt.KeyMods = ui.terminal.mods_from_host_for(bt_chord_mods(chord, app.platform), app.platform)
+                let key: vt.Key = ui.terminal.key_from_host(chord.key, mods) ?? return bt_refuse("$word is not a key")
+                let typed: str = ""
+                // A plain character is the text it types.
+                let plain: bool = !mods.ctrl && !mods.alt && !mods.super_key
+                if plain && key is .Char(cp) {
+                    std.text.push_scalar(mut typed, if mods.shift && cp >= 97u32 && cp <= 122u32 { cp - 32u32 } else { cp })
+                    out.push_str(typed)
+                    typed = ""
+                }
+                else {
+                    let config: vt.KeyEncodeConfig = vt.KeyEncodeConfig { modes: app.wins[at].model.panes[pi].state.term.modes(), kitty: app.wins[at].model.panes[pi].state.term.kitty_flags() }
+                    vt.encode_key_into(vt.KeyEvent { key, mods }, config, mut out)
+                }
+            }
+        },
+        "mouse" => {
+            let button: vt.MouseButton = bt_button(bt_flag_value(mut words, "--button") ?? "left") ?? return bt_refuse("--button left|middle|right|none")
+            let mods: vt.KeyMods = match bt_flag_value(mut words, "--mods") {
+                .Some(m) => ui.terminal.mods_from_host_for(bt_chord_mods(km_parse_chord("$m+a", app.platform) ?? return bt_refuse("$m is not a key"), app.platform), app.platform),
+                .None => vt.KeyMods.none(),
+            }
+            if words.len() != 3u64 { return bt_refuse(how) }
+            let action: vt.MouseAction = match words[0u64] { "press" => .Press, "release" => .Release, "move" => .Move, _ => return bt_refuse(how) }
+            let col: u64 = bt_number(words[1u64]) ?? return bt_refuse(how)
+            let row: u64 = bt_number(words[2u64]) ?? return bt_refuse(how)
+            vt.encode_mouse_into(vt.MouseEvent { button, action, mods, col, row }, app.wins[at].model.panes[pi].state.term.modes(), mut out)
+            if out.len() == 0u64 { return bt_refuse("its program does not ask for the mouse") }
+        },
+        _ => return bt_refuse(how),
+    }
+    let bytes: str = std.bytes.Bytes.into_str(move out) ?? return bt_refuse("those bytes are not text")
+    if !bt_type_into(mut app, at, pane, bytes, mux) { return bt_refuse("its program has ended") }
+    bt_done(spot)
+}
+
+priv fn bt_ask_state(words: [str]) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let path: str = bt_ctl_socket()
+    let got = try keep.ask_door(path, std.json.encode(BtAsk { words: bt_owned(words) }))
+    let .Ok(pair) = got else { return .Err("the terminal does not answer") }
+    let (done, said) = pair
+    if !done { return .Err(std.text.trim_end(said).clone()) }
+    .Ok(std.text.trim_end(said).clone())
+}
+
+priv fn bt_owned(words: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    for w in words { out.push(w.clone()) }
+    out
+}
+
+/// Waits for the block that `parts` tells of: its end, the shell's prompt, or
+/// `idle` milliseconds without output. Gives the status to end with.
+priv fn bt_wait_block(ask: [str], parts: [str], until: str, idle: str, seconds: Option<u64>) -> u64 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let kept: str = parts[0u64].clone()
+    if parts[1u64] == "0" { return bt_number(parts[2u64]) ?? 0u64 }
+    // `keep` holds the program, so it is the one to say when it ends or rests.
+    if until != "prompt" && !kept.is_empty() {
+        let cmd: std.sys.Command = std.sys.command(bt_beside_me("keep"))
+        cmd.args = if until == "exit" { ["wait", kept.clone(), "--end"] } else { ["wait", kept.clone(), "--idle", "${idle}ms"] }
+        if seconds is .Some(s) { cmd.args.push("--timeout"); cmd.args.push("$s") }
+        let ran = try std.sys.Process.run_status(cmd)
+        // Words on stderr mean it could not reach the program, which may be over.
+        if ran is .Ok(out) && out.stderr.is_empty() && out.status is .Code { code } { return code.to_u64() }
+    }
+    let begun: i64 = std.sys.Clock.wall().ns
+    let still: u64 = 0u64
+    while true {
+        std.sys.Clock.sleep(std.time.millis(100))
+        // A pane that has gone ended well.
+        let .Ok(now) = bt_ask_state(ask) else { break }
+        let at: Vec<str> = std.text.split(now, "\t")
+        if at.len() != 5u64 { break }
+        if at[1u64] == "0" { return bt_number(at[2u64]) ?? 0u64 }
+        still = if until == "prompt" && at[3u64] == "1" { still + 1u64 } else { 0u64 }
+        if still >= 3u64 { break }
+        if seconds is .Some(s) && std.sys.Clock.wall().ns - begun >= s.to_i64() * 1_000_000_000i64 { return 124u64 }
+    }
+    0u64
+}
+
+/// `bterm ctl wait BLOCK [--until exit|prompt|idle=MS] [--timeout SECONDS]`.
+/// Ends with the program's status, or 124 when the time runs out.
+priv fn bt_ctl_until(asked: BtAsk) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let words: Vec<str> = []
+    for i in 1u64..asked.words.len() { words.push(asked.words[i].clone()) }
+    let until: str = bt_flag_value(mut words, "--until") ?? "exit"
+    let seconds: Option<u64> = match bt_flag_value(mut words, "--timeout") { .Some(s) => bt_number(s), .None => .None }
+    let json: bool = bt_flag(mut words, "--json")
+    let window: Option<str> = bt_flag_value(mut words, "--window")
+    let how: str = "bterm: wait BLOCK [--until exit|prompt|idle=MS] [--timeout SECONDS]"
+    let idle: str = if until.starts_with("idle=") { until[5u64..until.len()].clone() } else { "" }
+    if words.len() != 1u64 || (until != "exit" && until != "prompt" && bt_number(idle) is .None) { std.sys.Stdio.eprintln(how); return 2u8 }
+    let ask: Vec<str> = ["state", words[0u64].clone()]
+    if window is .Some(w) { ask.push("--window"); ask.push(w.clone()) }
+    let first: str = match bt_ask_state(ask.view_of()) { .Ok(s) => s.clone(), .Err(why) => { std.sys.Stdio.eprintln("bterm: ${why.clone()}"); return 1u8 } }
+    let parts: Vec<str> = std.text.split(first, "\t")
+    if parts.len() != 5u64 { std.sys.Stdio.eprintln("bterm: the terminal does not answer"); return 1u8 }
+    ask[1u64] = parts[4u64].clone()
+    if !idle.is_empty() && parts[0u64].is_empty() { std.sys.Stdio.eprintln("bterm: only a kept program can be waited on until idle"); return 1u8 }
+    let status: u64 = bt_wait_block(ask.view_of(), parts.view_of(), until, idle, seconds)
+    if json { let _ = try std.sys.Stdio.write_out("{\"status\":$status}\n") }
+    status.to_u8()
+}
+
+/// `open [--split right|down|--tab|--preview] PATH[:LINE[:COL]]...`: a block for
+/// each file, and its number. A file already open is shown instead, unless a new
+/// block is asked for by name. `--preview` keeps one block for looking and
+/// leaves the keyboard where it was.
+priv fn bt_ctl_open(mut app: BtApp, win_id: u64, mut words: Vec<str>, from: str, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let how: str = "open [--split right|down|--tab|--preview] [--wait] PATH[:LINE[:COL]]..."
+    let side: str = bt_flag_value(mut words, "--split") ?? if bt_flag(mut words, "--down") { "down" } else { "" }
+    if !side.is_empty() && side != "right" && side != "down" { return bt_refuse(how) }
+    let in_tab: bool = bt_flag(mut words, "--tab")
+    let preview: bool = bt_flag(mut words, "--preview")
+    if words.is_empty() || (preview && (words.len() != 1u64 || in_tab)) { return bt_refuse(how) }
+    let out: str = ""
+    for word in words {
+        if bt_is_chat_link(word) {
+            bt_chat_link(mut app, win_id, word, mux, now_ns)?
+            out.push(bt_focused_text(app, win_id))
+            continue
+        }
+        let (path, line, col) = bt_file_caret(word)
+        let full: str = if path.starts_with("/") { path } else { std.path.join(from, path) }
+        if bt_plugin_route(mut app, win_id, full, mux, now_ns) { out.push(bt_focused_text(app, win_id)); continue }
+        let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+        let before: Option<PaneId> = ly_active_pane(app.wins[wi].model.ws)
+        if !preview && !in_tab && side.is_empty() {
+            let shown: Option<(u64, PaneId)> = .None
+            for o in app.extra.opened {
+                if o.file != full { continue }
+                if bt_pane_numbered(app.wins.view_of(), o.pane) is .Some(found) {
+                    let (at, pane) = found
+                    if bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) is .Some(pi) && app.wins[at].model.panes[pi].running && app.wins[at].model.panes[pi].kept == o.kept { shown = .Some(found) }
+                }
+            }
+            if shown is .Some(found) {
+                let (at, pane) = found
+                bt_go_to(mut app, at, pane, mux, now_ns)
+                out.push("${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n")
+                continue
+            }
+        }
+        // The preview before this one gives up its block.
+        let old: Option<(u64, PaneId)> = if preview { bt_pane_numbered(app.wins.view_of(), app.extra.preview) } else { .None }
+        let folder: str = std.path.parent(full) ?? ""
+        let edit: str = if preview {
+            let spot: str = match line { .Some(n) => "$full:$n", .None => full.clone() }
+            "exec ${desk.quoted(bt_beside_me("look"))} ${desk.quoted(spot)}"
+        } else { bt_edit_at(full, line, col) }
+        if in_tab { bt_open_tab(mut app, win_id, folder, edit, mux, now_ns) }
+        else { bt_exec_split(mut app, win_id, if side == "down" { SplitDir.Vertical } else { SplitDir.Horizontal }, edit, mux, now_ns) }
+        let made: str = std.text.trim_end(bt_focused_text(app, win_id)).clone()
+        out.push("$made\n")
+        if preview {
+            app.extra.preview = made
+            if old is .Some(found) {
+                let (at, pane) = found
+                if before != .Some(pane) { bt_close_pane_force(mut app, app.wins[at].model.win_id, pane, mux, now_ns) }
+            }
+            if before is .Some(pane) && bt_find_win_idx(app.wins.view_of(), win_id) is .Some(now) { bt_go_to(mut app, now, pane, mux, now_ns) }
+        } else if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(now) && bt_active_index(app, now) is .Some(pi) {
+            app.extra.opened.push(BtOpened { file: full.clone(), pane: made, kept: app.wins[now].model.panes[pi].kept.clone() })
+        }
+    }
+    bt_done(out)
+}
+
+/// A file shown in a block, so that asking for it again goes there.
+priv struct BtOpened { file: str, pane: str, kept: str }
+
+/// `move BLOCK below|above|left-of|right-of BLOCK`, `tab N`, `new-tab` or
+/// `window KEY [--whole-tab]`, each by the move we already have.
+priv fn bt_ctl_move(mut app: BtApp, win_id: u64, mut words: Vec<str>, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let how: str = "move BLOCK below|above|left-of|right-of BLOCK | tab N | new-tab | window KEY [--whole-tab]"
+    let whole: bool = bt_flag(mut words, "--whole-tab")
+    if words.len() < 2u64 { return bt_refuse(how) }
+    let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
+    let zone: str = match words[1u64] { "below" => "down", "above" => "up", "left-of" => "left", "right-of" => "right", _ => "" }
+    let old: Vec<str> = if !zone.is_empty() && words.len() == 3u64 {
+        let (to, onto) = bt_block_named(app, win_id, words[2u64]) ?? return bt_refuse("there is no pane ${words[2u64]}")
+        ["drop-pane", words[0u64].clone(), "${app.wins[to].model.win_id}.${ly_pane_raw(onto)}", zone]
+    } else if words[1u64] == "new-tab" && words.len() == 2u64 {
+        ["break-pane", words[0u64].clone()]
+    } else if words[1u64] == "tab" && words.len() == 3u64 {
+        bt_go_to(mut app, at, pane, mux, now_ns)
+        ["join-pane", words[2u64].clone()]
+    } else if words[1u64] == "window" && words.len() == 3u64 {
+        let key: str = if words[2u64].is_empty() { "${app.wins[0u64].model.win_id}" } else { words[2u64].clone() }
+        if whole {
+            bt_go_to(mut app, at, pane, mux, now_ns)
+            ["move-tab-window", "--window", key]
+        } else { ["send-pane", words[0u64].clone(), "window", key] }
+    } else {
+        return bt_refuse(how)
+    }
+    bt_ctl_words(mut app, BtAsk { words: old }, mux, now_ns)
+}

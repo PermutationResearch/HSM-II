@@ -1,0 +1,160 @@
+/// The flattened device tree that tells the kernel what the machine holds.
+/// The addresses are vibemon's (vmm/src/layout.rs).
+namespace vmm
+
+pub const DRAM_BASE: u64 = 0x8000_0000
+pub const KERNEL_OFFSET: u64 = 0x20_0000
+pub const TREE_ROOM: u64 = 0x20_0000
+pub const DIST_BASE: u64 = 0x0800_0000
+pub const REDIST_BASE: u64 = 0x080a_0000
+pub const UART_BASE: u64 = 0x0900_0000
+pub const UART_SIZE: u64 = 0x1000
+
+const SPI: u32 = 0u32
+const PPI: u32 = 1u32
+const EDGE: u32 = 1u32
+const LEVEL: u32 = 4u32
+const GIC: u32 = 1u32
+const CLOCK: u32 = 2u32
+
+pub struct Board {
+    pub memory: u64
+    pub cmdline: str
+    pub dist_size: u64
+    pub redist_size: u64
+}
+
+/// The structure and the names of a tree as they are built.
+priv struct Tree {
+    body: Vec<u8> = []
+    names: Vec<u8> = []
+}
+
+priv fn word(mut out: Vec<u8>, value: u32) {
+    for shift in [24u32, 16u32, 8u32, 0u32] { out.push(((value >> shift) & 0xffu32).to_u8()) }
+}
+
+priv fn pad(mut out: Vec<u8>) {
+    while out.len() % 4u64 != 0u64 { out.push(0u8) }
+}
+
+priv fn begin(mut t: Tree, name: str) {
+    word(mut t.body, 1u32)
+    for b in std.bytes.of_str(name) { t.body.push(b) }
+    t.body.push(0u8)
+    pad(mut t.body)
+}
+
+priv fn end(mut t: Tree) { word(mut t.body, 2u32) }
+
+priv fn prop(mut t: Tree, name: str, value: [u8]) {
+    word(mut t.body, 3u32)
+    word(mut t.body, value.len().to_u32())
+    word(mut t.body, t.names.len().to_u32())
+    for b in std.bytes.of_str(name) { t.names.push(b) }
+    t.names.push(0u8)
+    for b in value { t.body.push(b) }
+    pad(mut t.body)
+}
+
+/// Strings, each ended by a zero byte.
+priv fn text(mut t: Tree, name: str, values: [str]) {
+    let out: Vec<u8> = []
+    for v in values {
+        for b in std.bytes.of_str(v) { out.push(b) }
+        out.push(0u8)
+    }
+    prop(mut t, name, out.view_of())
+}
+
+priv fn cells(mut t: Tree, name: str, values: [u32]) {
+    let out: Vec<u8> = []
+    for v in values { word(mut out, v) }
+    prop(mut t, name, out.view_of())
+}
+
+/// Numbers of two cells each.
+priv fn wide(mut t: Tree, name: str, values: [u64]) {
+    let out: Vec<u8> = []
+    for v in values {
+        word(mut out, (v >> 32u32).to_u32())
+        word(mut out, (v & 0xffff_ffffu64).to_u32())
+    }
+    prop(mut t, name, out.view_of())
+}
+
+/// The tree of a machine with one processor, its interrupt controller, its
+/// timer and a serial port.
+pub fn device_tree(b: Board) -> Vec<u8> {
+    let t = Tree {}
+    begin(mut t, "")
+    text(mut t, "compatible", ["linux,dummy-virt"])
+    cells(mut t, "#address-cells", [2u32])
+    cells(mut t, "#size-cells", [2u32])
+    cells(mut t, "interrupt-parent", [GIC])
+    begin(mut t, "cpus")
+    cells(mut t, "#address-cells", [2u32])
+    cells(mut t, "#size-cells", [0u32])
+    begin(mut t, "cpu@0")
+    text(mut t, "device_type", ["cpu"])
+    text(mut t, "compatible", ["arm,arm-v8"])
+    text(mut t, "enable-method", ["psci"])
+    wide(mut t, "reg", [0u64])
+    end(mut t)
+    end(mut t)
+    begin(mut t, "memory@80000000")
+    text(mut t, "device_type", ["memory"])
+    wide(mut t, "reg", [DRAM_BASE, b.memory])
+    end(mut t)
+    begin(mut t, "chosen")
+    text(mut t, "bootargs", [b.cmdline.clone()])
+    end(mut t)
+    begin(mut t, "intc@8000000")
+    text(mut t, "compatible", ["arm,gic-v3"])
+    prop(mut t, "interrupt-controller", [])
+    cells(mut t, "#interrupt-cells", [3u32])
+    wide(mut t, "reg", [DIST_BASE, b.dist_size, REDIST_BASE, b.redist_size])
+    cells(mut t, "phandle", [GIC])
+    cells(mut t, "#address-cells", [2u32])
+    cells(mut t, "#size-cells", [2u32])
+    prop(mut t, "ranges", [])
+    cells(mut t, "interrupts", [PPI, 9u32, LEVEL])
+    end(mut t)
+    begin(mut t, "timer")
+    text(mut t, "compatible", ["arm,armv8-timer"])
+    prop(mut t, "always-on", [])
+    cells(mut t, "interrupts", [PPI, 13u32, LEVEL, PPI, 14u32, LEVEL, PPI, 11u32, LEVEL, PPI, 10u32, LEVEL])
+    end(mut t)
+    begin(mut t, "apb-pclk")
+    text(mut t, "compatible", ["fixed-clock"])
+    cells(mut t, "#clock-cells", [0u32])
+    cells(mut t, "clock-frequency", [24_000_000u32])
+    text(mut t, "clock-output-names", ["clk24mhz"])
+    cells(mut t, "phandle", [CLOCK])
+    end(mut t)
+    begin(mut t, "psci")
+    text(mut t, "compatible", ["arm,psci-1.0", "arm,psci-0.2"])
+    text(mut t, "method", ["hvc"])
+    end(mut t)
+    begin(mut t, "uart@9000000")
+    text(mut t, "compatible", ["ns16550a"])
+    wide(mut t, "reg", [UART_BASE, UART_SIZE])
+    cells(mut t, "clocks", [CLOCK])
+    text(mut t, "clock-names", ["apb_pclk"])
+    cells(mut t, "interrupts", [SPI, 0u32, EDGE])
+    end(mut t)
+    end(mut t)
+    word(mut t.body, 9u32)
+
+    // The header, then an empty list of reserved memory, the tree and the names.
+    let out: Vec<u8> = []
+    let body_at = 56u32
+    let names_at = body_at + t.body.len().to_u32()
+    for v in [0xd00d_feedu32, names_at + t.names.len().to_u32(), body_at, names_at, 40u32, 17u32, 16u32, 0u32, t.names.len().to_u32(), t.body.len().to_u32()] {
+        word(mut out, v)
+    }
+    for _i in 0..16 { out.push(0u8) }
+    for x in t.body { out.push(x) }
+    for x in t.names { out.push(x) }
+    out
+}

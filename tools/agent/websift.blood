@@ -1,0 +1,54 @@
+namespace agent
+
+// `site:`, `-site:`, `after:` and `before:` of a web search, for the engines
+// that take these as fields of the request. The others read them in the query,
+// so it goes to them as it is.
+
+priv struct WebSift { words: Vec<str> = [], sites: Vec<str> = [], not_sites: Vec<str> = [], after: str = "", before: str = "" }
+
+/// A date as the engines want it: `2025`, `2025-03` and `2025-03-09` are all taken.
+priv fn sift_date(said: str) -> str {
+    let parts = std.text.split(said, "-")
+    for p in parts { if (std.num.parse_u64(p) ?? 9_999_999u64) > 9999u64 { return "" } }
+    if parts.len() > 3 || parts[0].len() != 4 { return "" }
+    let month = if parts.len() > 1 { parts[1] } else { "01" }
+    let day = if parts.len() > 2 { parts[2] } else { "01" }
+    "${parts[0]}-${if month.len() == 1 { "0" } else { "" }}$month-${if day.len() == 1 { "0" } else { "" }}$day"
+}
+
+priv fn web_sift(query: str) -> WebSift {
+    let out = WebSift {}
+    for w in std.text.split(query, " ") {
+        let low = std.text.lower(w)
+        if low.starts_with("site:") && w.len() > 5 { out.sites.push(w[5..w.len()].clone()) }
+        else if low.starts_with("-site:") && w.len() > 6 { out.not_sites.push(w[6..w.len()].clone()) }
+        else if low.starts_with("after:") && !sift_date(w[6..w.len()]).is_empty() { out.after = sift_date(w[6..w.len()]) }
+        else if low.starts_with("before:") && !sift_date(w[7..w.len()]).is_empty() { out.before = sift_date(w[7..w.len()]) }
+        else if !w.is_empty() { out.words.push(w.clone()) }
+    }
+    out
+}
+
+/// The query and the further members of the request. A query of operators
+/// alone stays as it was, since an engine wants words.
+pub fn web_sifted(engine: str, query: str) -> (str, str) {
+    let sift = web_sift(query)
+    let (sites, not_sites, after, before) = match engine {
+        "tavily" => ("include_domains", "exclude_domains", "start_date", "end_date"),
+        "exa" => ("includeDomains", "excludeDomains", "startPublishedDate", "endPublishedDate"),
+        "sofya" => ("include_domains", "exclude_domains", "", ""),
+        "keenable" => ("site", "", "published_after", "published_before"),
+        _ => ("", "", "", ""),
+    }
+    if sites.is_empty() || sift.words.is_empty() { return (query.clone(), "") }
+    let more: str = ""
+    let left: Vec<str> = sift.words.clone()
+    if engine == "keenable" && sift.sites.len() == 1 { more.push(",\"site\":${std.json.encode(sift.sites[0])}") }
+    else if engine != "keenable" && !sift.sites.is_empty() { more.push(",\"$sites\":${std.json.encode(sift.sites)}") }
+    else { for d in sift.sites { left.push("site:$d") } }
+    if !not_sites.is_empty() && !sift.not_sites.is_empty() { more.push(",\"$not_sites\":${std.json.encode(sift.not_sites)}") }
+    else { for d in sift.not_sites { left.push("-site:$d") } }
+    if !after.is_empty() && !sift.after.is_empty() { more.push(",\"$after\":\"${sift.after}\"") } else if !sift.after.is_empty() { left.push("after:${sift.after}") }
+    if !before.is_empty() && !sift.before.is_empty() { more.push(",\"$before\":\"${sift.before}\"") } else if !sift.before.is_empty() { left.push("before:${sift.before}") }
+    (std.text.join(left, " "), more)
+}

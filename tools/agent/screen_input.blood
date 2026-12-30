@@ -1,0 +1,113 @@
+namespace agent
+
+// How the line one types in takes leaving, clearing and lone words.
+
+/// What the settings say of the prompt's keys.
+pub struct InputWays {
+    /// What Ctrl-D on an empty line, and Ctrl-C on a full one, ask for first:
+    /// nothing, the same key again, or a yes: `none`, `double`, `confirm`.
+    pub exit: str = "none"
+    pub clear: str = "none"
+    /// Cleared text comes back with the arrow up.
+    pub recall: bool = true
+    /// `exit`, `quit` and `q` before the first message leave.
+    pub bare_exit: bool = true
+    /// A command's name alone runs it.
+    pub bare_slash: bool = false
+    /// Words that only say: go on.
+    pub continues: Vec<str> = []
+    /// Two Escapes on an empty line: `tree`, `branch` (back one) or `none`.
+    pub escapes: str = "none"
+    /// How many of what Tab offers are shown, 3 to 20.
+    pub shown: u64 = 6
+}
+
+pub fn input_ways(s: Settings) -> InputWays fails { Failed } {
+    let w = InputWays {}
+    w.exit = one_of_these(s.word("", "input", "confirmExit", "off"), "input.confirmExit", ["off", "none", "double", "confirm"])?
+    w.clear = one_of_these(s.word("", "input", "confirmClear", "off"), "input.confirmClear", ["off", "none", "double", "confirm"])?
+    w.recall = if s.value("composer", "recallClearedDrafts") is .Some(v) { v.as_bool() ?? true } else { true }
+    w.bare_exit = if s.value("input", "bareExitOnEmptySession") is .Some(v) { v.as_bool() ?? true } else { true }
+    w.bare_slash = s.yes("input", "bareSlashCommands")
+    w.continues = if s.value("input", "continueShortcuts") is .Some(_) { s.list("input", "continueShortcuts") } else { [".", "c"] }
+    w.escapes = one_of_these(s.word("", "chat", "doubleEscapeAction", "rewind"), "doubleEscapeAction", ["none", "tree", "branch", "rewind"])?
+    w.shown = std.num.min(std.num.max(s.number(-1.0, "chat", "autocompleteMaxVisible", 10.0).to_u64(), 3), 20)
+    w
+}
+
+priv fn one_of_these(given: str, name: str, words: [str]) -> str fails { Failed } {
+    for w in words { if w == given { return given.clone() } }
+    fail Failed { why: "$name is ${std.text.join([x.clone() for x in words], ", ")}" }
+}
+
+/// A second press of the same key soon after the first.
+priv const PRESS_AGAIN: i64 = 1_500_000_000
+
+/// Whether what is typed may go. With `confirmClear`, not at the first try.
+pub fn Line.may_clear(mut l: Line, now: i64) -> bool needs { Person } {
+    if l.ways.clear == "double" {
+        if l.armed_clear > 0 && now - l.armed_clear < PRESS_AGAIN { l.armed_clear = 0; l.note = ""; return true }
+        l.armed_clear = now
+        l.note = "Ctrl-C again clears the line"
+        return false
+    }
+    l.ways.clear != "confirm" || (Person.ask(Ask { kind: "ask", text: "Clear what you typed?", choices: ["yes", "no"] }) ?? "") == "yes"
+}
+
+/// Whether to leave. With `confirmExit`, not at the first try.
+pub fn Line.may_quit(mut l: Line, now: i64) -> bool needs { Person } {
+    if l.ways.exit == "double" {
+        if l.armed_quit > 0 && now - l.armed_quit < PRESS_AGAIN { return true }
+        l.armed_quit = now
+        l.note = "the same key again leaves"
+        return false
+    }
+    l.ways.exit != "confirm" || (Person.ask(Ask { kind: "ask", text: "Leave the chat?", choices: ["yes", "no"] }) ?? "") == "yes"
+}
+
+/// An Escape on an empty line. True at the second one in a row.
+pub fn Line.escaped(mut l: Line, now: i64) -> bool {
+    if l.ways.escapes == "none" || !l.text.is_empty() { return false }
+    if l.armed_escape > 0 && now - l.armed_escape < PRESS_AGAIN { l.armed_escape = 0; return true }
+    l.armed_escape = now
+    false
+}
+
+priv const EMOTICONS: [(str, str); 7] = [(":D", "😄"), (":)", "🙂"), (":-)", "🙂"), (":(", "🙁"), (":-(", "🙁"), (";)", "😉"), (":P", "😛")]
+
+/// `:D` or `:-)` before the cursor, a word by itself, becomes its emoji.
+pub fn Line.emoticon(mut l: Line) {
+    if l.at == 0 || l.at > l.text.len() || l.text.byte(l.at - 1) != 32 { return }
+    let before = l.text[0..l.at - 1].clone()
+    for e in EMOTICONS {
+        if !before.ends_with(e.0) { continue }
+        let from = before.len() - e.0.len()
+        if from > 0 && before.byte(from - 1) != 32 && before.byte(from - 1) != 10 { continue }
+        l.text = "${l.text[0..from]}${e.1}${l.text[l.at - 1..l.text.len()]}"
+        l.at = from + e.1.len() + 1
+        return
+    }
+}
+
+/// What a line of words alone stands for: leaving, going on, or a command. None
+/// if it is to be taken as it is; empty if it is to be asked for again.
+pub fn Line.bare_words(mut l: Line, words: str, started: bool, commands: [str]) -> Option<str> {
+    let low = std.text.lower(words)
+    if !started && l.ways.bare_exit && (low == "exit" || low == "quit" || low == "q") { return .Some("/quit") }
+    for c in l.ways.continues { if c == words { return .Some("Go on.") } }
+    if !l.ways.bare_slash { return .None }
+    for c in commands {
+        if std.text.trim(c) != "/$words" { continue }
+        // In the middle of a talk the word may well be meant for the model.
+        if started && l.armed_slash != words {
+            l.armed_slash = words.clone()
+            l.note = "/$words: send it again to run it"
+            l.insert(words)
+            return .Some("")
+        }
+        l.armed_slash = ""
+        l.note = ""
+        return .Some("/$words")
+    }
+    .None
+}

@@ -1,0 +1,216 @@
+namespace agent
+
+// `keybindings.yml` of the settings folder, in omp's form: an action, and a
+// chord or a list of chords for it. A terminal sends a chord as some bytes.
+
+/// The bytes a terminal may send for a chord such as `Ctrl+P` or `alt-up`. None
+/// for one that no terminal of the old kind can tell apart.
+pub fn chord_bytes(name: str) -> Vec<str> {
+    let low = std.text.lower(std.text.trim(name))
+    let parts = std.text.split(std.text.replace(low, "-", "+"), "+")
+    let key: str = parts[parts.len() - 1].clone()
+    let ctrl = false
+    let alt = false
+    let shift = false
+    for i in 0..parts.len() - 1 {
+        match parts[i] { "ctrl" => ctrl = true, "alt" | "option" => alt = true, "shift" => shift = true, "" => {}, _ => return [] }
+    }
+    // A plus or a minus as the key itself.
+    if key.is_empty() && low.len() > 0 { key = low[low.len() - 1..low.len()].clone() }
+    let mods: u64 = 1 + (if shift { 1 } else { 0 }) + (if alt { 2 } else { 0 }) + (if ctrl { 4 } else { 0 })
+    let ends: [(str, str); 6] = [("up", "A"), ("down", "B"), ("right", "C"), ("left", "D"), ("home", "H"), ("end", "F")]
+    for e in ends {
+        if e.0 != key { continue }
+        return if mods == 1 { ["\u{1b}[${e.1}", "\u{1b}O${e.1}"] } else { ["\u{1b}[1;$mods${e.1}"] }
+    }
+    let tildes: [(str, str); 4] = [("insert", "2"), ("delete", "3"), ("pageup", "5"), ("pagedown", "6")]
+    for t in tildes { if t.0 == key { return if mods == 1 { ["\u{1b}[${t.1}~"] } else { ["\u{1b}[${t.1};$mods~"] } } }
+    if key == "enter" || key == "return" {
+        return if mods == 1 { ["\r"] } else if mods == 3 { ["\u{1b}\r"] } else { ["\u{1b}[13;${mods}u"] }
+    }
+    if key == "tab" { return if mods == 1 { ["\t"] } else if mods == 2 { ["\u{1b}[Z"] } else { [] } }
+    let before: str = if alt { "\u{1b}" } else { "" }
+    if key == "escape" || key == "esc" { return if mods == 1 { ["\u{1b}"] } else { [] } }
+    if key == "backspace" { return if ctrl { ["$before\u{8}"] } else { ["$before\u{7f}"] } }
+    if key == "space" { return if ctrl { ["$before\u{0}"] } else { ["$before "] } }
+    if key.len() >= 2 && key.byte(0) == 102 { return if mods == 1 && key_bytes(key) is .Some(b) { [b.clone()] } else { [] } }
+    if key.len() != 1 { return [] }
+    let c = key.byte(0)
+    if ctrl {
+        if c == 94 || c == 54 && shift { return ["$before\u{1e}"] }
+        // Ctrl-- and Ctrl-_ are one byte, and so is Ctrl-].
+        if c == 45 || c == 95 { return ["$before\u{1f}"] }
+        if c == 93 { return ["$before\u{1d}"] }
+        if shift || c < 97 || c > 122 { return [] }
+        return ["$before${std.text.from_utf8_lossy([c - 96])}"]
+    }
+    ["$before${if shift { std.text.upper(key) } else { key.clone() }}"]
+}
+
+/// Actions of the line itself: the bytes our line reads them as, and the chords
+/// they have without a word from the person.
+priv const EDITING: [(str, str, str); 34] = [
+    ("tui.editor.cursorUp", "\u{1b}[A", "up"), ("tui.editor.cursorDown", "\u{1b}[B", "down"),
+    ("tui.editor.cursorLeft", "\u{2}", "left ctrl+b"), ("tui.editor.cursorRight", "\u{6}", "right ctrl+f"),
+    ("tui.editor.cursorLineStart", "\u{1}", "home ctrl+a"), ("tui.editor.cursorLineEnd", "\u{5}", "end ctrl+e"),
+    ("tui.editor.deleteCharBackward", "\u{7f}", "backspace"), ("tui.editor.deleteCharForward", "\u{1b}[3~", "delete"),
+    ("tui.editor.deleteWordBackward", "\u{17}", "ctrl+w alt+backspace"), ("tui.editor.deleteToLineEnd", "\u{b}", "ctrl+k"),
+    ("tui.editor.deleteToLineStart", "\u{15}", "ctrl+u"), ("tui.input.submit", "\r", "enter"),
+    ("tui.input.newLine", "\n", "alt+enter ctrl+j"), ("tui.input.tab", "\t", "tab"),
+    ("app.history.search", "\u{12}", "ctrl+r"), ("app.editor.external", "\u{7}", "ctrl+g"),
+    ("app.clipboard.pasteImage", "\u{16}", "ctrl+v"),
+    ("tui.editor.cursorWordLeft", "@wordLeft", "alt+left ctrl+left alt+b"), ("tui.editor.cursorWordRight", "@wordRight", "alt+right ctrl+right alt+f"),
+    ("tui.editor.deleteWordForward", "@deleteWord", "alt+d alt+delete"), ("tui.editor.pageUp", "@pageUp", "pageup"),
+    ("tui.editor.pageDown", "@pageDown", "pagedown"), ("tui.editor.yank", "@yank", "ctrl+y"), ("tui.editor.yankPop", "@yankPop", "alt+y"),
+    ("tui.editor.undo", "@undo", "ctrl+- ctrl+_"), ("tui.editor.redo", "@redo", "ctrl+^ ctrl+shift+6"),
+    ("tui.editor.jumpForward", "@jumpForward", "ctrl+]"), ("tui.editor.jumpBackward", "@jumpBackward", "ctrl+alt+]"),
+    ("app.message.followUp", "\r", "ctrl+enter ctrl+q"), ("app.message.dequeue", "@dequeue", "alt+up shift+up"),
+    ("app.clipboard.copyLine", "@copyLine", "alt+shift+l"), ("app.clipboard.copyPrompt", "@copyPrompt", "alt+shift+c"),
+    ("tui.input.copy", "@copyInput", ""),
+    ("app.display.reset", "@reset", "alt+l"),
+]
+
+/// Actions that are a command of ours.
+priv const ACTING: [(str, str); 19] = [
+    ("app.btw.inject", "/inject"), ("app.local.open", "/local"),
+    ("app.tools.toggleVisibility", "/activity"),
+    ("app.model.cycleForward", "/model next"), ("app.model.cycleBackward", "/model prev"), ("app.model.select", "/model roles"),
+    ("app.model.selectTemporary", "/model pick"), ("app.thinking.cycle", "/think next"),
+    ("app.clipboard.pasteTextRaw", "/paste-text"), ("app.plan.toggle", "/plan"),
+    ("app.tools.expand", "/open"), ("app.thinking.toggle", "/thoughts"), ("app.retry", "/retry"),
+    ("app.live.toggle", "/live"), ("app.agents.hub", "/hub"), ("app.links.hint", "/links"),
+    ("app.stt.toggle", "/dictate"), ("app.session.new", "/new"), ("app.session.tree", "/tree"),
+]
+
+/// Commands that have a chord without a word from the person, beside `USUAL`.
+priv const ACTING_KEYS: [(str, str); 8] = [
+    ("app.btw.inject", "alt+i"),
+    ("app.model.cycleForward", "ctrl+p"), ("app.model.selectTemporary", "alt+p"), ("app.thinking.cycle", "shift+tab"),
+    ("app.plan.toggle", "alt+shift+p"), ("app.retry", "f5 alt+r"), ("app.clipboard.pasteTextRaw", "alt+shift+v"),
+    ("app.thinking.toggle", "ctrl+t"),
+]
+
+/// The file, as an object; Null if there is none.
+priv fn bindings_file() -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    for name in ["keybindings.yml", "keybindings.yaml", "keybindings.json"] {
+        let path = std.path.join(settings_folder(), name)
+        let text = file_text(path) ?? continue
+        let json: str = if name.ends_with(".json") { text.clone() } else { try { yaml_json(text)? } catch { Failed { why } => fail Failed { why: "$path: $why" } } }
+        return std.json.Value.parse(json) ?? fail Failed { why: "$path cannot be read" }
+    }
+    std.json.Value.Null
+}
+
+priv fn chords_of(v: std.json.Value) -> Vec<str> {
+    if v.as_str() is .Some(one) { return [one.clone()] }
+    let out: Vec<str> = []
+    for x in parts_of(v) { out.push(x.as_str() ?? "") }
+    out
+}
+
+/// Puts the person's chords into the line. Gives what could not be done.
+pub fn Line.bind(mut l: Line) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let given = bindings_file()?
+    let left: Vec<str> = []
+    // Taken chords first: a chord given to one action is not silenced by
+    // having left another.
+    let taken: Vec<str> = []
+    let quiet: Vec<str> = []
+    // The chords a person said nothing about; theirs come later and win.
+    let named = names_in(given)
+    // A chord the person gave to anything has no other meaning by default.
+    let theirs: Vec<str> = []
+    for action in named { for chord in chords_of(dig(given, [action.clone()])) { for b in chord_bytes(chord) { theirs.push(b.clone()) } } }
+    for k in l.keys { theirs.push(k.0.clone()) }
+    for e in EDITING {
+        if named.contains(e.0) || !(e.1.starts_with("@") || e.0 == "app.message.followUp") { continue }
+        for chord in std.text.split(e.2, " ") { for b in chord_bytes(chord) { if !theirs.contains(b) { l.remap.push((b.clone(), e.1.clone())) } } }
+    }
+    for a in ACTING_KEYS {
+        if named.contains(a.0) { continue }
+        for x in ACTING { if x.0 != a.0 { continue }
+            for chord in std.text.split(a.1, " ") { for b in chord_bytes(chord) { if !theirs.contains(b) { l.keys.push((b.clone(), x.1.clone())) } } } }
+    }
+    for action in names_in(given) {
+        let bytes: Vec<str> = []
+        for chord in chords_of(dig(given, [action.clone()])) {
+            let made = chord_bytes(chord)
+            if made.is_empty() { left.push("$action: a terminal cannot tell $chord apart") }
+            for b in made { bytes.push(b.clone()) }
+        }
+        let known = false
+        for e in EDITING {
+            if e.0 != action { continue }
+            known = true
+            for d in std.text.split(e.2, " ") { for b in chord_bytes(d) { quiet.push(b.clone()) } }
+            for b in bytes { l.remap.push((b.clone(), e.1.clone())); taken.push(b.clone()) }
+        }
+        for a in ACTING {
+            if a.0 != action { continue }
+            known = true
+            // Its usual keys no longer run it.
+            let kept: Vec<(str, str)> = []
+            for k in l.keys { if k.1 != a.1 { kept.push((k.0.clone(), k.1.clone())) } }
+            for b in bytes { kept.push((b.clone(), a.1.clone())); taken.push(b.clone()) }
+            l.keys = kept
+        }
+        for a in FULL_KEYS {
+            if a.0 != action { continue }
+            known = true
+            let kept: Vec<(str, str)> = [(k.0.clone(), k.1.clone()) for k in l.full.keys if k.1 != a.0]
+            for b in bytes { kept.push((b.clone(), a.0.clone())) }
+            l.full.keys = kept
+        }
+        if action == "app.thinking.toggle" {
+            let kept: Vec<(str, str)> = [(k.0.clone(), k.1.clone()) for k in l.full.keys if k.1 != action]
+            for b in bytes { kept.push((b.clone(), action.clone())) }
+            l.full.keys = kept
+        }
+        if action == "app.stt.pushToTalk" {
+            known = true
+            if bytes.is_empty() { l.no_hold = true } else if bytes[0].len() == 1 { l.talk_byte = bytes[0].byte(0) } else { left.push("$action: only a key that sends one byte, such as Space or Ctrl-Space, can be held; `[]` turns holding off") }
+        }
+        for e in PICKING { if e.0 == action { known = true } }
+        if !known { left.push("$action: there is no such action here") }
+    }
+    for q in quiet {
+        let free = true
+        for t in taken { if t == q { free = false } }
+        if free { l.remap.push((q.clone(), "")) }
+    }
+    left
+}
+
+/// Keys of the lists and questions: an action, the name our lists know it by,
+/// and its chords.
+priv const PICKING: [(str, str, str); 16] = [
+    ("app.tree.previousBranch", "@prevBranch", ""), ("app.tree.nextBranch", "@nextBranch", ""), ("app.tree.graph", "\u{1b}b", "alt+b"),
+    ("app.session.family", "\u{1b}e", "alt+e"),
+    ("tui.select.up", "\u{1b}[A", "up"), ("tui.select.down", "\u{1b}[B", "down"), ("tui.select.pageUp", "\u{1b}[5~", "pageup"),
+    ("tui.select.pageDown", "\u{1b}[6~", "pagedown"), ("tui.select.confirm", "\r", "enter"), ("tui.select.cancel", "\u{1b}", "escape ctrl+c"),
+    ("app.session.delete", "\u{1b}[3~", "delete"), ("app.session.pin", "\u{1b}k", "alt+k"), ("app.session.unpin", "\u{1b}K", "alt+shift+k"),
+    ("app.approval.approve", "@approve", "ctrl+enter ctrl+q"), ("app.ask.hide", "@hide", "alt+h"), ("app.ask.note", "@note", "alt+n"),
+]
+
+/// What the bytes of a key stand for in lists and questions, the person's own
+/// chords last.
+pub fn picking_keys() -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let given = bindings_file()?
+    let named = names_in(given)
+    let out: Vec<Vec<str>> = []
+    for e in PICKING {
+        for chord in std.text.split(e.2, " ") { for b in chord_bytes(chord) { out.push([b.clone(), if named.contains(e.0) { "" } else { e.1.clone() }]) } }
+    }
+    for e in PICKING {
+        if !named.contains(e.0) { continue }
+        for chord in chords_of(dig(given, [e.0.clone()])) { for b in chord_bytes(chord) { out.push([b.clone(), e.1.clone()]) } }
+    }
+    std.json.encode(out)
+}
+
+/// The name a list knows a key by.
+pub fn picked_key(key: str) -> str needs { Addons } {
+    let name: str = key.clone()
+    for p in std.json.decode<Vec<Vec<str>>>(Addons.noted("picking_keys")) ?? [] { if p.len() == 2 && p[0] == key { name = p[1].clone() } }
+    name
+}

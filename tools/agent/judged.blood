@@ -1,0 +1,52 @@
+namespace agent
+
+// `act` and `expect`: the judge of `judge.blood` picks the element an intent
+// names, or checks a claim, and the browser and the desktop do the rest.
+
+priv fn Shop.judge_wanted(s: Shop, action: str, text: str) needs { Machine } fails { Failed } {
+    if !s.judge_offered() { fail Failed { why: "$action is off: it needs act.enabled and a judge named as `models.judge`" } }
+    if text.is_empty() { fail Failed { why: "$action needs text" } }
+}
+
+/// The lines of a tree that start with an element's `[id]`, and the chosen one's id.
+priv fn Shop.judge_element(s: Shop, intent: str, tree: str) -> str needs { Machine } fails { Failed } {
+    let ids: Vec<str> = []
+    let elements: Vec<str> = []
+    for line in std.text.lines(tree) {
+        let head = std.text.trim(line)
+        if !head.starts_with("[") { continue }
+        let end = std.text.find(head, "] ") ?? continue
+        ids.push(head[1..end].clone())
+        elements.push(head[end + 2..head.len()].clone())
+    }
+    let picked = s.judge_pick(intent, elements)? ?? fail Failed { why: "no element is what you mean by: $intent" }
+    ids[picked].clone()
+}
+
+priv fn Shop.judge_claim(s: Shop, claim: str, screen: str) -> str needs { Machine } fails { Failed } {
+    let (holds, reason) = s.judge_holds(claim, screen)?
+    if !holds { fail Failed { why: "it does not hold: $reason" } }
+    "{\"holds\":true,\"reason\":${std.json.encode(reason)}}"
+}
+
+/// `act` and `expect` on a tab.
+pub fn Shop.judged_page(s: Shop, mut c: Cdp, a: Act) -> str needs { Machine } fails { Failed } {
+    s.judge_wanted(a.action, a.text)?
+    if a.action == "expect" { return s.judge_claim(a.text, tree_of_page(mut c, true, a.selector, false, true)?)? }
+    let tree = tree_of_page(mut c, false, a.selector, false, false)?
+    let id = std.num.parse_u64(s.judge_element(a.text, tree)?) ?? fail Failed { why: "the element has no id" }
+    let fill = !a.value.is_empty()
+    let step = std.json.decode<Act>("{\"action\":\"${if fill { "fill" } else { "click" }}\",\"id\":$id,\"text\":${std.json.encode(a.value)}}") ?? fail Failed { why: "the step is not understood" }
+    s.on_tab(mut c, step)?
+}
+
+/// `act_on` and `expect` on the desktop.
+pub fn Shop.judged_desktop(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    s.judge_wanted(a.action, a.text)?
+    let tree = s.accessible(Move { action: "tree", name: a.name.clone() })?
+    if a.action == "expect" { return s.judge_claim(a.text, tree)? }
+    let element = s.judge_element(a.text, tree)?
+    let fill = !a.value.is_empty()
+    let step = Move { action: "act", element, act: if fill { "set_text" } else { "press" }, text: a.value.clone() }
+    s.on_desktop(mut step)?
+}

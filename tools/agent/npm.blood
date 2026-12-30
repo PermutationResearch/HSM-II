@@ -1,0 +1,643 @@
+namespace agent
+
+// Packs from npm, from Git and linked folders, as `omp plugin` has them: what
+// their `omp` (or `pi`) entry in package.json names, their features, their
+// settings, and a check that all of it is there.
+
+/// Where such a pack came from and what of it is on. Kept beside its folder,
+/// since a linked folder is the person's own.
+pub struct PackState { pub kind: str = "", pub spec: str = "", pub name: str = "", pub version: str = "", pub commit: str = "", pub features: std.json.Value = .Null }
+
+priv fn state_file(folder: str, dir: str) -> str { std.path.join(folder, ".state-$dir.json") }
+
+/// The name of a pack's folder, whether it is off or not.
+priv fn dir_of(pack: str) -> str {
+    let name = std.path.file_name(pack) ?? ""
+    if name.ends_with(".off") { name[0..name.len() - 4].clone() } else { name.clone() }
+}
+
+pub fn pack_state_in(folder: str, dir: str) -> PackState needs { std.sys.Fs } {
+    let v = std.json.Value.parse(file_text(state_file(folder, dir)) ?? "{}") ?? std.json.Value.Null
+    PackState { kind: text_at(v, "kind"), spec: text_at(v, "spec"), name: text_at(v, "name"), version: text_at(v, "version"), commit: text_at(v, "commit"), features: dig(v, ["features"]) }
+}
+
+priv fn keep_state(folder: str, dir: str, s: PackState) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(state_file(folder, dir), "{\"kind\":${std.json.encode(s.kind)},\"spec\":${std.json.encode(s.spec)},\"name\":${std.json.encode(s.name)},\"version\":${std.json.encode(s.version)},\"commit\":${std.json.encode(s.commit)},\"features\":${s.features.encode()}}\n")?
+}
+
+priv fn state_of(pack: str) -> PackState needs { std.sys.Fs } { pack_state_in(std.path.parent(pack) ?? ".", dir_of(pack)) }
+
+priv fn package_of(pack: str) -> std.json.Value needs { std.sys.Fs } {
+    std.json.Value.parse(file_text(std.path.join(pack, "package.json")) ?? "{}") ?? std.json.Value.Null
+}
+
+/// The `omp` entry of package.json, or else the `pi` one.
+priv fn manifest_of(pack: str) -> std.json.Value needs { std.sys.Fs } {
+    let v = package_of(pack)
+    if dig(v, ["omp"]) is .Null { dig(v, ["pi"]) } else { dig(v, ["omp"]) }
+}
+
+/// A list of words, or one.
+priv fn strings_in(v: std.json.Value) -> Vec<str> {
+    if v.as_str() is .Some(one) { return [one.clone()] }
+    let out: Vec<str> = []
+    for x in parts_of(v) { if x.as_str() is .Some(s) { out.push(s.clone()) } }
+    out
+}
+
+/// The features in use: those that were chosen, or else those on by default.
+priv fn chosen_features(manifest: std.json.Value, features: std.json.Value) -> Vec<str> {
+    if features.is_array() { return strings_in(features) }
+    let all = dig(manifest, ["features"])
+    [n.clone() for n in names_in(all) if dig(all, [n.clone(), "default"]).as_bool() ?? false]
+}
+
+/// What the manifest names under `key`, with what the features in use add, as
+/// whole paths inside the pack. What is not there or leads out is left out.
+priv fn entries_of(pack: str, key: str, features: std.json.Value) -> Vec<str> needs { std.sys.Fs } {
+    let m = manifest_of(pack)
+    let named = strings_in(dig(m, [key.clone()]))
+    for f in chosen_features(m, features) { for e in strings_in(dig(m, ["features", f.clone(), key.clone()])) { named.push(e.clone()) } }
+    let out: Vec<str> = []
+    let top = std.sys.Fs.resolve(pack) ?? return out
+    for e in named {
+        let at = std.sys.Fs.resolve(std.path.join(top, e)) ?? continue
+        if (at == top || at.starts_with("$top/")) && !out.contains(at) { out.push(at) }
+    }
+    out
+}
+
+priv fn is_module(name: str) -> bool {
+    !name.ends_with(".d.ts") && (name.ends_with(".ts") || name.ends_with(".js") || name.ends_with(".mjs") || name.ends_with(".cjs"))
+}
+
+priv fn index_of(folder: str) -> Option<str> needs { std.sys.Fs } {
+    for n in ["index.ts", "index.js", "index.mjs", "index.cjs"] {
+        let at = std.path.join(folder, n)
+        if std.sys.Fs.exists(at) ?? false { return .Some(at) }
+    }
+    .None
+}
+
+/// The modules of a folder such as `tools`: its files, and the index of each
+/// folder in it.
+pub fn modules_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if e.hidden { continue }
+        let at = std.path.join(folder, e.name)
+        if e.kind is .Dir { if index_of(at) is .Some(x) { out.push(x.clone()) } } else if is_module(e.name) { out.push(at) }
+    }
+    out.sort()
+    out
+}
+
+/// A named entry as modules: the file, or the index of the folder.
+priv fn module_at(path: str) -> Option<str> needs { std.sys.Fs } {
+    if index_of(path) is .Some(x) { return .Some(x.clone()) }
+    if is_module(path) { .Some(path.clone()) } else { .None }
+}
+
+/// Every module a pack brings, as the host is told of it: extensions and hooks
+/// as they are, custom tools after `tool:`, commands after `command:`.
+pub fn pack_modules(pack: str, features: std.json.Value) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = entries_of(pack, "extensions", features)
+    for kind in [("tools", "tool:"), ("hooks", ""), ("commands", "command:")] {
+        let found: Vec<str> = []
+        for e in entries_of(pack, kind.0, features) { if module_at(e) is .Some(x) { found.push(x.clone()) } }
+        if kind.0 == "hooks" { for sub in ["hooks/pre", "hooks/post"] { for x in modules_in(std.path.join(pack, sub)) { found.push(x.clone()) } } }
+        else if kind.0 == "tools" { for x in modules_in(std.path.join(pack, kind.0)) { found.push(x.clone()) } }
+        else { for e in std.sys.Fs.list(std.path.join(pack, kind.0)) ?? [] { if e.kind is .Dir && index_of(std.path.join(pack, "${kind.0}/${e.name}")) is .Some(x) { found.push(x.clone()) } } }
+        for x in found {
+            let at = std.sys.Fs.resolve(x) ?? continue
+            let one = "${kind.1}$at"
+            if !out.contains(one) { out.push(one) }
+        }
+    }
+    out
+}
+
+/// The name in a pack's package.json.
+pub fn pack_name(pack: str) -> str needs { std.sys.Fs } { text_at(package_of(pack), "name") }
+
+/// The features chosen for a pack, those of the project at `root` before those
+/// chosen at large.
+priv fn features_in(root: str, pack: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    let there = dig(overrides_allowed(root), ["features", pack_name(pack)])
+    if there.is_array() { there } else { state_of(pack).features }
+}
+
+/// The modules of a pack that is there, with the features chosen for it.
+pub fn pack_in_use(root: str, pack: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } { pack_modules(pack, features_in(root, pack)) }
+
+/// Folders and files of Markdown that the manifest names under `commands` or
+/// `prompts`, and the pack's `prompts` folder.
+pub fn pack_sayings(root: str, pack: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let features = features_in(root, pack)
+    let out: Vec<str> = [std.path.join(pack, "prompts")]
+    for key in ["commands", "prompts"] { for e in entries_of(pack, key, features) { if module_at(e) is .None { out.push(e.clone()) } } }
+    out
+}
+
+/// The files of rules of a pack.
+pub fn pack_rules(root: str, pack: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let folders: Vec<str> = [std.path.join(pack, "rules")]
+    for e in entries_of(pack, "rules", features_in(root, pack)) { folders.push(e.clone()) }
+    let out: Vec<str> = []
+    for f in folders {
+        if f.ends_with(".md") || f.ends_with(".mdc") { if !out.contains(f) && (std.sys.Fs.exists(f) ?? false) { out.push(f.clone()) }; continue }
+        for e in std.sys.Fs.list(f) ?? [] {
+            let at = std.path.join(f, e.name)
+            if (e.name.ends_with(".md") || e.name.ends_with(".mdc")) && !out.contains(at) { out.push(at) }
+        }
+    }
+    out.sort()
+    out
+}
+
+// Getting them.
+
+/// `name@version[features]`: the name, what of its versions, and the features
+/// as given; None for those the manifest has on by default.
+priv struct Wanted { name: str, version: str, features: Option<str> }
+
+priv fn wanted_of(spec: str) -> Wanted needs {} fails { Failed } {
+    let rest = spec.clone()
+    let features: Option<str> = .None
+    if rest.ends_with("]") {
+        let at = std.text.find(rest, "[") ?? fail Failed { why: "$spec: a `]` without its `[`" }
+        features = .Some(rest[at + 1..rest.len() - 1].clone())
+        rest = rest[0..at].clone()
+    }
+    let version: str = ""
+    let at = std.text.rfind(rest, "@") ?? 0
+    if at > 0 { version = rest[at + 1..rest.len()].clone(); rest = rest[0..at].clone() }
+    Wanted { name: rest, version, features }
+}
+
+priv fn npm_name_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 214 || name.contains("..") { return false }
+    let parts = std.text.split(name, "/")
+    if parts.len() != if name.starts_with("@") { 2 } else { 1 } { return false }
+    for p in parts {
+        let bare = if p.starts_with("@") { p[1..p.len()].clone() } else { p.clone() }
+        if bare.is_empty() || bare.starts_with(".") || bare.starts_with("_") || bare.starts_with("-") { return false }
+        for k in 0..bare.len() {
+            let b = bare.byte(k)
+            if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 46 || b == 95) { return false }
+        }
+    }
+    true
+}
+
+/// Whether `v` is one that `want` allows: a version, `1`, `1.2`, `1.x`, `^1.2.3`,
+/// `~1.2.3` or `*`. One with a suffix only if named whole.
+priv fn allows(want: str, v: str) -> bool {
+    let .Some(have) = numbers_of(v) else { return false }
+    if !have.1.is_empty() { return false }
+    if want.is_empty() || want == "*" || want == "x" { return true }
+    let caret = want.starts_with("^")
+    let tilde = want.starts_with("~")
+    let bare = if caret || tilde { want[1..want.len()].clone() } else { want.clone() }
+    let parts = std.text.split(bare, ".")
+    let least: Vec<u64> = []
+    for p in parts { if p == "x" || p == "*" { break }; least.push(std.num.parse_u64(p) ?? return false) }
+    if least.is_empty() || least.len() > 3 { return false }
+    if !caret && !tilde {
+        for k in 0..least.len() { if have.0[k] != least[k] { return false } }
+        return true
+    }
+    for k in 0..least.len() { if have.0[k] != least[k] { if have.0[k] < least[k] { return false }; break } }
+    // What must stay the same: for `^` up to the first number that is not 0.
+    let keep: u64 = if tilde { std.num.min(least.len(), 2) } else { 1 }
+    if caret { while keep < least.len() && least[keep - 1] == 0 { keep += 1 } }
+    for k in 0..keep { if have.0[k] != least[k] { return false } }
+    true
+}
+
+priv fn registry_address() -> str needs { std.sys.Env } {
+    let at = std.sys.Env.var("AGENT_NPM_REGISTRY") ?? std.sys.Env.var("npm_config_registry") ?? "https://registry.npmjs.org"
+    std.text.trim_matches(at, "/").clone()
+}
+
+priv fn downloaded(url: str, to: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    if !url.starts_with("https://") && !(url.starts_with("http://") && on_this_mac(url)) { fail Failed { why: "only https is safe to get a package from: $url" } }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sSL", "--fail", "--max-time", "300", "--proto", "=https,http", "--proto-redir", "=https", "-o", to.clone(), "--", url.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.timeout_ns = 330_000_000_000
+    let ran = talk(cmd, "")?
+    if ran.code != 0 { fail Failed { why: "cannot get $url: ${clip(std.text.trim(ran.note), 400)}" } }
+}
+
+/// The package from the registry, checked against the sum the registry gives,
+/// and unpacked into `to`. Gives the version.
+priv fn from_registry(w: Wanted, to: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    if !npm_name_ok(w.name) { fail Failed { why: "${w.name} is no name of a package" } }
+    let list_at = "$to.list"
+    let tar_at = "$to.tgz"
+    defer { let _ = try std.sys.Fs.remove(list_at); let _ = try std.sys.Fs.remove(tar_at) }
+    downloaded("${registry_address()}/${std.text.replace(w.name, "/", "%2f")}", list_at)?
+    let list = std.json.Value.parse(file_text(list_at) ?? "") ?? fail Failed { why: "the registry did not answer in JSON about ${w.name}" }
+    let versions = dig(list, ["versions"])
+    let tag = dig(list, ["dist-tags", if w.version.is_empty() { "latest" } else { w.version.clone() }]).as_str()
+    let version: str = ""
+    if tag is .Some(v) { version = v.clone() } else if !(dig(versions, [w.version.clone()]) is .Null) { version = w.version.clone() } else {
+        for v in names_in(versions) { if allows(w.version, v) && (version.is_empty() || comes_after(v, version)) { version = v.clone() } }
+    }
+    let dist = dig(versions, [version.clone(), "dist"])
+    if dist is .Null { fail Failed { why: "${w.name} has no version ${w.version}" } }
+    let sum = text_at(dist, "integrity")
+    if !sum.starts_with("sha512-") { fail Failed { why: "the registry gives no sha512 sum for ${w.name} $version" } }
+    let meant = std.enc.base64_decode_vec(std.bytes.of_str(sum[7..sum.len()].clone()), .Standard) ?? fail Failed { why: "the sum of ${w.name} $version is not base64" }
+    downloaded(text_at(dist, "tarball"), tar_at)?
+    let cmd = std.sys.command("/usr/bin/env")
+    for a in ["shasum", "-a", "512", tar_at.clone()] { std.sys.arg(mut cmd, a) }
+    let ran = talk(cmd, "")?
+    let got = std.text.split(ran.text, " ")[0].clone()
+    if ran.code != 0 || got != std.enc.hex_str(meant.view_of()) { fail Failed { why: "what came for ${w.name} $version does not have the sum the registry gives" } }
+    std.sys.Fs.make_dir_all(to)?
+    let tar = std.sys.command("/usr/bin/tar")
+    for a in ["-xzf", tar_at.clone(), "-C", to.clone(), "--strip-components=1", "--no-same-owner"] { std.sys.arg(mut tar, a) }
+    tar.timeout_ns = 600_000_000_000
+    let done = talk(tar, "")?
+    if done.code != 0 { fail Failed { why: "cannot unpack ${w.name}: ${clip(std.text.trim(done.note), 400)}" } }
+    version
+}
+
+/// A Git source in the forms omp takes, as an address and a branch, tag or
+/// commit. A name and password in an https address are not kept.
+priv fn git_address(spec: str) -> (str, str) needs {} fails { Failed } {
+    let at = std.text.find(spec, "#") ?? spec.len()
+    let url = spec[0..at].clone()
+    let mark = if at < spec.len() { spec[at + 1..spec.len()].clone() } else { "" }
+    for h in [("github:", "https://github.com/"), ("gitlab:", "https://gitlab.com/"), ("bitbucket:", "https://bitbucket.org/"), ("codeberg:", "https://codeberg.org/"), ("sourcehut:", "https://git.sr.ht/~"), ("srht:", "https://git.sr.ht/~"), ("git:github.com/", "https://github.com/")] {
+        if url.starts_with(h.0) { return ("${h.1}${url[h.0.len()..url.len()]}", mark) }
+    }
+    if url.starts_with("git:git@") { url = url[4..url.len()].clone() }
+    if url.starts_with("git+") { url = url[4..url.len()].clone() }
+    if url.starts_with("http://") { fail Failed { why: "only https and ssh are safe to get from" } }
+    if url.starts_with("https://") {
+        let rest = url[8..url.len()].clone()
+        let end = std.text.find(rest, "/") ?? rest.len()
+        if (try std.text.rfind(rest[0..end].clone(), "@")) is .Ok(k) { url = "https://${rest[k + 1..rest.len()]}" }
+    } else if !url.starts_with("ssh://") && !url.starts_with("git@") { fail Failed { why: "$spec is no Git address we know" } }
+    (url, mark)
+}
+
+pub fn git_spec(from: str) -> bool {
+    for p in ["github:", "gitlab:", "bitbucket:", "codeberg:", "sourcehut:", "srht:", "git:", "git+", "git@", "ssh://", "https://", "http://"] { if from.starts_with(p) { return true } }
+    false
+}
+
+/// Clones into `to`; gives the address without secrets and the commit.
+priv fn from_git(spec: str, to: str) -> (str, str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let (url, mark) = git_address(spec)?
+    let commit = mark.len() == 40 && all_hex(mark)
+    cloned(url, if commit { "" } else { mark.clone() }, if commit { mark.clone() } else { "" }, to)?
+    let cmd = std.sys.command("/usr/bin/env")
+    for a in ["git", "-C", to.clone(), "rev-parse", "HEAD"] { std.sys.arg(mut cmd, a) }
+    let ran = talk(cmd, "")?
+    let _ = try std.sys.Fs.remove_tree(std.path.join(to, ".git"))
+    (if mark.is_empty() { url } else { "$url#$mark" }, std.text.trim(ran.text).clone())
+}
+
+priv fn all_hex(text: str) -> bool {
+    for k in 0..text.len() { if !"0123456789abcdef".contains(text[k..k + 1]) { return false } }
+    true
+}
+
+/// Installs what the package needs inside it, with no scripts of theirs.
+priv fn needed(pack: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let needs_any = dig(package_of(pack), ["dependencies"])
+    if !needs_any.is_object() || needs_any.len() == 0 { return }
+    let words: Vec<str> = []
+    let program: str = ""
+    if std.sys.which("bun", .BinaryOnly) is .Some(bun) {
+        program = bun.clone()
+        for a in ["install", "--production", "--ignore-scripts", "--omit=peer", "--registry"] { words.push(a.clone()) }
+    } else if std.sys.which("npm", .AllowScripts) is .Some(npm) {
+        program = npm.clone()
+        for a in ["install", "--omit=dev", "--omit=peer", "--ignore-scripts", "--no-audit", "--no-fund", "--registry"] { words.push(a.clone()) }
+    } else { fail Failed { why: "it has dependencies, and neither bun nor npm is on the PATH" } }
+    words.push(registry_address())
+    let cmd = std.sys.command(program)
+    for a in words { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, pack)
+    cmd.timeout_ns = 600_000_000_000
+    let ran = talk(cmd, "")?
+    if ran.code != 0 { fail Failed { why: "cannot install what it needs: ${clip(std.text.trim("${ran.note}${ran.text}"), 600)}" } }
+}
+
+/// The features a spec or a change asks for, each of them one the manifest has.
+priv fn features_of(pack: str, asked: Option<str>) -> std.json.Value needs { std.sys.Fs } fails { Failed } {
+    let .Some(text) = asked else { return std.json.Value.Null }
+    let all = names_in(dig(manifest_of(pack), ["features"]))
+    let out: Vec<str> = []
+    if text == "*" { for n in all { out.push(n.clone()) } } else {
+        for w in std.text.split(text, ",") {
+            let one = std.text.trim(w)
+            if one.is_empty() { continue }
+            if !all.contains(one) { fail Failed { why: "it has no feature $one; it has: ${std.text.join(all, ", ")}" } }
+            out.push(one.clone())
+        }
+    }
+    listed_json(out)
+}
+
+/// Those of the chosen features that `all` has.
+priv fn still_there(chosen: std.json.Value, all: Vec<str>) -> std.json.Value {
+    let out: Vec<str> = []
+    for f in strings_in(chosen) { if all.contains(f) { out.push(f.clone()) } }
+    listed_json(out)
+}
+
+priv fn listed_json(all: Vec<str>) -> std.json.Value {
+    std.json.Value.parse("[${std.text.join([std.json.encode(s) for s in all], ",")}]") ?? std.json.Value.Null
+}
+
+/// Gets a pack from npm or Git into `folder`. It is put in place of an earlier
+/// one only when all it brings has loaded.
+pub fn pack_get(from: str, folder: str, w: PackWords, earlier: PackState, off: bool) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let npm = from.starts_with("npm:") || from.starts_with("@")
+    let spec = if from.starts_with("npm:") { from[4..from.len()].clone() } else { from.clone() }
+    let wanted = if npm { wanted_of(spec)? } else { Wanted { name: "", version: "", features: .None } }
+    let git = spec.clone()
+    let picked: Option<str> = wanted.features.clone()
+    if !npm && git.ends_with("]") {
+        let at = std.text.rfind(git, "[") ?? fail Failed { why: "$from: a `]` without its `[`" }
+        picked = .Some(git[at + 1..git.len() - 1].clone())
+        git = git[0..at].clone()
+    }
+    if w.dry { std.sys.Stdio.eprintln("would get $from into $folder"); return }
+    std.sys.Fs.make_dir_all(folder)?
+    let new = std.path.join(folder, ".new-${Posix.pid()}")
+    let _ = try std.sys.Fs.remove_tree(new)
+    defer { let _ = try std.sys.Fs.remove_tree(new) }
+    let state = PackState { kind: if npm { "npm" } else { "git" } }
+    if npm {
+        state.version = from_registry(wanted, new)?
+        state.spec = if wanted.version.is_empty() { wanted.name.clone() } else { "${wanted.name}@${wanted.version}" }
+    } else {
+        let got = from_git(git, new)?
+        state.spec = got.0.clone()
+        state.commit = got.1.clone()
+        state.version = text_at(package_of(new), "version")
+    }
+    no_way_out(new)?
+    let about = package_of(new)
+    state.name = text_at(about, "name")
+    if npm && state.name != wanted.name { fail Failed { why: "the package calls itself ${state.name}, not ${wanted.name}" } }
+    if state.name.is_empty() {
+        let end = std.text.split(state.spec, "#")[0].clone()
+        state.name = std.text.replace(std.path.file_name(std.text.trim_matches(end, "/")) ?? "", ".git", "")
+    }
+    if !npm_name_ok(state.name) { fail Failed { why: "${state.name} is no name for a pack" } }
+    let dir = std.text.replace(state.name, "/", "__")
+    let home = std.path.join(folder, dir)
+    let there = if std.sys.Fs.exists(home)? { home.clone() } else if std.sys.Fs.exists("$home.off")? { "$home.off" } else { "" }
+    let had = if earlier.kind.is_empty() { pack_state_in(folder, dir) } else { earlier.clone() }
+    if !there.is_empty() && !w.force { fail Failed { why: "there is a pack ${state.name} already; --force puts this one in its place" } }
+    state.features = if picked is .Some(_) { features_of(new, picked)? } else if had.features.is_array() {
+        // Those chosen before stay, as far as this version still has them.
+        let all = names_in(dig(manifest_of(new), ["features"]))
+        still_there(had.features, all)
+    } else { std.json.Value.Null }
+    needed(new)?
+    let trouble = ext_check(pack_modules(new, state.features), new)?
+    if !trouble.is_empty() { fail Failed { why: "it was not added, since this did not load: ${clip(std.text.replace(trouble, new, state.name), 1_500)}" } }
+    let was = if there.is_empty() { "" } else { there.clone() }
+    let aside = std.path.join(folder, ".old-${Posix.pid()}")
+    let _ = try std.sys.Fs.remove_tree(aside)
+    if !was.is_empty() { drop_pack(was, had.kind == "link", aside)? }
+    let to = if off { "$home.off" } else { home }
+    std.sys.Fs.rename(new, to)?
+    keep_state(folder, dir, state)?
+    let _ = try std.sys.Fs.remove_tree(aside)
+    tell_pack(to)
+    std.sys.Stdio.eprintln("added ${state.name} ${if state.version.is_empty() { state.commit[0..std.num.min(state.commit.len(), 7)].clone() } else { state.version.clone() }} to $to")
+}
+
+/// Moves a pack aside; a linked folder is only unlinked.
+priv fn drop_pack(at: str, linked: bool, aside: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    if !linked { std.sys.Fs.rename(at, aside)?; return }
+    unlink(at)?
+}
+
+priv fn unlink(at: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("/bin/rm")
+    for a in ["-f", "--", at.clone()] { std.sys.arg(mut cmd, a) }
+    if talk(cmd, "")?.code != 0 { fail Failed { why: "cannot remove the link $at" } }
+}
+
+/// Takes a pack of npm, Git or a link away, with what was kept about it.
+pub fn pack_forget(at: str, name: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let folder = std.path.parent(at) ?? "."
+    let linked = state_of(at).kind == "link"
+    if linked { unlink(at)? } else { std.sys.Fs.remove_tree(at)? }
+    let _ = try std.sys.Fs.remove(state_file(folder, dir_of(at)))
+    let all = all_settings()
+    if !(dig(all, [name.clone()]) is .Null) { keep_settings(changed(all, name, .None))? }
+}
+
+/// `agent pack link DIR`: the folder itself is used, as it is on disk.
+pub fn pack_link(from: str, folder: str, w: PackWords) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let real = std.sys.Fs.resolve(if from.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", from[2..from.len()].clone()) } else { from.clone() }) ?? fail Failed { why: "there is no folder $from" }
+    let name = text_at(package_of(real), "name")
+    if !npm_name_ok(name) { fail Failed { why: "it needs a package.json with a name" } }
+    let dir = std.text.replace(name, "/", "__")
+    let to = std.path.join(folder, dir)
+    let there = if std.sys.Fs.exists(to)? { to.clone() } else if std.sys.Fs.exists("$to.off")? { "$to.off" } else { "" }
+    let had = pack_state_in(folder, dir)
+    if !there.is_empty() && had.kind != "link" { fail Failed { why: "there is a pack $name already; remove it first" } }
+    if w.dry { std.sys.Stdio.eprintln("would link $to to $real"); return }
+    std.sys.Fs.make_dir_all(folder)?
+    let trouble = ext_check(pack_modules(real, had.features), real)?
+    if !trouble.is_empty() { fail Failed { why: "it was not linked, since this did not load: ${clip(trouble, 1_500)}" } }
+    if !there.is_empty() { unlink(there)? }
+    let cmd = std.sys.command("/bin/ln")
+    for a in ["-s", real.clone(), to.clone()] { std.sys.arg(mut cmd, a) }
+    if talk(cmd, "")?.code != 0 { fail Failed { why: "cannot link $to" } }
+    keep_state(folder, dir, PackState { kind: "link", spec: real.clone(), name: name.clone(), version: text_at(package_of(real), "version"), features: had.features.clone() })?
+    tell_pack(to)
+    std.sys.Stdio.eprintln("linked $name to $real")
+}
+
+/// `agent pack features NAME [--enable a,b] [--disable c]`.
+pub fn pack_features(at: str, w: PackWords) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let folder = std.path.parent(at) ?? "."
+    let state = state_of(at)
+    if state.kind.is_empty() { fail Failed { why: "only packs of npm, Git or a link have features" } }
+    let m = manifest_of(at)
+    let all = names_in(dig(m, ["features"]))
+    let now = chosen_features(m, state.features)
+    if w.enable.is_empty() && w.disable.is_empty() {
+        for f in all { std.sys.Stdio.write_out("${if now.contains(f) { "on " } else { "off" }}  ${plain(f)}  ${plain(one_line(text_at(dig(m, ["features", f.clone()]), "description"), 200))}\n")? }
+        if all.is_empty() { std.sys.Stdio.eprintln("it has no features") }
+        return
+    }
+    let on = strings_in(features_of(at, .Some(w.enable.clone()))?)
+    let off = strings_in(features_of(at, .Some(w.disable.clone()))?)
+    let next: Vec<str> = [f.clone() for f in all if (now.contains(f) || on.contains(f)) && !off.contains(f)]
+    if w.dry { std.sys.Stdio.eprintln("would have on: ${std.text.join(next, ", ")}"); return }
+    let trouble = ext_check(pack_modules(at, listed_json(next.clone())), at)?
+    if !trouble.is_empty() { fail Failed { why: "nothing was changed, since this did not load: ${clip(trouble, 1_500)}" } }
+    state.features = listed_json(next.clone())
+    keep_state(folder, dir_of(at), state)?
+    std.sys.Stdio.eprintln("on: ${if next.is_empty() { "none" } else { std.text.join(next, ", ") }}")
+}
+
+// Settings, as the manifest of a pack describes them.
+
+priv fn settings_path() -> str needs { std.sys.Env } { std.path.join(settings_folder(), "pack-settings.json") }
+
+priv fn all_settings() -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    std.json.Value.parse(file_text(settings_path()) ?? "{}") ?? std.json.Value.Null
+}
+
+/// Secrets are among them, so no one else may read the file, at no moment.
+priv fn keep_settings(text: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(settings_folder())?
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "umask 077 && cat > \"$$1.new\" && mv \"$$1.new\" \"$$1\"", "sh", settings_path()] { std.sys.arg(mut cmd, a) }
+    if talk(cmd, text)?.code != 0 { fail Failed { why: "cannot write ${settings_path()}" } }
+}
+
+/// The value as the schema wants it, as JSON.
+priv fn setting_value(key: str, schema: std.json.Value, text: str) -> str needs {} fails { Failed } {
+    match text_at(schema, "type") {
+        "number" => {
+            let v = std.json.Value.parse(text) ?? std.json.Value.Null
+            let .Some(n) = v.as_f64() else { fail Failed { why: "$key is a number" } }
+            if dig(schema, ["min"]).as_f64() is .Some(low) && n < low { fail Failed { why: "$key is at least $low" } }
+            if dig(schema, ["max"]).as_f64() is .Some(high) && n > high { fail Failed { why: "$key is at most $high" } }
+            v.encode()
+        },
+        "boolean" => if text == "true" || text == "false" { text.clone() } else { fail Failed { why: "$key is true or false" } },
+        "enum" => {
+            let all = strings_in(if dig(schema, ["values"]) is .Null { dig(schema, ["enum"]) } else { dig(schema, ["values"]) })
+            if !all.contains(text) { fail Failed { why: "$key is one of: ${std.text.join(all, ", ")}" } }
+            std.json.encode(text)
+        },
+        _ => std.json.encode(text),
+    }
+}
+
+/// A setting as it may be shown: a secret never is.
+priv fn shown(schema: std.json.Value, mine: std.json.Value, key: str) -> str {
+    let v = dig(mine, [key.clone()])
+    let usual = v is .Null
+    let value = if usual { dig(schema, [key.clone(), "default"]) } else { v }
+    if value is .Null { return "(not set)" }
+    if dig(schema, [key.clone(), "secret"]).as_bool() ?? false { return "(secret, set)" }
+    "${value.as_str() ?? value.encode()}${if usual { " (default)" } else { "" }}"
+}
+
+/// `agent pack config NAME list|get|set|delete [KEY [VALUE]]`.
+pub fn pack_config(at: str, name: str, words: [str]) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let schema = dig(manifest_of(at), ["settings"])
+    let what = if words.is_empty() { "list" } else { words[0].clone() }
+    let all = all_settings()
+    let mine = dig(all, [name.clone()])
+    if what == "list" {
+        for k in names_in(schema) { std.sys.Stdio.write_out("$k = ${plain(shown(schema, mine, k))}  ${plain(one_line(text_at(dig(schema, [k.clone()]), "description"), 200))}\n")? }
+        if schema.len() == 0 { std.sys.Stdio.eprintln("it has no settings") }
+        return
+    }
+    if words.len() < 2 { fail Failed { why: "say which setting" } }
+    let key = words[1].clone()
+    if dig(schema, [key.clone()]) is .Null { fail Failed { why: "$name has no setting $key; it has: ${std.text.join(names_in(schema), ", ")}" } }
+    match what {
+        "get" => std.sys.Stdio.write_out("${plain(shown(schema, mine, key))}\n")?,
+        "set" => {
+            if words.len() < 3 { fail Failed { why: "say the value" } }
+            let value = setting_value(key, dig(schema, [key.clone()]), words[2])?
+            keep_settings(changed(all, name, .Some(changed(mine, key, .Some(value)))))?
+        },
+        "delete" => keep_settings(changed(all, name, .Some(changed(mine, key, .None))))?,
+        _ => fail Failed { why: "it is agent pack config NAME list, get, set or delete" },
+    }
+}
+
+/// What the modules are told of the settings: every value by pack, and the
+/// variables a setting asks for with `env`.
+pub fn pack_told(root: str, packs: [str]) -> str needs { std.sys.Fs, std.sys.Env } {
+    let there = overrides_allowed(root)
+    let stored = all_settings()
+    let by: Vec<str> = []
+    let env: Vec<str> = []
+    for p in packs {
+        let schema = dig(manifest_of(p), ["settings"])
+        if schema.len() == 0 { continue }
+        let name = text_at(package_of(p), "name")
+        let values: Vec<str> = []
+        for k in names_in(schema) {
+            let v = dig(there, ["settings", name.clone(), k.clone()])
+            if v is .Null { v = dig(stored, [name.clone(), k.clone()]) }
+            if v is .Null { v = dig(schema, [k.clone(), "default"]) }
+            if v is .Null { continue }
+            values.push("${std.json.encode(k)}:${v.encode()}")
+            let var = text_at(dig(schema, [k.clone()]), "env")
+            if !var.is_empty() { env.push("${std.json.encode(var)}:${std.json.encode(v.as_str() ?? v.encode())}") }
+        }
+        by.push("${std.json.encode(name)}:{${std.text.join(values, ",")}}")
+    }
+    "\"settings\":{${std.text.join(by, ",")}},\"env\":{${std.text.join(env, ",")}}"
+}
+
+priv fn found(name: str, what: str, mended: bool) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$name: ${plain(what)}${if mended { " (fixed)" } else { "" }}")
+}
+
+/// `agent pack doctor [--fix]`: what of the packs is broken. Gives 1 if some is
+/// still broken at the end.
+pub fn pack_doctor(there: [(str, str)], fix: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let left: u64 = 0
+    let names: Vec<str> = []
+    for x in there {
+        let (at, name) = (x.0.clone(), x.1.clone())
+        names.push(name.clone())
+        let folder = std.path.parent(at) ?? "."
+        let state = state_of(at)
+        if state.kind == "link" && !(std.sys.Fs.exists(std.path.join(at, "package.json")) ?? false) {
+            if fix { pack_forget(at, name)? } else { left += 1 }
+            found(name, "the folder it links to is gone: ${state.spec}", fix)
+            continue
+        }
+        if std.sys.Fs.exists(std.path.join(at, "package.json"))? {
+            let text = file_text(std.path.join(at, "package.json")) ?? ""
+            if (try std.json.Value.parse(text)) is .Err(_) { left += 1; found(name, "its package.json is not JSON", false); continue }
+        } else if !state.kind.is_empty() { left += 1; found(name, "it has no package.json", false); continue }
+        let m = manifest_of(at)
+        for key in ["extensions", "tools", "hooks", "commands", "rules", "prompts"] {
+            let named = strings_in(dig(m, [key.clone()]))
+            for f in chosen_features(m, state.features) { for e in strings_in(dig(m, ["features", f.clone(), key.clone()])) { named.push(e.clone()) } }
+            for e in named { if !(std.sys.Fs.exists(std.path.join(at, e)) ?? false) { left += 1; found(name, "its $key names $e, which it does not have", false) } }
+        }
+        let wants = dig(package_of(at), ["dependencies"])
+        let missing: Vec<str> = [d.clone() for d in names_in(wants) if !(std.sys.Fs.exists(std.path.join(at, "node_modules/$d")) ?? false)]
+        if !missing.is_empty() && !state.kind.is_empty() && state.kind != "link" {
+            let mended = false
+            if fix { needed(at)?; mended = true } else { left += 1 }
+            found(name, "what it needs is not installed: ${std.text.join(missing, ", ")}", mended)
+        }
+        if state.features.is_array() {
+            let all = names_in(dig(m, ["features"]))
+            let gone: Vec<str> = [f.clone() for f in strings_in(state.features) if !all.contains(f)]
+            if !gone.is_empty() {
+                if fix {
+                    state.features = still_there(state.features, all)
+                    keep_state(folder, dir_of(at), state)?
+                } else { left += 1 }
+                found(name, "features it no longer has: ${std.text.join(gone, ", ")}", fix)
+            }
+        }
+    }
+    let stored = all_settings()
+    for n in names_in(stored) {
+        if names.contains(n) { continue }
+        if fix { keep_settings(changed(all_settings(), n, .None))? } else { left += 1 }
+        found(n, "settings are kept for a pack that is not there", fix)
+    }
+    std.sys.Stdio.eprintln(if left == 0 { "all is well" } else { "$left ${if left == 1 { "thing is" } else { "things are" }} wrong" })
+    if left == 0 { 0 } else { 1 }
+}

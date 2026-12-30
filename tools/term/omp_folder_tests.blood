@@ -1,0 +1,107 @@
+namespace bterm
+
+test "native omp routes folder and branch clicks separately in both composers" {
+    let t = vt.Terminal.new(22u64, 96u64)
+    t.feed_str("╭─ omp · Blood ───╮\r\n› Ask a question   ·   / commands   @ files\r\n╰──╯\x1b[A\r\x1b[2C")
+    let .Some(home) = bt_omp_prompt(t, "model\tstudio/large\npath\texample-project\ngit\tmain *66 ?48") else { assert false; return }
+    assert home.branch == "main *66 ?48"
+    let widths: Vec<f32> = [368.0, 1000.0]
+    for w in widths {
+        let .Some(box) = bt_omp_layout(home, w, 600.0) else { assert false; return }
+        let (folder, git) = bt_omp_chips(home, box)
+        let x = box.left + 23.0 + box.pill
+        let branch = x + folder + 6.0 + git / 2.0
+        assert folder > 20.0 && git > 20.0 && branch < box.left + box.width - 44.0
+        assert bt_omp_press(home, box, x + 8.0, box.top + 110.0) == "review-files"
+        assert bt_omp_press(home, box, x + folder + 3.0, box.top + 110.0).is_empty()
+        assert bt_omp_press(home, box, branch, box.top + 110.0) == "review-git"
+        assert bt_omp_press(home, box, box.left + box.width - 24.0, box.top + 110.0) == "\r"
+        let chat = BtOmpChat { editor: home.clone(), box: box.clone(), busy: false }
+        assert bt_omp_chat_press(chat, x + 8.0, box.top + 60.0, w, 600.0) == "review-files"
+        assert bt_omp_chat_press(chat, branch, box.top + 60.0, w, 600.0) == "review-git"
+        chat.busy = true
+        assert bt_omp_chat_press(chat, branch, box.top + 60.0, w, 600.0) == "review-git"
+        assert bt_omp_chat_press(chat, x + 8.0, box.top + 60.0, w, 600.0) == "review-files"
+        assert bt_omp_control_press(BtOmp { path: "src" }, box, box.width - 65.0).is_empty()
+    }
+}
+
+test "directory overlay uses only the visible numbered entries and cancels outside" {
+    let t = vt.Terminal.new(22u64, 96u64)
+    t.feed_str("\x1b[?1049homp · Blood | folder | 3\r\nSearch: \r\n- Move here | /work\r\n- .. | /\r\n> two words/ | \r\nFolder: /work")
+    let .Some(panel) = bt_omp_picker(t, 800.0, 600.0) else { assert false; return }
+    assert panel.directory == "/work" && panel.selected == 2 && panel.rows[2].label == "two words/"
+    assert bt_omp_picker_press(panel, 200.0, 147.0, 800.0, 600.0) == "\x1b[98;0~"
+    assert bt_omp_picker_press(panel, 200.0, 230.0, 800.0, 600.0) == "\x1b[98;2~"
+    assert bt_omp_picker_press(panel, 200.0, 260.0, 800.0, 600.0).is_empty()
+    assert bt_omp_picker_press(panel, 24.0, 228.0, 800.0, 600.0) == "\x1b"
+    let box = bt_folder_box(panel, 340.0, 260.0)
+    assert box.count == 2 && box.first == 1
+    assert bt_omp_picker_press(panel, 120.0, box.top + 145.0, 340.0, 260.0) == "\x1b[98;2~"
+}
+
+test "native Look review scrolls the active page and retains its parent selection" {
+    let review = BtReview {}
+    let files = look.Page { title: "Changes", place: .Changes }
+    let diff = look.Page { title: "example.txt", place: .Diff { path: "example.txt", part: .Changed }, text: true }
+    for i in 0u64..80u64 {
+        files.rows.push(look.Row { text: "$i", place: .File("$i.txt") })
+        diff.rows.push(look.Row { text: "+ row $i", tone: .Good })
+    }
+    review.pages.push(files)
+    bt_review_step(mut review, 30i64, 10u64)
+    assert review.pages[0].at == 30 && review.pages[0].top == 21
+    review.pages.push(diff)
+    bt_review_step(mut review, 500i64, 20u64)
+    assert review.pages[1].top == 60 && review.pages[1].at == 0
+    bt_review_step(mut review, -500i64, 20u64)
+    assert review.pages[1].top == 0 && review.pages[0].at == 30
+}
+
+test "the native review leaves room for all controls on narrow windows" {
+    let widths: Vec<f32> = [368.0, 800.0, 1600.0]
+    for width in widths {
+        let box = bt_review_box(width, 340.0, false)
+        assert box.x >= 16.0 && box.width <= 1392.0
+        assert box.count > 0 && 136.0 + box.step * box.count.to_f32() <= box.height
+        let text = bt_review_box(width, 340.0, true)
+        assert text.count > box.count
+    }
+}
+
+test "native review checks resolved file paths at a component boundary" {
+    assert bt_review_contains("/tmp/demo", "/tmp/demo")
+    assert bt_review_contains("/tmp/demo", "/tmp/demo/lib/hello.txt")
+    assert !bt_review_contains("/tmp/demo", "/tmp/demo-other/hello.txt")
+    assert !bt_review_contains("", "/tmp/demo")
+}
+
+test "desktop review pairs replacement lines without shifting following context" {
+    let rows: Vec<look.Row> = [
+        look.Row { text: "diff --git a/x b/x", tone: .Quiet },
+        look.Row { text: "-old", tone: .Bad },
+        look.Row { text: "+first", tone: .Good },
+        look.Row { text: "+second", tone: .Good },
+        look.Row { text: " context" },
+    ]
+    let pairs = bt_review_pairs(rows)
+    assert pairs.len() == 3
+    assert pairs[0].0.text == "-old" && pairs[0].1.text == "+first"
+    assert pairs[1].0.text.is_empty() && pairs[1].1.text == "+second"
+    assert pairs[2].0.text == pairs[2].1.text
+    let r = BtReview { pages: [look.Page { title: "Changes", place: .Changes }] }
+    assert bt_review_side(r, 790.0) == 0.0 && bt_review_side(r, 1100.0) > 300.0
+}
+
+test "a long model preserves complete short names or distinct icon buttons" {
+    let home = BtOmp { path: "demo", branch: "main *1", model: "studio/an exceptionally long active model name" }
+    let .Some(box) = bt_omp_layout(home, 438.0, 600.0) else { assert false; return }
+    let (folder, branch) = bt_omp_chips(home, box)
+    assert bt_omp_chip_caption("demo", folder) == "demo"
+    assert bt_omp_chip_caption("main", branch) == "main"
+    let .Some(small) = bt_omp_layout(home, 368.0, 600.0) else { assert false; return }
+    let (f, b) = bt_omp_chips(home, small)
+    assert f >= 28.0 && b >= 28.0 && bt_omp_chip_caption(home.path, f).is_empty()
+    assert bt_omp_control_press(home, small, small.pill + 23.0 + f / 2.0) == "review-files"
+    assert bt_omp_control_press(home, small, small.pill + 29.0 + f + b / 2.0) == "review-git"
+}

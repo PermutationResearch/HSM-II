@@ -1,0 +1,154 @@
+namespace agent
+
+// The manifest selects skills, the lock pins archives, and the store is shared
+// between projects. An explicit AGENT_CONFIG keeps the user's store out of view.
+priv fn share_home() -> str needs { std.sys.Env } {
+    std.sys.Env.var("AGENT_CONFIG") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".omp")
+}
+
+priv fn share_version_ok(version: str) -> bool {
+    if numbers_of(version) is .None { return false }
+    for i in 0..version.len() {
+        let b = version.byte(i)
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 43 || b == 45 || b == 46) { return false }
+    }
+    true
+}
+
+// tarfile reads the gzip and tar framing only. Do not let an archive choose
+// paths through links, replace our integrity marker or unpack executable code
+// without the same explicit consent as the local registry.
+priv const SHARE_UNPACK: str = r#"import base64, hashlib, pathlib, sys, tarfile
+archive, target, integrity, consent = sys.argv[1:]
+with open(archive, "rb") as src:
+    digest = hashlib.sha512()
+    for block in iter(lambda: src.read(65536), b""): digest.update(block)
+if "sha512-" + base64.b64encode(digest.digest()).decode() != integrity:
+    sys.exit("Skillshare integrity mismatch")
+with tarfile.open(archive, "r:gz") as tf:
+    for entry in tf:
+        parts = entry.name.split("/")
+        if any(p in ("", ".", "..", ".git", ".skillshare-integrity") or "\\" in p or not p.isprintable() for p in parts):
+            sys.exit("unsafe Skillshare archive path")
+        if entry.isdir(): continue
+        if not entry.isfile(): sys.exit("unsupported Skillshare archive entry")
+        dest = pathlib.Path(target).joinpath(*parts)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tf.extractfile(entry) as src, dest.open("xb") as out:
+            first = src.read(2)
+            script = first == b'#!' or parts[0] == "scripts" or dest.suffix.lower() in (".sh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl")
+            if consent != "yes" and (script or entry.mode & 0o111): sys.exit("Skillshare package ships scripts; inspect them and pass --yes")
+            out.write(first)
+            for block in iter(lambda: src.read(65536), b""): out.write(block)
+        if entry.mode & 0o111: dest.chmod(0o700)
+if not (pathlib.Path(target) / "SKILL.md").is_file(): sys.exit("Skillshare archive has no SKILL.md")
+"#
+
+priv fn share_unpack(base: str, path: str, name: str, version: str, integrity: str, yes: bool) needs { Machine } fails { Failed, std.sys.IoError } {
+    let root = std.path.join(share_home(), "skillshare/$name")
+    let dest = std.path.join(root, version)
+    if std.sys.Fs.exists(dest)? {
+        if std.text.trim(file_text(std.path.join(dest, ".skillshare-integrity")) ?? "") != integrity { fail Failed { why: "$name@$version has a different integrity in the store" } }
+        return
+    }
+    std.sys.Fs.make_dir_all(root)?
+    let temp = std.path.join(root, ".download-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.create_dir_mode(temp, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(temp) }
+    let archive = std.path.join(temp, "archive.tar.gz")
+    let staged = std.path.join(temp, "package")
+    std.sys.Fs.create_dir_mode(staged, 448)?
+    let cmd = std.sys.command("/usr/bin/curl")
+    for arg in ["-q", "-fsS", "--max-time", "90", "-o", archive.clone(), "--", "${std.text.trim_matches(base, "/")}$path"] { std.sys.arg(mut cmd, arg) }
+    let result = talk(cmd, "")?
+    if result.code != 0 { fail Failed { why: "cannot fetch $name@$version: ${plain(result.note)}" } }
+    let unpack = std.sys.command("/usr/bin/env")
+    for a in ["python3", "-I", "-c", SHARE_UNPACK.clone(), archive.clone(), staged.clone(), integrity.clone(), if yes { "yes" } else { "no" }] { std.sys.arg(mut unpack, a) }
+    let done = talk(unpack, "")?
+    if done.code != 0 { fail Failed { why: plain(clip(std.text.trim(done.note), 500)) } }
+    std.sys.Fs.write_atomic(std.path.join(staged, ".skillshare-integrity"), "$integrity\n")?
+    std.sys.Fs.rename(staged, dest)?
+}
+
+priv fn share_file(path: str, empty: str) -> std.json.Value needs { Machine } fails { Failed, std.sys.IoError } {
+    let raw = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read $path" } } else { empty.clone() }
+    let file = std.json.Value.parse(raw) ?? fail Failed { why: "invalid JSON in $path" }
+    if !(dig(file, ["skills"]) is .Object { .. }) { fail Failed { why: "missing skills in $path" } }
+    file
+}
+
+pub fn SkillWords.share_install(w: SkillWords, base: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let cwd = std.sys.Fs.resolve(".")?
+    let root = if w.global { std.path.join(share_home(), "agent") } else { std.path.join(cwd, ".omp") }
+    std.sys.Fs.make_dir_all(root)?
+    if !w.global && std.sys.Fs.resolve(root)? != root { fail Failed { why: "project .omp must be a directory here" } }
+    let file = std.path.join(root, "skills.json")
+    let lock = std.path.join(root, "skills.lock.json")
+    let manifest = share_file(file, r#"{"skills":{}}"#)?
+    let pins = share_file(lock, r#"{"version":1,"skills":{}}"#)?
+    if dig(pins, ["version"]).as_u64() != .Some(1) { fail Failed { why: "unsupported Skillshare lock version" } }
+    let requests = dig(manifest, ["skills"])
+    let held = dig(pins, ["skills"])
+    let specs = w.words.clone()
+    if specs.is_empty() && w.what != "uninstall" { specs = names_in(requests) }
+    if specs.is_empty() { fail Failed { why: "name a Skillshare package" } }
+    let report: str = ""
+    for spec in specs {
+        let at = place(spec, "@", 1) ?? spec.len()
+        let name = spec[0..at].clone()
+        if !skillshare_name(name) || at + 1 == spec.len() { fail Failed { why: "Skillshare expects @scope/name" } }
+        let previous = text_at(requests, name)
+        if w.what != "install" && previous.is_empty() { fail Failed { why: "$name is not installed" } }
+        if w.what == "uninstall" {
+            requests = std.json.Value.parse(changed(requests, name, .None)) ?? requests
+            held = std.json.Value.parse(changed(held, name, .None)) ?? held
+            report.push("uninstalled $name\n")
+            continue
+        }
+        let range = if at < spec.len() { spec[at + 1..spec.len()].clone() } else if w.words.is_empty() || w.what == "update" { previous.clone() } else { "" }
+        let pin = held.get(name) ?? std.json.Value.Null
+        let locked = w.what == "install" && w.words.is_empty() && !(pin is .Null)
+        let data = skillshare_get(base, "skills/$name")?
+        let version = if locked { text_at(pin, "version") } else { skillshare_version(data, name, range)? }
+        if !share_version_ok(version) { fail Failed { why: "invalid release of $name" } }
+        let entry = dig(data, ["versions", version.clone()])
+        let sum = text_at(entry, "integrity")
+        if !sum.starts_with("sha512-") { fail Failed { why: "no SHA-512 integrity for $name@$version" } }
+        if (locked || text_at(pin, "version") == version) && text_at(pin, "integrity") != sum { fail Failed { why: "$name@$version integrity differs from the lock" } }
+        if !locked && (dig(entry, ["yanked"]).as_bool() ?? false) { fail Failed { why: "$name@$version was yanked" } }
+        let path = "/api/v1/skills/$name/versions/$version/tarball"
+        share_unpack(base, path, name, version, sum, w.yes)?
+        let wanted = if range.is_empty() || !text_at(dig(data, ["distTags"]), range).is_empty() { "^$version" } else { range.clone() }
+        let row = "{\"version\":${std.json.encode(version)},\"integrity\":${std.json.encode(sum)},\"resolved\":${std.json.encode(path)}}"
+        requests = std.json.Value.parse(changed(requests, name, .Some(std.json.encode(wanted)))) ?? requests
+        held = std.json.Value.parse(changed(held, name, .Some(row))) ?? held
+        report.push("installed $name@$version\n")
+    }
+    std.sys.Fs.write_atomic(lock, changed(pins, "skills", .Some(held.encode())))?
+    std.sys.Fs.write_atomic(file, changed(manifest, "skills", .Some(requests.encode())))?
+    std.sys.Stdio.write_out(report)?
+    0
+}
+
+// Ownership follows the selecting manifest, not the location of the shared files.
+pub fn share_skills(root: str, own: bool, mut out: Vec<Skill>) needs { std.sys.Fs, std.sys.Env } {
+    let home = share_home()
+    let folder = if own { std.path.join(home, "agent") } else { std.path.join(root, ".omp") }
+    let within = if own { home.clone() } else { root.clone() }
+    let manifest = read_within(std.path.join(folder, "skills.json"), within) ?? return
+    let lock = read_within(std.path.join(folder, "skills.lock.json"), within) ?? return
+    let wanted = dig(std.json.Value.parse(manifest.1) ?? return, ["skills"])
+    let held = dig(std.json.Value.parse(lock.1) ?? return, ["skills"])
+    for name in names_in(wanted) {
+        if !skillshare_name(name) { continue }
+        let version = text_at(dig(held, [name.clone()]), "version")
+        if !share_version_ok(version) { continue }
+        let dir = std.path.join(home, "skillshare/$name/$version")
+        let sum = read_within(std.path.join(dir, ".skillshare-integrity"), home) ?? continue
+        if std.text.trim(sum.1) != text_at(dig(held, [name.clone()]), "integrity") { continue }
+        let got = read_within(std.path.join(dir, "SKILL.md"), home) ?? continue
+        let short = short_of(name)
+        if [s.name.clone() for s in out].contains(short) { continue }
+        out.push(Skill { name: short.clone(), about: one_line(head_value(got.1, "description"), 160), path: short, file: got.0, own })
+    }
+}

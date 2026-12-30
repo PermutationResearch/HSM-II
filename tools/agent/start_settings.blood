@@ -1,0 +1,70 @@
+namespace agent
+
+// omp's names for settings we read under other ones.
+
+/// Where omp keeps a setting of ours: the same words in its spelling, unless
+/// it has another name.
+pub fn start_omp_name(part: str, key: str) -> (str, str) {
+    match "$part.$key" {
+        "retry.fallback_revert" => ("retry", "fallbackRevertPolicy"),
+        "retry.first_event_seconds" => ("providers", "streamFirstEventTimeoutSeconds"),
+        "retry.idle_seconds" => ("providers", "streamIdleTimeoutSeconds"),
+        "sampling.openrouter_variant" => ("providers", "openrouterVariant"),
+        _ => (part.clone(), start_camel(key)),
+    }
+}
+
+/// `max_delay_ms` as `maxDelayMs`.
+priv fn start_camel(key: str) -> str {
+    if !key.contains("_") { return key.clone() }
+    let words = std.text.split(key, "_")
+    let out: str = words[0].clone()
+    for k in 1..words.len() {
+        let w = words[k]
+        if !w.is_empty() { out.push("${std.text.upper(w[0..1])}${w[1..w.len()]}") }
+    }
+    out
+}
+
+/// Whether an entry under `providers` is one of omp's settings and no server.
+pub fn start_not_a_provider(name: str, v: std.json.Value) -> bool {
+    // Limits by provider, not a provider.
+    if !(v is .Object { .. }) || name == "maxInFlightRequests" { return true }
+    one_of(["antigravity-cli", "muse-code", "openai-codex", "ollama-cloud", "anthropic"], name) && text_at(v, "url").is_empty() && text_at(v, "key_env").is_empty() && text_at(v, "key_command").is_empty() && dig(v, ["accounts"]) is .Null && dig(v, ["headers"]) is .Null && text_at(v, "api").is_empty() && start_has_omp_key(v)
+}
+
+priv fn start_has_omp_key(v: std.json.Value) -> bool {
+    for k in names_in(v) { if one_of(["serverSideFallback", "dumpRefusals", "cacheKeepalive", "slowMode", "maxConcurrency", "conversationSweep", "storeResponses", "daybreak"], k) { return true } }
+    false
+}
+
+/// omp's `providers.anthropic.cacheKeepalive`: the one-hour cache, asked again
+/// before it ends. Off unless set, since each time costs tokens.
+pub fn start_keeps_alive(set: Settings) -> bool {
+    (set.part("providers", "anthropic.cacheKeepalive") ?? std.json.Value.Null).as_bool() ?? false
+}
+
+/// `cache.warm`, or omp's `providers.cacheWarming` = `idle`, which is when ours
+/// refreshes: between the questions.
+pub fn start_warms(set: Settings) -> bool {
+    set.yes("cache", "warm") || set.word("", "providers", "cacheWarming", "off") == "idle"
+}
+
+/// Whether the cache is kept warm while tools run: omp's `streaming`, and
+/// `idle`, which also warms between questions.
+pub fn start_warms_run(set: Settings) -> bool {
+    one_of(["streaming", "idle"], set.word("", "providers", "cacheWarming", "off"))
+}
+
+/// The skills the model is told of: not those of `skills.manualSkills`, nor
+/// those that say `hide: true`. A person can still call them by name.
+pub fn start_listed(skills: [Skill], root: str) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
+    let hidden = (settings(root, "") ?? return [s.clone() for s in skills]).names_of("skills", "manualSkills")
+    let out: Vec<Skill> = []
+    for s in skills {
+        let shown = head_value(std.sys.Fs.read_text(s.file) ?? "", "hide") != "true"
+        for p in hidden { if glob_fits(p, s.name) { shown = false } }
+        if shown { out.push(s.clone()) }
+    }
+    out
+}

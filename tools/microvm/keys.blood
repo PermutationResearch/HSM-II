@@ -1,0 +1,133 @@
+/// Keys beside the server's own: only their hashes are kept.
+namespace microvm
+
+@derive(std.Json)
+pub struct Mask { pub prefix: str = "", pub valueLength: u64 = 0u64, pub maskedValuePrefix: str = "", pub maskedValueSuffix: str = "" }
+
+/// The person who made a key.
+@derive(std.Json)
+pub struct Maker { pub id: str = "", pub email: str = "" }
+
+@derive(std.Json)
+pub struct Key {
+    pub id: str = ""
+    pub name: str = ""
+    pub hash: str = ""
+    pub mask: Mask = Mask {}
+    pub createdAt: str = ""
+    /// Empty for the operator's team.
+    pub team: str = ""
+    pub madeBy: Option<Maker> = .None
+    /// The key itself, sealed, for one that `/teams` gives out again.
+    pub sealed: str = ""
+    /// When it was last used, to the minute; 0 for never.
+    pub usedAt: i64 = 0i64
+}
+
+priv fn keys_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "keys.json") }
+
+priv fn all_keys() -> Vec<Key> needs { Stay } {
+    let read: Option<str> = try std.sys.Fs.read_text(keys_file())
+    keys_in(read ?? "")
+}
+
+priv fn keys_in(text: str) -> Vec<Key> {
+    let made = try std.json.decode<Vec<Key>>(if text.is_empty() { "[]" } else { text.clone() })
+    match made { .Ok(k) => k.clone(), .Err(_) => [] }
+}
+
+priv fn hash_of_key(key: str) -> str { hex_of(std.crypto.sha256(std.bytes.of_str(key))) }
+
+priv fn team_of_key(given: str) -> Option<str> needs { Stay } {
+    let h = hash_of_key(given)
+    for k in all_keys() {
+        if !same(k.hash, h) { continue }
+        stamp(k.id, k.usedAt)
+        return .Some(k.team.clone())
+    }
+    .None
+}
+
+/// Notes a use, at most once a minute so that a busy key does not rewrite the
+/// file each time. A use that cannot be noted is still a use.
+priv fn stamp(id: str, before: i64) needs { Stay } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000i64
+    if now - before < 60i64 { return }
+    let noted: Option<()> = try write_stamp(id, now)
+    let _ = noted
+}
+
+priv fn write_stamp(id: str, now: i64) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("keys.json")?
+    defer { release_shared(held) }
+    let all = keys_in(held.text)
+    for i in 0..all.len() { if all[i].id == id { all[i].usedAt = now } }
+    put_shared(held, std.json.encode(all))?
+}
+
+/// The keys of the team in use.
+pub fn keys() -> Vec<Key> needs { Stay } {
+    let team = current_team()
+    let out: Vec<Key> = []
+    for k in all_keys() { if k.team == team { out.push(k.clone()) } }
+    out
+}
+
+pub fn drop_keys_of(team: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("keys.json")?
+    defer { release_shared(held) }
+    let kept: Vec<Key> = []
+    for k in keys_in(held.text) { if k.team != team { kept.push(k.clone()) } }
+    put_shared(held, std.json.encode(kept))?
+}
+
+/// A new key, which is returned once and never again.
+pub fn add_key(name: str, by: Option<Maker>) -> (Key, str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if name.is_empty() || name.len() > 255 { fail Refused { why: "name must be 1-255 characters" } }
+    let value = "e2b_${random_hex(20)}"
+    let k = Key {
+        id: random_hex(16), name: name.clone(), team: current_team(), hash: hash_of_key(value), createdAt: time_text(), madeBy: by.clone(),
+        mask: Mask { prefix: "e2b_", valueLength: 40u64, maskedValuePrefix: value[4..6].clone(), maskedValueSuffix: value[value.len() - 4u64..value.len()].clone() },
+    }
+    let held = hold_shared("keys.json")?
+    defer { release_shared(held) }
+    let all = keys_in(held.text)
+    let theirs = 0u64
+    for o in all { if o.team == k.team { theirs += 1u64 } }
+    if theirs >= 100u64 { fail Refused { why: "there are 100 keys already" } }
+    all.push(k.clone())
+    put_shared(held, std.json.encode(all))?
+    (k, value)
+}
+
+/// The key of the team in use that `/teams` hands to this person: the newest
+/// one made for that, or else a new one.
+pub fn own_key(by: Maker) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let kept = ""
+    for k in keys() { if !k.sealed.is_empty() && k.madeBy is .Some(m) && m.id == by.id { kept = unsealed(k.sealed) } }
+    if !kept.is_empty() { return kept }
+    let (made, value) = add_key("CLI (${by.email})", .Some(by.clone()))?
+    let sealed = seal(value)?
+    let held = hold_shared("keys.json")?
+    defer { release_shared(held) }
+    let all = keys_in(held.text)
+    for i in 0..all.len() { if all[i].id == made.id { all[i].sealed = sealed.clone() } }
+    put_shared(held, std.json.encode(all))?
+    value
+}
+
+/// Renames a key, or with no name takes it away.
+pub fn change_key(id: str, name: Option<str>) needs { Stay } fails { Refused, std.sys.IoError } {
+    let all: Vec<Key> = []
+    let found = false
+    let team = current_team()
+    let held = hold_shared("keys.json")?
+    defer { release_shared(held) }
+    for k in keys_in(held.text) {
+        if k.id != id || k.team != team { all.push(k.clone()); continue }
+        found = true
+        if name is .Some(n) { let new = k.clone(); new.name = n.clone(); all.push(new) }
+    }
+    if !found { fail Refused { why: "there is no key $id" } }
+    put_shared(held, std.json.encode(all))?
+}

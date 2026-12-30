@@ -1,0 +1,45 @@
+namespace checkout
+
+/// The wire format of NFS: big-endian numbers, and bytes padded to four.
+pub struct Xdr { pub data: Vec<u8>, pub at: u64 }
+
+/// A request that is cut short or makes no sense.
+pub struct Garbled {}
+
+pub fn Xdr.u32(mut x: Xdr) -> u32 fails { Garbled } {
+    if x.at + 4 > x.data.len() { fail Garbled {} }
+    let v = std.bytes.load_u32_be(x.data.view_of(), x.at)
+    x.at += 4
+    v
+}
+
+pub fn Xdr.u64(mut x: Xdr) -> u64 fails { Garbled } {
+    let high = x.u32()?.to_u64()
+    let low = x.u32()?.to_u64()
+    high * 4294967296 + low
+}
+
+pub fn Xdr.opaque(mut x: Xdr) -> Vec<u8> fails { Garbled } {
+    let n = x.u32()?.to_u64()
+    let padded = (n + 3) / 4 * 4
+    if n > 2000000 || x.at + padded > x.data.len() { fail Garbled {} }
+    let out = x.data.slice(x.at, x.at + n)
+    x.at += padded
+    out
+}
+
+pub fn Xdr.text(mut x: Xdr) -> str fails { Garbled } {
+    let bytes = x.opaque()?
+    let out: Option<str> = try std.text.from_utf8_slice(bytes.view_of())
+    match out { .Some(t) => t.clone(), .None => fail Garbled {} }
+}
+
+pub fn put_u32(mut out: std.bytes.Bytes, v: u32) { out.push_u32_be(v) }
+pub fn put_u64(mut out: std.bytes.Bytes, v: u64) { out.push_u64_be(v) }
+pub fn put_bool(mut out: std.bytes.Bytes, v: bool) { out.push_u32_be(if v { 1 } else { 0 }) }
+
+pub fn put_opaque(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u32_be(bytes.len().to_u32())
+    out.push_bytes(bytes)
+    for _ in 0..(4 - bytes.len() % 4) % 4 { out.push_byte(0) }
+}

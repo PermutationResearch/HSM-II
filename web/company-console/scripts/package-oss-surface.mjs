@@ -55,25 +55,14 @@ function materializeTree(source, destination) {
       symlinkSync(readlinkSync(from), to);
     } else if (metadata.isFile()) {
       try {
-        // Prefer a real copy-on-write clone, preserving artifact independence
-        // without duplicating data blocks where the filesystem supports it.
-        copyFileSync(from, to, constants.COPYFILE_FICLONE_FORCE);
+        // Let Node fall back to a regular copy on filesystems without
+        // reflinks. Throwing and retrying for every asset slows CI packaging.
+        copyFileSync(from, to, constants.COPYFILE_FICLONE);
       } catch (error) {
-        const code = error instanceof Error && "code" in error ? error.code : undefined;
-        if (!["ENOTSUP", "EINVAL", "ENOSYS", "EXDEV", "ENOSPC"].includes(code)) throw error;
-        try {
-          copyFileSync(from, to);
-        } catch (copyError) {
-          const copyCode = copyError instanceof Error && "code" in copyError
-            ? copyError.code
-            : undefined;
-          if (copyCode !== "ENOSPC") throw copyError;
-          // Last-resort local materialization for disk-constrained builders.
-          // It remains a complete directory entry: deleting either tree keeps
-          // the other alive, and the manifest detects any later shared-inode
-          // mutation before distribution.
-          linkSync(from, to);
-        }
+        if (error?.code !== "ENOSPC") throw error;
+        // Last resort for disk-constrained local builders. The manifest
+        // still detects shared-inode mutations before distribution.
+        linkSync(from, to);
       }
     }
   }
@@ -81,19 +70,17 @@ function materializeTree(source, destination) {
 
 function checkedOutputPath(outputDir) {
   const absolute = resolve(outputDir);
-  if (absolute === "/" || repositoryRoot === absolute || repositoryRoot.startsWith(`${absolute}${sep}`)) {
+  if (
+    absolute === "/" ||
+    repositoryRoot === absolute ||
+    repositoryRoot.startsWith(`${absolute}${sep}`)
+  ) {
     throw new Error(`refusing unsafe OSS package output path: ${absolute}`);
   }
   return absolute;
 }
 
-export function packageOssSurface({
-  standaloneDir,
-  outputDir,
-  licensePath,
-  version,
-  sourceUrl,
-}) {
+export function packageOssSurface({ standaloneDir, outputDir, licensePath, version, sourceUrl }) {
   const source = resolve(standaloneDir);
   const output = checkedOutputPath(outputDir);
   if (source === output || source.startsWith(`${output}${sep}`)) {
@@ -184,7 +171,9 @@ function runCli() {
     version: metadata.version ?? "0.0.0",
     sourceUrl: "https://github.com/PermutationResearch/HSM-II",
   });
-  console.log(`Company OS OSS browser surface packaged at ${outputDir} (${manifest.files.length} files)`);
+  console.log(
+    `Company OS OSS browser surface packaged at ${outputDir} (${manifest.files.length} files)`,
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -1,0 +1,48 @@
+namespace bterm
+
+test "plugin lifecycle reload counts and chrome kinds" {
+    let life = bt_plugin_reload(move bt_plugin_load("demo"))
+    assert life.loaded && life.reloads == 1u64
+    assert !bt_plugin_unload(move life).loaded
+    assert bt_plugin_block_kinds().contains("button")
+    assert bt_plugin_chrome_ok("css") && !bt_plugin_chrome_ok("eval")
+}
+
+test "a manifest rewritten in place counts as one reload" {
+    let extra = BtExtra {}
+    bt_plugin_observe(mut extra, "live", "first")
+    bt_plugin_observe(mut extra, "live", "")
+    assert !extra.plugin_lives[0u64].loaded
+    bt_plugin_observe(mut extra, "live", "second")
+    bt_plugin_observe(mut extra, "live", "second")
+    assert extra.plugin_lives.len() == 1u64
+    assert extra.plugin_lives[0u64].loaded
+    assert extra.plugin_lives[0u64].reloads == 1u64
+}
+
+test "service-less and named block bundles use their own UI manifest" {
+    let p = BtPlugin {}
+    let text = r##"schema = 1
+[ui.main]
+entry = "ui.luau"
+modules = ["counter.luau"]
+[[blocks]]
+id = "home"
+[[blocks]]
+id = "next"
+ui = "side"
+[ui.side]
+entry = "side.luau"
+"##
+    assert bt_toml_manifest(mut p, text) is .Ok(_)
+    assert p.commands.len() == 2u64
+    assert p.commands[0u64].run[1u64] == "ui-block"
+    assert p.commands[0u64].run[4u64] == "[\"counter.luau\"]"
+    assert p.commands[1u64].run[3u64] == "side.luau"
+    let hosted = BtPlugin {}
+    assert bt_toml_manifest(mut hosted, "service = \"host.luau\"\n$text") is .Ok(_)
+    assert hosted.commands[0u64].run[0u64] == "host.luau"
+    assert hosted.commands[0u64].run[1u64] == "ui-service"
+    let missing = BtPlugin {}
+    assert bt_toml_manifest(mut missing, "schema = 1\n[[blocks]]\nid = \"home\"\nui = \"none\"") is .Err(_)
+}

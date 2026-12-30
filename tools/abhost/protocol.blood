@@ -1,0 +1,58 @@
+namespace abhost
+
+pub struct Invalid { pub why: str }
+
+// ABHost prefixes each UTF-8 JSON object with its byte count.
+pub const LIMIT: u64 = 256 * 1024 * 1024
+
+pub fn frame(text: str) -> std.bytes.Bytes fails { Invalid } {
+    if text.is_empty() || text.len() > LIMIT { fail Invalid { why: "invalid request length" } }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+    out
+}
+
+pub fn response(mut child: std.sys.IoChild) -> std.json.Value fails { Invalid, std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < 4 {
+        if child.read_stdout_some(mut data)? == 0 { fail Invalid { why: "missing or truncated frame header" } }
+    }
+    let length = std.bytes.load_u32_le(data.view_of(), 0).to_u64()
+    if length == 0 || length > LIMIT { fail Invalid { why: "invalid response length" } }
+    while data.len() < length + 4 {
+        if child.read_stdout_some(mut data)? == 0 { fail Invalid { why: "truncated frame body" } }
+    }
+    // Only one request is outstanding. An extra frame would belong to no request.
+    if data.len() != length + 4 { fail Invalid { why: "unsolicited response bytes" } }
+    std.json.Value.parse_bytes(data.view_of()[4..length + 4]) ?? fail Invalid { why: "invalid JSON response" }
+}
+
+pub fn check_welcome(value: std.json.Value, minimum: u64) fails { Invalid } {
+    let welcome = value.get("welcome") ?? fail Invalid { why: "missing ABHost welcome" }
+    let revision: u64 = 0
+    if (try welcome.get("revision")) is .Ok(r) {
+        revision = r.as_u64() ?? fail Invalid { why: "invalid protocol revision" }
+    }
+    if revision < minimum { fail Invalid { why: "ABHost revision $revision is below requested $minimum" } }
+    let ops = welcome.get("ops") ?? fail Invalid { why: "missing capability list" }
+    if ops.is_array() {
+        for k in 0..ops.len() {
+            let item = ops.at(k) ?? continue
+            if (item.as_str() ?? "") == "browser" { return }
+        }
+    }
+    fail Invalid { why: "ABHost does not advertise browser support" }
+}
+
+pub fn check_reply(value: std.json.Value, id: u64) fails { Invalid } {
+    let reply = value.get("id") ?? fail Invalid { why: "missing reply ID" }
+    if (reply.as_u64() ?? 0) != id { fail Invalid { why: "unexpected reply ID for request $id" } }
+    let body = value.get("browser") ?? fail Invalid { why: "missing browser reply" }
+    let ok = (try body.get("ok")) is .Ok(_)
+    if (try body.get("error")) is .Ok(error) {
+        if ok { fail Invalid { why: "ambiguous browser reply" } }
+        fail Invalid { why: "request $id failed: ${error.encode()}" }
+    }
+    if !ok { fail Invalid { why: "browser reply has no result" } }
+}

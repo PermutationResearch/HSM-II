@@ -17,7 +17,7 @@
  *   - Memory write → read round-trip
  *   - Task stigmergic-note creation
  *   - Agent-chat /api/agent-chat-reply → worker dispatch → evidence confirmed
- *   - OpenRouter free-model stream produces tool output (not empty)
+ *   - Live OpenRouter or CI-local Ollama completions with text and streaming output
  *
  * Run unit tests only:
  *   node --test scripts/agent-chat-e2e.test.mjs
@@ -32,6 +32,8 @@
  */
 
 import test from "node:test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import {
   AGENT_CHAT_CAPABILITY_CONTRACT,
@@ -69,6 +71,30 @@ function deltaToText(delta) {
   return s;
 }
 
+/** HTTP chunks may split the prefix, JSON or a UTF-8 character. */
+async function* responseLines(body) {
+  let pending = "";
+  for await (const text of body.pipeThrough(new TextDecoderStream())) {
+    const lines = (pending + text).split("\n");
+    pending = lines.pop();
+    yield* lines;
+  }
+  if (pending) yield pending;
+}
+
+async function openRouterStreamText(body) {
+  let text = "";
+  for await (const line of responseLines(body)) {
+    if (!line.startsWith("data:")) continue;
+    const data = line.slice(5).trim();
+    if (data === "[DONE]") break;
+    if (!data) continue;
+    const event = JSON.parse(data);
+    text += deltaToText(event.choices?.[0]?.delta ?? {});
+  }
+  return text;
+}
+
 /** Inline isThinHarnessModel — mirrors agent-chat-server.ts exactly. */
 function isThinHarnessModel(modelId) {
   const override = (process.env.HSM_THIN_HARNESS ?? "").trim();
@@ -96,13 +122,19 @@ function looksPurelyConversationalChitChat(text) {
   if (/[/`]/.test(t)) return false;
   if (/\.\w{1,6}\b/.test(t)) return false;
   // Require the greeting/ack word fills the WHOLE message — "ok, please fix the bug" is not chitchat.
-  return /^(hi|hello|hey|thanks|thank you|thx|ok+|okay|yes|no|bye|good morning|good night)[\s!.?,]*$/i.test(t) || t.length <= 4;
+  return (
+    /^(hi|hello|hey|thanks|thank you|thx|ok+|okay|yes|no|bye|good morning|good night)[\s!.?,]*$/i.test(
+      t,
+    ) || t.length <= 4
+  );
 }
 
 function looksLikeExecutionIntent(text) {
   const t = text.trim().toLowerCase();
   if (!t) return false;
-  return /^(please\s+)?(run|do|execute|fix|implement|build|search|grep|read|edit|write|analyze)\b/.test(t);
+  return /^(please\s+)?(run|do|execute|fix|implement|build|search|grep|read|edit|write|analyze)\b/.test(
+    t,
+  );
 }
 
 function looksLikeCodingToolIntentBody(text) {
@@ -110,11 +142,23 @@ function looksLikeCodingToolIntentBody(text) {
   if (!t) return false;
   if (/```/.test(text)) return true;
   if (/`[^`\n]{4,200}`/.test(text)) return true;
-  if (/\b(src\/|apps\/|web\/|crates\/|packages\/|lib\/|tests?\/|scripts\/|\.github\/)\S+/i.test(text)) return true;
-  if (/\S+\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|rs|go|py|toml|json|ya?ml|md|sh)\b/i.test(text)) return true;
-  if (/\b(cargo|pnpm|npm|yarn|npx|bun|git|make|cmake|pytest|jest|vitest|deno|docker|kubectl)\s+/i.test(text)) return true;
+  if (
+    /\b(src\/|apps\/|web\/|crates\/|packages\/|lib\/|tests?\/|scripts\/|\.github\/)\S+/i.test(text)
+  )
+    return true;
+  if (/\S+\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|rs|go|py|toml|json|ya?ml|md|sh)\b/i.test(text))
+    return true;
+  if (
+    /\b(cargo|pnpm|npm|yarn|npx|bun|git|make|cmake|pytest|jest|vitest|deno|docker|kubectl)\s+/i.test(
+      text,
+    )
+  )
+    return true;
   if (/\b(Cargo\.toml|package\.json|pnpm-lock|Dockerfile|go\.mod)\b/i.test(text)) return true;
-  if (/\b(bug|stack\s*trace|TypeError|panic|undefined is not|failing test|test failed)\b/i.test(text)) return true;
+  if (
+    /\b(bug|stack\s*trace|TypeError|panic|undefined is not|failing test|test failed)\b/i.test(text)
+  )
+    return true;
   return false;
 }
 
@@ -131,7 +175,9 @@ function looksLikePureAnswerRequest(text) {
     )
   )
     return false;
-  return /^(please\s+)?(say|answer|reply|respond|summari[sz]e|explain|describe|tell me)\b/i.test(answerText);
+  return /^(please\s+)?(say|answer|reply|respond|summari[sz]e|explain|describe|tell me)\b/i.test(
+    answerText,
+  );
 }
 
 function normalizePureAnswerRequestPrompt(text) {
@@ -155,7 +201,10 @@ function repairPureAnswerFormatting(operatorText, reply) {
     .filter((line) => /^\d+[.)]\s+\S/.test(line))
     .map((line) => line.replace(/^\d+[.)]\s+/, "").trim());
   if (numberedLines.length >= 2) {
-    return numberedLines.slice(0, 2).map((line) => `- ${line.replace(/[.!?]$/, "")}`).join("\n");
+    return numberedLines
+      .slice(0, 2)
+      .map((line) => `- ${line.replace(/[.!?]$/, "")}`)
+      .join("\n");
   }
 
   const cleaned = reply
@@ -174,10 +223,12 @@ function looksLikeSkillsOrCatalogQuestion(text) {
   if (looksPurelyConversationalChitChat(text)) return false;
   const mentionsSkills = /\bskills?\b/i.test(t) || /\bSKILL\.md\b/i.test(t);
   if (!mentionsSkills) return false;
-  return /\b(what'?s?\s+in|what\s+is\s+in|tell me|show me|describe|list|contents?|catalog)\b/i.test(t)
-    || /\bwhat\b/i.test(t) // "what skills does the company have?" — bare 'what' + mentionsSkills
-    || /\b(integrat|added|merged|paperclip|on[- ]disk|repo)\b/i.test(t)
-    || /\b(can you|could you|please)\b/i.test(t);
+  return (
+    /\b(what'?s?\s+in|what\s+is\s+in|tell me|show me|describe|list|contents?|catalog)\b/i.test(t) ||
+    /\bwhat\b/i.test(t) || // "what skills does the company have?" — bare 'what' + mentionsSkills
+    /\b(integrat|added|merged|paperclip|on[- ]disk|repo)\b/i.test(t) ||
+    /\b(can you|could you|please)\b/i.test(t)
+  );
 }
 
 function looksLikeImplicitWorkspacePointer(text) {
@@ -185,14 +236,22 @@ function looksLikeImplicitWorkspacePointer(text) {
   if (!t || t.length > 600) return false;
   if (looksPurelyConversationalChitChat(text)) return false;
   if (/\b(?:run|execute|dispatch)\s+/.test(t)) return false;
-  return /\bwhat\s+files\b.*\b(?:company|repo|workspace|codebase)\b/i.test(t)
-    || /\bfiles\b.*\bcompany\b/i.test(t)
-    || /\bwhich\s+files\b.*\b(?:company|repo|workspace)\b/i.test(t)
-    || /\b(list|enumerate|show)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?(?:files|directories|folders)\b.*\b(?:company|repo|workspace)\b/i.test(t)
-    || /\b(?:it'?s|its)\s+in\s+(?:the\s+)?(?:files?|repo|repository|workspace|codebase|tree)\b/i.test(t)
-    || /\bin\s+(?:the\s+)?(?:files?|repo|repository|workspace|codebase)\s+(?:here|already|now)\b/i.test(t)
-    || /\blook\s+(?:in|at)\s+(?:the\s+)?(?:files?|repo|workspace)\b/i.test(t)
-    || /\b(?:on|under)\s+dis(?:k|c)\b/i.test(t);
+  return (
+    /\bwhat\s+files\b.*\b(?:company|repo|workspace|codebase)\b/i.test(t) ||
+    /\bfiles\b.*\bcompany\b/i.test(t) ||
+    /\bwhich\s+files\b.*\b(?:company|repo|workspace)\b/i.test(t) ||
+    /\b(list|enumerate|show)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?(?:files|directories|folders)\b.*\b(?:company|repo|workspace)\b/i.test(
+      t,
+    ) ||
+    /\b(?:it'?s|its)\s+in\s+(?:the\s+)?(?:files?|repo|repository|workspace|codebase|tree)\b/i.test(
+      t,
+    ) ||
+    /\bin\s+(?:the\s+)?(?:files?|repo|repository|workspace|codebase)\s+(?:here|already|now)\b/i.test(
+      t,
+    ) ||
+    /\blook\s+(?:in|at)\s+(?:the\s+)?(?:files?|repo|workspace)\b/i.test(t) ||
+    /\b(?:on|under)\s+dis(?:k|c)\b/i.test(t)
+  );
 }
 
 /** Inline parseTaskManagementAction. */
@@ -200,7 +259,10 @@ function parseTaskManagementAction(text) {
   const t = text.trim();
   if (!t || t.length > 2000) return null;
 
-  const createM = /^(?:please\s+)?(?:create|add|open|make|new)\s+(?:a\s+)?(?:follow[\s-]up\s+)?task[:\s]+(.+)/is.exec(t);
+  const createM =
+    /^(?:please\s+)?(?:create|add|open|make|new)\s+(?:a\s+)?(?:follow[\s-]up\s+)?task[:\s]+(.+)/is.exec(
+      t,
+    );
   if (createM) {
     const body = createM[1].trim();
     const lineBreak = body.search(/[\n\r]/);
@@ -211,16 +273,29 @@ function parseTaskManagementAction(text) {
     return { kind: "create_task", raw: t, title, spec: spec || undefined };
   }
 
-  const assignM = /^(?:please\s+)?(?:assign|re-?assign)\s+(?:this\s+)?(?:task\s+)?to\s+[@]?(\w[\w\s-]{0,40})/i.exec(t);
+  const assignM =
+    /^(?:please\s+)?(?:assign|re-?assign)\s+(?:this\s+)?(?:task\s+)?to\s+[@]?(\w[\w\s-]{0,40})/i.exec(
+      t,
+    );
   if (assignM) return { kind: "assign_task", raw: t, targetPersona: assignM[1].trim() };
 
-  if (/^(?:please\s+)?(?:hand\s+(?:this\s+)?back|release\s+(?:this\s+)?(?:task|checkout)?)\b/i.test(t))
+  if (
+    /^(?:please\s+)?(?:hand\s+(?:this\s+)?back|release\s+(?:this\s+)?(?:task|checkout)?)\b/i.test(t)
+  )
     return { kind: "hand_back", raw: t };
 
-  if (/^(?:please\s+)?(?:mark\s+(?:this\s+)?(?:done|complete[d]?)|close\s+(?:this\s+)?task|done\s+with\s+this)\b/i.test(t))
+  if (
+    /^(?:please\s+)?(?:mark\s+(?:this\s+)?(?:done|complete[d]?)|close\s+(?:this\s+)?task|done\s+with\s+this)\b/i.test(
+      t,
+    )
+  )
     return { kind: "mark_done", raw: t };
 
-  if (/^(?:please\s+)?(?:needs?\s+human|flag\s+(?:for\s+)?human|requires?\s+human|escalat[e]?\s+to\s+human)\b/i.test(t))
+  if (
+    /^(?:please\s+)?(?:needs?\s+human|flag\s+(?:for\s+)?human|requires?\s+human|escalat[e]?\s+to\s+human)\b/i.test(
+      t,
+    )
+  )
     return { kind: "requires_human", raw: t };
 
   const noteM = /^(?:please\s+)?(?:add\s+(?:a\s+)?note|note|log)[:\s]+(.+)/is.exec(t);
@@ -242,7 +317,8 @@ function pickWorkerFinalizeSummary(input) {
         trimmedStored.startsWith("Skill dispatched to worker")
       : trimmedStored.startsWith("Operator turn via agent loop") ||
         trimmedStored.startsWith("Skill dispatched to worker"));
-  if (trimmedLog.length > 0 && (looksLikeDispatch || !trimmedStored)) return trimmedLog.slice(-8000);
+  if (trimmedLog.length > 0 && (looksLikeDispatch || !trimmedStored))
+    return trimmedLog.slice(-8000);
   if (trimmedStored.length > 0 && !looksLikeDispatch) return trimmedStored.slice(-8000);
   if (trimmedLog.length > 0) return trimmedLog.slice(-8000);
   return `Task runtime ${input.taskRunStatus} (${input.taskToolCalls} tool calls)`;
@@ -251,15 +327,20 @@ function pickWorkerFinalizeSummary(input) {
 /** Inline detectWorkerExecutionFailureReason. */
 function detectWorkerExecutionFailureReason(summary) {
   const s = summary.toLowerCase();
-  if (s.includes("llm unavailable for agentic execution")) return "Worker LLM unavailable for agentic execution.";
+  if (s.includes("llm unavailable for agentic execution"))
+    return "Worker LLM unavailable for agentic execution.";
   if (s.includes("worker llm error")) return "Worker LLM error during execution.";
   if (s.includes("ollama returned status 404")) return "Ollama model/provider not available (404).";
-  if (s.includes("no llm providers configured")) return "No LLM provider configured for worker runtime.";
-  if (s.includes("no tool calls were executed")) return "Worker exited without executing any real tool calls.";
+  if (s.includes("no llm providers configured"))
+    return "No LLM provider configured for worker runtime.";
+  if (s.includes("no tool calls were executed"))
+    return "Worker exited without executing any real tool calls.";
   if (s.includes("typeerror: tools.") || s.includes("referenceerror: tools."))
     return "Worker tool program failed before producing a valid final artifact.";
-  if (s.includes("no successful non-dispatch tool completions observed")) return "Worker ran tools but none completed successfully.";
-  if (s.includes("ended without a final answer (max turns reached)")) return "Worker exhausted tool loop without producing a final answer.";
+  if (s.includes("no successful non-dispatch tool completions observed"))
+    return "Worker ran tools but none completed successfully.";
+  if (s.includes("ended without a final answer (max turns reached)"))
+    return "Worker exhausted tool loop without producing a final answer.";
   return null;
 }
 
@@ -272,7 +353,10 @@ test("openrouter: plain string content passes through", () => {
 });
 
 test("openrouter: array content merges text parts", () => {
-  const content = [{ type: "text", text: "foo" }, { type: "text", text: " bar" }];
+  const content = [
+    { type: "text", text: "foo" },
+    { type: "text", text: " bar" },
+  ];
   assert.equal(normalizeChatContent(content), "foo bar");
 });
 
@@ -304,6 +388,22 @@ test("openrouter: delta with array content still works", () => {
   assert.equal(deltaToText(delta), "hello");
 });
 
+test("openrouter: fragmented SSE preserves split UTF-8 and stops at DONE", async () => {
+  const event = (content) => "data: " + JSON.stringify({ choices: [{ delta: { content } }] });
+  const bytes = new TextEncoder().encode(
+    [": keepalive", event("café"), event(" ☕"), "data: [DONE]", event("ignored")].join("\r\n\r\n"),
+  );
+  const body = new ReadableStream({
+    start(controller) {
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    },
+  });
+  assert.equal(await openRouterStreamText(body), "café ☕");
+  const tail = new Response(event("first") + "\n\n" + event("last"));
+  assert.equal(await openRouterStreamText(tail.body), "firstlast");
+});
+
 // ── Intent classifiers ───────────────────────────────────────────────────────
 
 test("classifier: chitchat is chitchat", () => {
@@ -327,7 +427,10 @@ test("classifier: greeting plus answer request stays conversational", () => {
   assert.equal(looksLikePureAnswerRequest("hello\nplease answer in two bullets"), true);
   assert.equal(looksLikePureAnswerRequest("hello please answer in two bullets"), true);
   assert.equal(looksLikePureAnswerRequest("hello please fix the bug"), false);
-  assert.equal(normalizePureAnswerRequestPrompt("hello\nplease answer in two bullets"), "please answer in two bullets");
+  assert.equal(
+    normalizePureAnswerRequestPrompt("hello\nplease answer in two bullets"),
+    "please answer in two bullets",
+  );
   assert.equal(
     repairPureAnswerFormatting(
       "hello\nplease answer in two bullets",
@@ -366,7 +469,10 @@ test("classifier: skills catalog question", () => {
 });
 
 test("classifier: implicit workspace pointer — company files question", () => {
-  assert.equal(looksLikeImplicitWorkspacePointer("what files internally used by the company?"), true);
+  assert.equal(
+    looksLikeImplicitWorkspacePointer("what files internally used by the company?"),
+    true,
+  );
   assert.equal(looksLikeImplicitWorkspacePointer("which files are in the repo?"), true);
   assert.equal(looksLikeImplicitWorkspacePointer("list the files in the workspace"), true);
   assert.equal(looksLikeImplicitWorkspacePointer("run the tests"), false);
@@ -390,7 +496,7 @@ test("task action: create_task basic", () => {
 
 test("task action: create follow-up task with spec", () => {
   const a = parseTaskManagementAction(
-    "create a follow-up task: Implement rate limiting\n\nUse token bucket in src/api.rs"
+    "create a follow-up task: Implement rate limiting\n\nUse token bucket in src/api.rs",
   );
   assert.equal(a?.kind, "create_task");
   assert.equal(a?.title, "Implement rate limiting");
@@ -504,7 +610,9 @@ test("pickWorkerFinalizeSummary: log_tail wins when stored is a dispatch line", 
 });
 
 test("detectWorkerExecutionFailureReason: LLM unavailable", () => {
-  const r = detectWorkerExecutionFailureReason("worker error: llm unavailable for agentic execution");
+  const r = detectWorkerExecutionFailureReason(
+    "worker error: llm unavailable for agentic execution",
+  );
   assert.match(r ?? "", /LLM unavailable/);
 });
 
@@ -519,7 +627,9 @@ test("detectWorkerExecutionFailureReason: max turns", () => {
 });
 
 test("detectWorkerExecutionFailureReason: tool runtime TypeError", () => {
-  const r = detectWorkerExecutionFailureReason("Error: TypeError: tools.describe is not a function");
+  const r = detectWorkerExecutionFailureReason(
+    "Error: TypeError: tools.describe is not a function",
+  );
   assert.match(r ?? "", /tool program failed/);
 });
 
@@ -572,13 +682,17 @@ test("thin harness: premium models NOT thin", () => {
   assert.equal(isThinHarnessModel("openai/gpt-4o"), false);
   assert.equal(isThinHarnessModel("anthropic/claude-3.5-sonnet"), false);
   assert.equal(isThinHarnessModel("openrouter/elephant-alpha"), false);
-  assert.equal(isThinHarnessModel("deepseek/deepseek-r1"), false);  // paid tier, no :free suffix
+  assert.equal(isThinHarnessModel("deepseek/deepseek-r1"), false); // paid tier, no :free suffix
 });
 
 test("thin harness: HSM_THIN_HARNESS=0 forces off", () => {
   const orig = process.env.HSM_THIN_HARNESS;
   process.env.HSM_THIN_HARNESS = "0";
-  assert.equal(isThinHarnessModel("deepseek/deepseek-r1:free"), false, "should be off when HSM_THIN_HARNESS=0");
+  assert.equal(
+    isThinHarnessModel("deepseek/deepseek-r1:free"),
+    false,
+    "should be off when HSM_THIN_HARNESS=0",
+  );
   assert.equal(isThinHarnessModel("tinyllama"), false);
   process.env.HSM_THIN_HARNESS = orig ?? "";
 });
@@ -586,7 +700,11 @@ test("thin harness: HSM_THIN_HARNESS=0 forces off", () => {
 test("thin harness: HSM_THIN_HARNESS=1 forces on", () => {
   const orig = process.env.HSM_THIN_HARNESS;
   process.env.HSM_THIN_HARNESS = "1";
-  assert.equal(isThinHarnessModel("claude-3-5-sonnet-20241022"), true, "should be on when HSM_THIN_HARNESS=1");
+  assert.equal(
+    isThinHarnessModel("claude-3-5-sonnet-20241022"),
+    true,
+    "should be on when HSM_THIN_HARNESS=1",
+  );
   assert.equal(isThinHarnessModel("openai/gpt-4o"), true);
   process.env.HSM_THIN_HARNESS = orig ?? "";
 });
@@ -613,7 +731,10 @@ test("buildSystemPrompt policy: operator_chat section includes rendered capabili
 
 test("OpenRouter free / thin harness: supervisor orchestration copy stays short", () => {
   const thin = renderCompanyOsSupervisorOrchestration(true);
-  assert.ok(thin.length > 80 && thin.length < 900, `expected compact supervisor block, got ${thin.length} chars`);
+  assert.ok(
+    thin.length > 80 && thin.length < 900,
+    `expected compact supervisor block, got ${thin.length} chars`,
+  );
   assert.match(thin, /planning|Supervisor/);
 });
 
@@ -629,21 +750,400 @@ test("buildSystemPrompt policy: headless section excludes capability contract", 
 // LAYER 2: Live integration tests (skipped when env vars absent)
 // ────────────────────────────────────────────────────────────────────────────
 
-const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "").replace(/\/+$/, "");
-const COMPANY_ID = process.env.HSM_COMPANY_ID ?? "";
-const TASK_ID = process.env.HSM_TASK_ID ?? "";
-const PERSONA = process.env.HSM_PERSONA ?? "ceo";
-const OPENROUTER_KEY = process.env.HSM_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY ?? "";
-const LIVE = !!(UPSTREAM && COMPANY_ID && TASK_ID);
+// CI's admission launcher owns a private operator, tenant and database.
+// Keep these cookies local to the console. Provider requests use fetch directly.
+const admission = process.env.HSM_ADMISSION_LIVE === "1";
+const UPSTREAM = (
+  (admission ? process.env.HSM_ADMISSION_URL : process.env.HSM_CONSOLE_URL) ?? ""
+).replace(/\/+$/, "");
+const cookies = new Map();
+let operatorCookies;
+let ownerCookies;
+
+async function consoleFetch(url, options = {}) {
+  if (!admission) return fetch(url, options);
+  assert.equal(new URL(url).origin, "http://127.0.0.1:3051");
+  const headers = new Headers(options.headers);
+  headers.set("origin", UPSTREAM);
+  // Only the bootstrap owner performs policy confirmation, model adoption, delegation and memory
+  // writes. Task calls continue through the signed device credential.
+  const path = new URL(url).pathname;
+  const ownerWrite =
+    options.method === "POST" &&
+    [
+      "/memory",
+      "/work-packages/delegations",
+      "/models/adopt",
+      "/admission-control/policy/confirm",
+    ].some((suffix) => path.endsWith(suffix));
+  const session =
+    path === "/api/company/runtime/activity"
+      ? operatorCookies
+      : ownerWrite
+        ? ownerCookies
+        : cookies;
+  headers.set("cookie", [...session].map(([k, v]) => k + "=" + v).join("; "));
+  const response = await fetch(url, { ...options, headers, redirect: "error" });
+  for (const header of response.headers.getSetCookie()) {
+    // Governance sets its /api cookie and expires the old /api/company
+    // cookie with the same name. Only keep cookies shared by all API calls.
+    if (!/;\s*Path=\/(?:api)?(?:;|$)/i.test(header)) continue;
+    const pair = header.split(";", 1)[0];
+    const split = pair.indexOf("=");
+    if (split > 0) {
+      const key = pair.slice(0, split);
+      const value = pair.slice(split + 1);
+      if (value) session.set(key, value);
+      else session.delete(key);
+    }
+  }
+  return response;
+}
+
+// The chat worker executes under the Company's adopted binding. A desktop
+// picker attestation cannot authorize a worker-dispatch-chat run.
+async function adoptAdmissionModel(company, model, post, read) {
+  assert.equal(company.slug, "admission-ci", "Expected the disposable admission tenant");
+  const route = "company/companies/" + company.id + "/models";
+  // The new scratch tenant has no prior evaluations. Its owner records the
+  // initial local model using the same audited route as offline certification.
+  const adoption = await post(route + "/adopt", {
+    model_id: model,
+    adopted_by: "owner",
+    force: true,
+  });
+  assert.ok(adoption.ok && adoption.company_id === company.id && adoption.active_model === model);
+  const active = await read("/api/" + route + "/active");
+  assert.ok(active.ok, "Read adopted model returned HTTP " + active.status);
+  assert.equal(active.json.active_model, model);
+  const binding = active.json.host_model_binding;
+  assert.equal(binding?.source, "company_adopted_fallback");
+  assert.equal(binding.provider, "ollama");
+  assert.equal(binding.effective_model, model);
+  assert.deepEqual(binding, adoption.host_model_binding);
+  return binding;
+}
+
+test("admission adopts only the scratch tenant's verified local model", async () => {
+  const company = { id: "scratch", slug: "admission-ci" };
+  const model = "local-fixture";
+  const binding = {
+    source: "company_adopted_fallback",
+    provider: "ollama",
+    effective_model: model,
+  };
+  const result = { active_model: model, host_model_binding: binding };
+  const calls = [];
+  const post = async (path, body) => {
+    calls.push(path);
+    assert.deepEqual(body, { model_id: model, adopted_by: "owner", force: true });
+    return { ok: true, company_id: company.id, ...result };
+  };
+  const read = async (path) => {
+    calls.push(path);
+    return { ok: true, json: result };
+  };
+  await assert.rejects(
+    adoptAdmissionModel({ ...company, slug: "other" }, model, post, read),
+    /disposable admission tenant/,
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(await adoptAdmissionModel(company, model, post, read), binding);
+  assert.deepEqual(calls, [
+    "company/companies/scratch/models/adopt",
+    "/api/company/companies/scratch/models/active",
+  ]);
+  await assert.rejects(
+    adoptAdmissionModel(company, model, post, async () => ({
+      ok: true,
+      json: { ...result, host_model_binding: { ...binding, provider: "other" } },
+    })),
+    /ollama/,
+  );
+});
+
+// A fresh company has no execution capacity until its owner confirms a policy.
+// Use the audited API for this disposable tenant and its local zero-price model.
+async function confirmWorkerPolicy(company, worker, post) {
+  assert.equal(company.slug, "admission-ci");
+  assert.equal(worker.company_id, company.id);
+  assert.equal(worker.status, "active");
+  const result = await post(
+    "company/companies/" + company.id + "/admission-control/policy/confirm",
+    {
+      actor: "owner",
+      agent_ref: worker.name,
+      autonomy_enabled: true,
+      kill_switch: false,
+      max_concurrent_runs: 1,
+      daily_budget_cents: 1,
+      agent_monthly_budget_cents: 1,
+    },
+  );
+  assert.equal(result.schema, "company_os.admission_policy_receipt.v1");
+  assert.ok(result.receiptId, "Missing owner policy receipt");
+  const { policy } = result;
+  assert.equal(policy.agentRef, worker.name);
+  assert.equal(policy.agentExists, true);
+  assert.equal(policy.configured, true);
+  assert.equal(policy.autonomyEnabled, true);
+  assert.equal(policy.killSwitch, false);
+  assert.equal(policy.maxConcurrentRuns, 1);
+  assert.equal(policy.dailyBudgetCents, 1);
+  assert.equal(policy.agentMonthlyBudgetCents, 1);
+}
+
+test("only the scratch tenant's signed worker gets the confirmed local execution budget", async () => {
+  const company = { id: "scratch", slug: "admission-ci" };
+  const worker = { name: "desktop", company_id: company.id, status: "active" };
+  const response = {
+    schema: "company_os.admission_policy_receipt.v1",
+    receiptId: "receipt",
+    policy: {
+      agentRef: worker.name,
+      agentExists: true,
+      configured: true,
+      autonomyEnabled: true,
+      killSwitch: false,
+      maxConcurrentRuns: 1,
+      dailyBudgetCents: 1,
+      agentMonthlyBudgetCents: 1,
+    },
+  };
+  let calls = 0;
+  async function post(route, body) {
+    calls++;
+    assert.equal(route, "company/companies/scratch/admission-control/policy/confirm");
+    assert.equal(body.actor, "owner");
+    assert.equal(body.agent_ref, worker.name);
+    assert.equal(body.max_concurrent_runs, 1);
+    assert.equal(body.daily_budget_cents, 1);
+    assert.equal(body.agent_monthly_budget_cents, 1);
+    return response;
+  }
+  await assert.rejects(confirmWorkerPolicy({ ...company, slug: "other" }, worker, post));
+  await assert.rejects(confirmWorkerPolicy(company, { ...worker, company_id: "other" }, post));
+  assert.equal(calls, 0);
+  await confirmWorkerPolicy(company, worker, post);
+  assert.equal(calls, 1);
+  await assert.rejects(
+    confirmWorkerPolicy(company, worker, async () => ({ ...response, receiptId: null })),
+    /policy receipt/,
+  );
+  await assert.rejects(
+    confirmWorkerPolicy(company, worker, async () => ({
+      ...response,
+      policy: { ...response.policy, agentRef: "other" },
+    })),
+  );
+});
+
+async function startAdmissionTask(model) {
+  assert.equal(UPSTREAM, "http://127.0.0.1:3051");
+  const directory = process.env.HSM_ADMISSION_AUTH_DIR;
+  assert.ok(directory, "Missing private admission directory");
+  const { company, bootstrap } = JSON.parse(
+    await readFile(join(directory, "company.json"), "utf8"),
+  );
+  const companyId = company.id;
+  const principalToken = bootstrap.governance.principal_token;
+  const token = await readFile(join(directory, "operator"), "utf8");
+  assert.ok(companyId && principalToken && token, "Missing scratch company credentials");
+  async function post(route, data) {
+    const result = await api("/api/" + route, data);
+    assert.ok(result.ok, route + " rejected the admission fixture with HTTP " + result.status);
+    return result.json;
+  }
+  assert.ok((await post("operator-session", { token })).authenticated);
+  operatorCookies = new Map(cookies);
+  assert.ok((await post("governance-session", { companyId, principalToken })).active);
+  ownerCookies = new Map(cookies);
+  assert.ok((await post("human-session", { displayName: "Agent Chat CI" })).authenticated);
+  const active = await post("company-session", { companyId });
+  assert.ok(active.active && active.company_id === companyId);
+  assert.equal(process.env.HSM_ADMISSION_CHAT_ONLY, "1");
+  const binding = await adoptAdmissionModel(company, model, post, get);
+  const { taskId, worker, createTurnTask } = await provisionSignedTask(companyId, api, get);
+  await confirmWorkerPolicy(company, worker, post);
+  const grant = await post("company/companies/" + companyId + "/work-packages/delegations", {
+    grantor: "owner",
+    grantee: worker.name,
+    action_scope: "company_os:tools",
+    expires_in_hours: 1,
+  });
+  assert.ok(grant.ok && grant.delegation?.status === "active", "Missing active tool delegation");
+  assert.equal(grant.delegation.grantee, worker.name);
+  assert.equal(grant.delegation.action_scope, "company_os:tools");
+  // Discovery and schema tests may run before the explicit seed test.
+  const seeded = await post("company/companies/" + companyId + "/tools/seed-builtin", {});
+  assert.ok(seeded.ok && seeded.seeded > 50);
+  return { companyId, taskId, persona: worker.name, binding, createTurnTask, seeded };
+}
+
+// A roster read uses the human credential. The signed broker issues the
+// device's worker lazily on its first task mutation. Use the host's creation
+// event to select that exact worker, even when other devices are present.
+async function provisionSignedTask(companyId, mutate, read) {
+  const company = "/api/company/companies/" + companyId;
+  async function create(body) {
+    const created = await mutate(company + "/tasks", body);
+    assert.ok(created.ok, "Signed task creation returned HTTP " + created.status);
+    const task = created.json.task;
+    assert.ok(task?.id && task.company_id === companyId, "Missing scratch tenant task");
+    const events = await read(company + "/tasks/" + task.id + "/events");
+    assert.ok(events.ok, "Task events returned HTTP " + events.status);
+    assert.equal(events.json.company_id, companyId);
+    assert.equal(events.json.task_id, task.id);
+    const actor = events.json.events?.find((event) => event.event_type === "created")?.actor;
+    assert.match(
+      actor ?? "",
+      /^zeron-desktop-[0-9a-f]{20}$/,
+      "Task was not created by a signed desktop worker",
+    );
+    return { task, actor };
+  }
+  const { task: bootstrap, actor } = await create({ title: "Identify the signed chat worker" });
+  const roster = await read(company + "/agents");
+  assert.ok(roster.ok, "Agent roster returned HTTP " + roster.status);
+  const worker = roster.json.agents?.find((agent) => agent.name === actor);
+  assert.ok(
+    worker?.company_id === companyId &&
+      worker.role === "worker" &&
+      worker.adapter_type === "zeron-desktop" &&
+      worker.status === "active",
+    "Task creator must be this company's active desktop worker",
+  );
+  // Also exercise the signed context update under the restricted runtime
+  // role. Assigning only at creation would miss a ledger privilege regression.
+  const updated = await mutate(
+    "/api/company/tasks/" + bootstrap.id + "/context",
+    { owner_persona: worker.name },
+    "PATCH",
+  );
+  assert.ok(updated.ok, "Signed task assignment returned HTTP " + updated.status);
+  assert.equal(updated.json.task?.id, bootstrap.id);
+  assert.equal(updated.json.task.company_id, companyId);
+  assert.equal(updated.json.task.owner_persona, worker.name);
+  // Assign the actual chat task in its creation transaction. Its owner and
+  // signed creator must agree before any tool delegation is granted.
+  // Randomized tests cannot reuse a task that another turn has already closed.
+  const ids = new Set([bootstrap.id]);
+  async function createTurnTask(title) {
+    const assigned = await create({
+      title,
+      specification: "Exercise the operator chat and workspace tools in the scratch tenant.",
+      priority: 10,
+      owner_persona: worker.name,
+    });
+    assert.ok(!ids.has(assigned.task.id), "Expected a fresh worker task");
+    assert.equal(assigned.actor, worker.name);
+    assert.equal(assigned.task.owner_persona, worker.name);
+    ids.add(assigned.task.id);
+    return assigned.task.id;
+  }
+  return { taskId: await createTurnTask("Agent chat integration"), worker, createTurnTask };
+}
+
+test("signed task creation precedes the roster read and binds only its recorded worker", async () => {
+  const company = "/api/company/companies/scratch";
+  const worker = {
+    name: "zeron-desktop-0123456789abcdef0123",
+    company_id: "scratch",
+    role: "worker",
+    adapter_type: "zeron-desktop",
+    status: "active",
+  };
+  const other = { ...worker, name: "zeron-desktop-11111111111111111111" };
+  const calls = [];
+  const mutate = async (path, body, method = "POST") => {
+    calls.push([method, path, body.owner_persona]);
+    const id = method === "POST" && body.owner_persona ? "assigned" : "bootstrap";
+    return { ok: true, json: { task: { id, company_id: "scratch", ...body } } };
+  };
+  const read =
+    (agents, secondActor = worker.name) =>
+    async (path) => {
+      calls.push(["GET", path]);
+      if (path === company + "/agents") return { ok: true, json: { agents } };
+      const taskId = path.split("/").at(-2);
+      const actor = taskId === "bootstrap" ? worker.name : secondActor;
+      return {
+        ok: true,
+        json: {
+          company_id: "scratch",
+          task_id: taskId,
+          events: [{ event_type: "created", actor }],
+        },
+      };
+    };
+  const result = await provisionSignedTask("scratch", mutate, read([other, worker]));
+  assert.equal(result.worker.name, worker.name);
+  assert.equal(result.taskId, "assigned");
+  assert.deepEqual(calls, [
+    ["POST", company + "/tasks", undefined],
+    ["GET", company + "/tasks/bootstrap/events"],
+    ["GET", company + "/agents"],
+    ["PATCH", "/api/company/tasks/bootstrap/context", worker.name],
+    ["POST", company + "/tasks", worker.name],
+    ["GET", company + "/tasks/assigned/events"],
+  ]);
+  await assert.rejects(result.createTurnTask("Another turn"), /fresh worker task/);
+  const denied = (path, body, method) =>
+    method === "PATCH" ? { ok: false, status: 500 } : mutate(path, body, method);
+  await assert.rejects(
+    provisionSignedTask("scratch", denied, read([worker])),
+    /Signed task assignment returned HTTP 500/,
+  );
+  await assert.rejects(provisionSignedTask("scratch", mutate, read([worker, other], other.name)), {
+    code: "ERR_ASSERTION",
+  });
+  for (const agents of [
+    [other],
+    [{ ...worker, status: "disabled" }],
+    [{ ...worker, company_id: "other" }],
+  ]) {
+    calls.length = 0;
+    await assert.rejects(
+      provisionSignedTask("scratch", mutate, read(agents)),
+      /active desktop worker/,
+    );
+    assert.equal(calls.filter(([method]) => method === "POST").length, 1);
+  }
+});
+
+let COMPANY_ID = process.env.HSM_COMPANY_ID;
+let TASK_ID = process.env.HSM_TASK_ID;
+let PERSONA = process.env.HSM_PERSONA ?? "ceo";
+let hostModelBinding;
+let admissionSeedReceipt;
+let createTurnTask = async () => TASK_ID;
+const LIVE = admission || !!(UPSTREAM && COMPANY_ID && TASK_ID);
+
+if (admission) {
+  // Keep fixture errors inside node:test, including during randomized runs.
+  test.before(async () => {
+    const model = process.env.OLLAMA_MODEL;
+    assert.equal(process.env.OLLAMA_URL, "http://127.0.0.1:11434");
+    assert.ok(model && !/:cloud|-cloud|:free/i.test(model), "Expected local Ollama model");
+    ({
+      companyId: COMPANY_ID,
+      taskId: TASK_ID,
+      persona: PERSONA,
+      binding: hostModelBinding,
+      seeded: admissionSeedReceipt,
+      createTurnTask,
+    } = await startAdmissionTask(model));
+  });
+}
 
 function skipIfNotLive(t) {
   if (!LIVE) t.skip("set HSM_CONSOLE_URL, HSM_COMPANY_ID, HSM_TASK_ID to run live tests");
 }
 
-/** POST JSON and return parsed body + status. */
-async function api(path, body) {
-  const res = await fetch(`${UPSTREAM}${path}`, {
-    method: "POST",
+/** Send JSON and return parsed body + status. */
+async function api(path, body, method = "POST") {
+  const res = await consoleFetch(`${UPSTREAM}${path}`, {
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -652,7 +1152,7 @@ async function api(path, body) {
 }
 
 async function get(path) {
-  const res = await fetch(`${UPSTREAM}${path}`);
+  const res = await consoleFetch(`${UPSTREAM}${path}`);
   const json = await res.json().catch(() => ({}));
   return { status: res.status, ok: res.ok, json };
 }
@@ -728,196 +1228,277 @@ test("live: stigmergic note appended and visible in llm-context", { skip: !LIVE 
 
 // ── Agent-chat worker dispatch with file-listing intent ──────────────────────
 
-test("live: agent-chat routes file-listing query to worker and returns grounded output", { skip: !LIVE }, async (t) => {
-  skipIfNotLive(t);
-  // This is the exact failing query from the bug report
-  const query = "Whats the files internally used by the company?";
+test(
+  "live: agent-chat routes file-listing query to worker and returns grounded output",
+  { skip: !LIVE, timeout: 120_000 },
+  async (t) => {
+    skipIfNotLive(t);
+    // This is the exact failing query from the bug report
+    const query = "Whats the files internally used by the company?";
 
-  // Verify classifier fires first
-  assert.equal(looksLikeImplicitWorkspacePointer(query), true, "classifier should trigger");
+    // Verify classifier fires first
+    assert.equal(looksLikeImplicitWorkspacePointer(query), true, "classifier should trigger");
 
-  // Call stream endpoint so we can assert router + worker phases directly.
-  const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      taskId: TASK_ID,
-      persona: PERSONA,
-      companyId: COMPANY_ID,
-      notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
-    }),
-  });
+    // Call stream endpoint so we can assert router + worker phases directly.
+    const res = await consoleFetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+      method: "POST",
+      signal: t.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        hostModelBinding,
+        taskId: await createTurnTask("Workspace file listing"),
+        persona: PERSONA,
+        companyId: COMPANY_ID,
+        notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
+      }),
+    });
 
-  assert.ok(res.ok, `agent-chat-reply/stream returned ${res.status}`);
-  assert.equal(res.headers.get("content-type")?.includes("ndjson"), true, "expected ndjson response");
+    assert.ok(res.ok, `agent-chat-reply/stream returned ${res.status}`);
+    assert.equal(
+      res.headers.get("content-type")?.includes("ndjson"),
+      true,
+      "expected ndjson response",
+    );
 
-  // Read and parse the NDJSON stream
-  const text = await res.text();
-  const lines = text.split("\n").filter(Boolean);
-  const events = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    // Read and parse the NDJSON stream
+    const text = await res.text();
+    const lines = text.split("\n").filter(Boolean);
+    const events = lines
+      .map((l) => {
+        try {
+          return JSON.parse(l);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
 
-  // Find the done event
-  const done = events.find((e) => e.type === "done");
-  assert.ok(done, `No 'done' event found. Events: ${JSON.stringify(events.slice(-3))}`);
-  assert.ok(done.ok !== false, `Run ended with error: ${done.reply ?? done.error}`);
+    // Find the done event
+    const done = events.find((e) => e.type === "done");
+    assert.ok(done, `No 'done' event found. Events: ${JSON.stringify(events.slice(-3))}`);
+    assert.ok(done.ok !== false, `Run ended with error: ${done.reply ?? done.error}`);
 
-  // Check execution mode was worker (not conversational)
-  const phaseEvents = events.filter((e) => e.type === "phase");
-  const routerPhase = phaseEvents.find((e) => e.phase === "turn_router");
-  assert.ok(routerPhase, "No turn_router phase event found");
-  assert.equal(routerPhase.route_worker, true,
-    `Expected route_worker=true, got reason="${routerPhase.route_reason}"`);
+    // Check execution mode was worker (not conversational)
+    const phaseEvents = events.filter((e) => e.type === "phase");
+    const routerPhase = phaseEvents.find((e) => e.phase === "turn_router");
+    assert.ok(routerPhase, "No turn_router phase event found");
+    assert.equal(
+      routerPhase.route_worker,
+      true,
+      `Expected route_worker=true, got reason="${routerPhase.route_reason}"`,
+    );
 
-  // Validate worker completion proof.
-  assert.equal(done.execution_mode, "worker", `Expected execution_mode=worker, got ${done.execution_mode}`);
-  assert.equal(done.worker_evidence, true, "Expected worker_evidence=true");
-  assert.equal(done.execution_verified, true, "Expected execution_verified=true");
-}, { timeout: 120_000 });
+    // Validate worker completion proof.
+    assert.equal(
+      done.execution_mode,
+      "worker",
+      `Expected execution_mode=worker, got ${done.execution_mode}`,
+    );
+    assert.equal(done.worker_evidence, true, "Expected worker_evidence=true");
+    assert.equal(done.execution_verified, true, "Expected execution_verified=true");
+  },
+);
 
-test("live: runtime router marks actionable coding turn as worker/tool execution", { skip: !LIVE }, async (t) => {
-  skipIfNotLive(t);
-  const query = "run cargo check and fix any failing tests";
+test(
+  "live: runtime router marks actionable coding turn as worker/tool execution",
+  { skip: !LIVE, timeout: 120_000 },
+  async (t) => {
+    skipIfNotLive(t);
+    const query = "run cargo check and fix any failing tests";
 
-  const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      taskId: TASK_ID,
-      persona: PERSONA,
-      companyId: COMPANY_ID,
-      notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
-    }),
-  });
-  assert.ok(res.ok, `agent-chat-reply/stream returned ${res.status}`);
-  const text = await res.text();
-  const events = text
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => { try { return JSON.parse(l); } catch { return null; } })
-    .filter(Boolean);
+    const res = await consoleFetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+      method: "POST",
+      signal: t.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        hostModelBinding,
+        taskId: await createTurnTask("Coding route"),
+        persona: PERSONA,
+        companyId: COMPANY_ID,
+        notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
+      }),
+    });
+    assert.ok(res.ok, `agent-chat-reply/stream returned ${res.status}`);
+    const text = await res.text();
+    const events = text
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        try {
+          return JSON.parse(l);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
 
-  const routerPhase = events.find((e) => e.type === "phase" && e.phase === "turn_router");
-  assert.ok(routerPhase, "No turn_router phase event found");
-  assert.equal(routerPhase.route_worker, true, "actionable coding turn should route to worker");
+    const routerPhase = events.find((e) => e.type === "phase" && e.phase === "turn_router");
+    assert.ok(routerPhase, "No turn_router phase event found");
+    assert.equal(routerPhase.route_worker, true, "actionable coding turn should route to worker");
 
-  const workerPhase = events.find((e) => e.type === "phase" && e.phase === "operator_chat_worker");
-  assert.ok(workerPhase, "No operator_chat_worker phase event found");
-  assert.equal(workerPhase.execution_intent, true, "execution_intent should be true for actionable coding turn");
-  assert.equal(workerPhase.coding_intent, true, "coding_intent should be true for actionable coding turn");
-}, { timeout: 120_000 });
+    const workerPhase = events.find(
+      (e) => e.type === "phase" && e.phase === "operator_chat_worker",
+    );
+    assert.ok(workerPhase, "No operator_chat_worker phase event found");
+    assert.equal(
+      workerPhase.execution_intent,
+      true,
+      "execution_intent should be true for actionable coding turn",
+    );
+    assert.equal(
+      workerPhase.coding_intent,
+      true,
+      "coding_intent should be true for actionable coding turn",
+    );
+  },
+);
 
 // ── Task action lane: create_task via chat ───────────────────────────────────
 
-test("live: create task via agent-chat action lane", { skip: !LIVE }, async (t) => {
-  skipIfNotLive(t);
-  const title = `E2E test task ${Date.now()}`;
-  const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      taskId: TASK_ID,
-      persona: PERSONA,
-      companyId: COMPANY_ID,
-      notes: [{ at: new Date().toISOString(), actor: "operator", text: `create task: ${title}` }],
-    }),
-  });
-  assert.ok(res.ok, `agent-chat-reply/stream returned ${res.status}`);
-  const text = await res.text();
-  const events = text.split("\n").filter(Boolean)
-    .map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+test(
+  "live: create task via agent-chat action lane",
+  { skip: !LIVE, timeout: 30_000 },
+  async (t) => {
+    skipIfNotLive(t);
+    const title = `E2E test task ${Date.now()}`;
+    const res = await consoleFetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+      method: "POST",
+      signal: t.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        hostModelBinding,
+        taskId: await createTurnTask("Task action"),
+        persona: PERSONA,
+        companyId: COMPANY_ID,
+        notes: [{ at: new Date().toISOString(), actor: "operator", text: `create task: ${title}` }],
+      }),
+    });
+    assert.ok(res.ok, `agent-chat-reply/stream returned ${res.status}`);
+    const text = await res.text();
+    const events = text
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        try {
+          return JSON.parse(l);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
 
-  const done = events.find((e) => e.type === "done");
-  assert.ok(done, `No done event. Events: ${JSON.stringify(events.slice(-3))}`);
+    const done = events.find((e) => e.type === "done");
+    assert.ok(done, `No done event. Events: ${JSON.stringify(events.slice(-3))}`);
 
-  // Should complete via action lane (not worker dispatch)
-  if (done.task_action) {
-    // Action lane fired
-    assert.equal(done.task_action, "create_task");
-    assert.ok(done.task_id, "Expected task_id in done event");
-    assert.ok(done.ok !== false, `Action lane failed: ${done.reply}`);
-    assert.match(done.reply ?? "", new RegExp(title.slice(0, 20)), "reply should mention task title");
-  } else {
-    // Worker path — check the worker created the task via tools
-    assert.ok(done.ok !== false, `Worker run failed: ${done.reply ?? done.error}`);
+    // Should complete via action lane (not worker dispatch)
+    if (done.task_action) {
+      // Action lane fired
+      assert.equal(done.task_action, "create_task");
+      assert.ok(done.task_id, "Expected task_id in done event");
+      assert.ok(done.ok !== false, `Action lane failed: ${done.reply}`);
+      assert.match(
+        done.reply ?? "",
+        new RegExp(title.slice(0, 20)),
+        "reply should mention task title",
+      );
+    } else {
+      // Worker path — check the worker created the task via tools
+      assert.ok(done.ok !== false, `Worker run failed: ${done.reply ?? done.error}`);
+    }
+  },
+);
+
+// ── Real provider completions, both JSON and SSE ────────────────────────────
+
+// Use the provisioned local model only in keyless admission. An explicitly
+// configured OpenRouter request must fail on error, without a local retry.
+function completionProvider(env, localAdmission) {
+  const key = env.HSM_OPENROUTER_API_KEY || env.OPENROUTER_API_KEY;
+  if (key) {
+    const base = (env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+    const target = new URL(base);
+    assert.ok(
+      target.protocol === "https:" && !/^(?:localhost|127\.|\[::1\])/.test(target.hostname),
+      "OpenRouter requires a remote HTTPS endpoint",
+    );
+    return {
+      name: "OpenRouter",
+      url: base + "/chat/completions",
+      model: env.HSM_AGENT_CHAT_MODEL ?? "openai/gpt-oss-120b:free",
+      headers: { Authorization: `Bearer ${key}`, "HTTP-Referer": "https://hsm.local/e2e-test" },
+    };
   }
-}, { timeout: 30_000 });
+  if (!localAdmission) return null;
+  assert.equal(env.OLLAMA_URL, "http://127.0.0.1:11434");
+  assert.ok(env.OLLAMA_MODEL, "Expected a verified local model");
+  return {
+    name: "Ollama",
+    url: env.OLLAMA_URL + "/v1/chat/completions",
+    model: env.OLLAMA_MODEL,
+    headers: {},
+  };
+}
 
-// ── OpenRouter free model responds (if key set) ──────────────────────────────
-
-test("live: OpenRouter free model returns non-empty text", { skip: !(LIVE && OPENROUTER_KEY) }, async (t) => {
-  if (!LIVE || !OPENROUTER_KEY) {
-    t.skip("requires HSM_OPENROUTER_API_KEY");
-    return;
+test("admission uses credential-free local inference only without an OpenRouter key", () => {
+  const env = { OLLAMA_MODEL: "fixture", OLLAMA_URL: "http://127.0.0.1:11434" };
+  assert.equal(completionProvider(env, false), null);
+  const local = completionProvider(env, true);
+  assert.equal(local.url, "http://127.0.0.1:11434/v1/chat/completions");
+  assert.equal(local.model, env.OLLAMA_MODEL);
+  assert.deepEqual(local.headers, {});
+  assert.throws(() => completionProvider({ ...env, OLLAMA_URL: "https://external.invalid" }, true));
+  const configured = { ...env, OPENROUTER_API_KEY: "fixture" };
+  for (const mode of [false, true]) {
+    const cloud = completionProvider(configured, mode);
+    assert.equal(cloud.url, "https://openrouter.ai/api/v1/chat/completions");
+    assert.equal(cloud.headers.Authorization, "Bearer fixture");
+    assert.throws(() =>
+      completionProvider({ ...configured, OPENROUTER_API_BASE: env.OLLAMA_URL }, mode),
+    );
   }
-  const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
-  const model = process.env.HSM_AGENT_CHAT_MODEL ?? "openai/gpt-oss-120b:free";
+});
 
-  const res = await fetch(`${OR_BASE}/chat/completions`, {
+const provider = LIVE ? completionProvider(process.env, admission) : null;
+const providerName = provider?.name ?? "OpenRouter";
+
+async function requestCompletion(stream) {
+  const res = await fetch(provider.url, {
     method: "POST",
-    headers: {
-      "Authorization": `Bearer ${OPENROUTER_KEY}`,
-      "Content-Type": "application/json",
-      "HTTP-Referer": "https://hsm.local/e2e-test",
-    },
+    headers: { ...provider.headers, "Content-Type": "application/json" },
+    redirect: "error",
     body: JSON.stringify({
-      model,
-      messages: [{ role: "user", content: "Reply with exactly: OPENROUTER_OK" }],
+      model: provider.model,
+      messages: [
+        {
+          role: "user",
+          content: stream ? "Reply with exactly: STREAM_OK" : "Reply with exactly: OPENROUTER_OK",
+        },
+      ],
       max_tokens: 20,
-      stream: false,
+      stream,
     }),
     signal: AbortSignal.timeout(30_000),
   });
-  assert.ok(res.ok, `OpenRouter returned ${res.status}`);
+  assert.ok(res.ok, `${provider.name} returned ${res.status}`);
+  return res;
+}
+
+test(`live: ${providerName} model returns non-empty text`, { skip: !provider }, async () => {
+  const res = await requestCompletion(false);
   const j = await res.json();
   const content = normalizeChatContent(j.choices?.[0]?.message?.content ?? "");
-  assert.ok(content.length > 0, `OpenRouter free model returned empty content: ${JSON.stringify(j)}`);
+  assert.ok(content.length > 0, `${provider.name} returned empty content`);
 });
 
-test("live: OpenRouter streaming delta accumulates to non-empty text", { skip: !(LIVE && OPENROUTER_KEY) }, async (t) => {
-  if (!LIVE || !OPENROUTER_KEY) {
-    t.skip("requires HSM_OPENROUTER_API_KEY");
-    return;
-  }
-  const OR_BASE = (process.env.OPENROUTER_API_BASE ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
-  const model = process.env.HSM_AGENT_CHAT_MODEL ?? "openai/gpt-oss-120b:free";
-
-  const res = await fetch(`${OR_BASE}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${OPENROUTER_KEY}`,
-      "Content-Type": "application/json",
-      "HTTP-Referer": "https://hsm.local/e2e-test",
-    },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: "user", content: "Reply with exactly: STREAM_OK" }],
-      max_tokens: 20,
-      stream: true,
-    }),
-    signal: AbortSignal.timeout(30_000),
-  });
-  assert.ok(res.ok, `OpenRouter stream returned ${res.status}`);
-
-  // Accumulate SSE stream
-  let accumulated = "";
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    for (const line of chunk.split("\n")) {
-      if (!line.startsWith("data: ")) continue;
-      const data = line.slice(6).trim();
-      if (data === "[DONE]") break;
-      try {
-        const evt = JSON.parse(data);
-        accumulated += deltaToText(evt.choices?.[0]?.delta ?? {});
-      } catch { /* ignore parse errors */ }
-    }
-  }
-  assert.ok(accumulated.length > 0, "Streaming accumulated empty text from OpenRouter");
-});
+test(
+  `live: ${providerName} streaming delta accumulates to non-empty text`,
+  { skip: !provider },
+  async () => {
+    const res = await requestCompletion(true);
+    const accumulated = await openRouterStreamText(res.body);
+    assert.ok(accumulated.length > 0, `Streaming accumulated empty text from ${provider.name}`);
+  },
+);
 
 // ── Agent roster + personas ──────────────────────────────────────────────────
 
@@ -934,10 +1515,14 @@ test("live: persona is in the agent roster", { skip: !LIVE }, async (t) => {
   const agents = r.json.agents ?? [];
   const found = agents.find(
     (a) =>
+      a.name === PERSONA ||
       a.agent_ref === PERSONA ||
-      (a.title ?? "").toLowerCase() === PERSONA.toLowerCase()
+      (a.title ?? "").toLowerCase() === PERSONA.toLowerCase(),
   );
-  assert.ok(found, `Persona "${PERSONA}" not found in agents: ${agents.map((a) => a.agent_ref).join(", ")}`);
+  assert.ok(
+    found,
+    `Persona "${PERSONA}" not found in agents: ${agents.map((a) => a.name ?? a.agent_ref).join(", ")}`,
+  );
 });
 
 // ── Runtime activity endpoint ────────────────────────────────────────────────
@@ -952,29 +1537,42 @@ test("live: runtime activity endpoint returns expected shape", { skip: !LIVE }, 
 
 // ── Tool catalog seeding + discovery ────────────────────────────────────────
 
-test("live: tool catalog seed-builtin populates catalog with native tools", { skip: !LIVE }, async (t) => {
-  skipIfNotLive(t);
-  const seedUrl = `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/seed-builtin`;
-  const r = await fetch(seedUrl, { method: "POST" });
-  assert.ok(r.ok, `seed-builtin returned ${r.status}`);
-  const body = await r.json();
-  assert.ok(body.ok === true, `seed-builtin body.ok not true: ${JSON.stringify(body)}`);
-  assert.ok(Number.isFinite(body.seeded) && body.seeded > 50,
-    `Expected 50+ tools seeded, got ${body.seeded}`);
-});
+test(
+  "live: tool catalog seed-builtin populates catalog with native tools",
+  { skip: !LIVE },
+  async (t) => {
+    skipIfNotLive(t);
+    // Admission seeds the live catalog before randomized discovery and
+    // description tests. Check that same response instead of seeding twice.
+    let body = admissionSeedReceipt;
+    if (!admission) {
+      const seedUrl = `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/seed-builtin`;
+      const response = await consoleFetch(seedUrl, { method: "POST" });
+      assert.ok(response.ok, `seed-builtin returned ${response.status}`);
+      body = await response.json();
+    }
+    assert.ok(body.ok === true, `seed-builtin body.ok not true: ${JSON.stringify(body)}`);
+    assert.ok(
+      Number.isFinite(body.seeded) && body.seeded > 50,
+      `Expected 50+ tools seeded, got ${body.seeded}`,
+    );
+  },
+);
 
 test("live: tool catalog discover returns results after seed", { skip: !LIVE }, async (t) => {
   skipIfNotLive(t);
   // discover_tools lazy-seeds on first call — also works after explicit seed above
-  const r = await fetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/discover`, {
+  const r = await consoleFetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/discover`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query: "read file", limit: 5 }),
   });
   assert.ok(r.ok, `discover returned ${r.status}`);
   const body = await r.json();
-  assert.ok(Array.isArray(body.matches) && body.matches.length > 0,
-    `Expected matches, got: ${JSON.stringify(body)}`);
+  assert.ok(
+    Array.isArray(body.matches) && body.matches.length > 0,
+    `Expected matches, got: ${JSON.stringify(body)}`,
+  );
   // Each match must have tool_key and description
   for (const m of body.matches) {
     assert.ok(m.tool_key && m.tool_key.length > 0, `match missing tool_key: ${JSON.stringify(m)}`);
@@ -983,8 +1581,8 @@ test("live: tool catalog discover returns results after seed", { skip: !LIVE }, 
 
 test("live: tool catalog describe returns schema for 'bash'", { skip: !LIVE }, async (t) => {
   skipIfNotLive(t);
-  const r = await fetch(
-    `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/bash/describe`
+  const r = await consoleFetch(
+    `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/bash/describe`,
   );
   assert.ok(r.ok, `describe bash returned ${r.status}`);
   const body = await r.json();

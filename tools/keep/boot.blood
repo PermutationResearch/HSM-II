@@ -1,0 +1,15 @@
+/// Unattended boot writes a system unit or LaunchDaemon the owner can install.
+/// Installing it still needs root. The file and the commands are produced here.
+namespace keep
+
+priv fn boot_unit(me: str, user: str) -> str {
+    "[Unit]\nDescription=Blood Terminal keep resume\nAfter=network.target\n\n[Service]\nType=oneshot\nUser=$user\nExecStart=$me resume\nRemainAfterExit=yes\n\n[Install]\nWantedBy=multi-user.target\n"
+}
+
+pub fn boot_write(me: str) -> u8 needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let user = std.sys.Env.var("USER") ?? "user"
+    let path = std.path.join(home(), "keep-resume.service")
+    write_private(path, std.bytes.of_str(boot_unit(me, user)))?
+    std.sys.Stdio.write_out("wrote $path\ninstall with: sudo install -m 644 $path /etc/systemd/system/keep-resume.service && sudo systemctl enable --now keep-resume.service\n")?
+    0u8
+}

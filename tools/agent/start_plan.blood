@@ -1,0 +1,14 @@
+namespace agent
+
+/// `--plan-yolo-into`: once the plan is there, another model carries it out.
+/// Left out, it is the `smol` role, as in omp.
+pub fn Talk.start_plan_into(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let named = std.sys.Env.var("AGENT_PLAN_INTO") ?? return
+    let into = if named.is_empty() { t.set.role("smol") } else { named }
+    if into.is_empty() { return }
+    let name = t.model_named(into)?
+    t.kept.model = name.clone()
+    t.mind.model = name.clone()
+    t.settle()?
+    v.say("$DIM${plain(name)} carries out the plan$OFF\n")?
+}

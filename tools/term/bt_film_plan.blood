@@ -1,0 +1,278 @@
+namespace bterm
+
+// Convert trusted Lua projects and editable cut lists to terminal commands.
+// Frame boundaries use cumulative beat times so short beats don't drift.
+priv const BT_FILM_PLAN: str = r#"import json, math, pathlib, subprocess, sys
+file, dest, start, stop, fps, mute = sys.argv[1:]
+path = pathlib.Path(file)
+# Projects return data. Encode tables rather than interpolating project text
+# into executable commands or evaluating an edited JSON file as Lua.
+lua = r'''
+local function encode(v)
+    local t = type(v)
+    if t == 'string' then
+        return '"' .. v:gsub('[%c\\"]', function(c) return string.format('\\u%04x', string.byte(c)) end) .. '"'
+    end
+    if t == 'number' or t == 'boolean' then return tostring(v) end
+    assert(t == 'table', 'expected timeline data')
+    local out = {}
+    if #v > 0 or next(v) == nil then
+        for i,item in ipairs(v) do out[i] = encode(item) end
+        return '[' .. table.concat(out, ',') .. ']'
+    end
+    for k,item in pairs(v) do table.insert(out, encode(k) .. ':' .. encode(item)) end
+    return '{' .. table.concat(out, ',') .. '}'
+end
+local file = arg[1]
+film = {root=file:match('^(.*)/') or '.'}
+function film.read(relative)
+    local f = assert(io.open(film.root..'/'..relative, 'r'))
+    local value = f:read('*a')
+    f:close()
+    return value
+end
+function film.include(relative) return dofile(film.root..'/'..relative) end
+local project = dofile(file)
+io.write(encode(project))
+'''
+if path.suffix == '.lua':
+    data = subprocess.run(['lua','-',str(path)], input=lua, text=True, stdout=subprocess.PIPE, check=True)
+    plan = json.loads(data.stdout)
+elif path.suffix == '.cast':
+    # Only replay output, never user keystrokes, through the headless VT.
+    with path.open() as source:
+        header = json.loads(next(source))
+        if header.get('version') != 2: sys.exit('expected a Keep asciicast v2')
+        events = []
+        for line in source:
+            at,kind,text = json.loads(line)
+            if kind!='o': continue
+            for pos in range(0,len(text),4096):
+                events.append({'at':at,'cmd':'film-output '+json.dumps(text[pos:pos+4096],ensure_ascii=False)})
+    if not events: sys.exit('recording has no output')
+    take = {'recording':True, 'setup':['film-output '+json.dumps('\x1bc')], 'events':events,
+            'duration':max(e['at'] for e in events)+1}
+    plan = {'bpm':60,'takes':{'recording':take}}
+elif path.suffix == '.json':
+    plan = json.loads(path.read_text())
+else:
+    lines = [line.strip() for line in path.read_text().splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    plan = {'takes':{'main':{'duration':max(len(lines),1), 'events':[{'at':i,'cmd':s} for i,s in enumerate(lines)]}}}
+def check(cond, msg):
+    if not cond: sys.exit(msg)
+def number(value):
+    n = float(value)
+    check(math.isfinite(n), 'invalid beat')
+    return n
+check(isinstance(plan,dict) and plan.get('takes'), 'expected a film project with takes')
+takes = plan['takes']
+order = plan.get('order') or sorted(takes)
+shots = plan.get('shots') or [{'take':k} for k in order]
+freq = number(fps or plan.get('fps',24))
+bpm = number(plan.get('bpm',120))
+check(1 <= freq <= 60 and freq.is_integer() and bpm > 0, 'invalid film fps or bpm')
+end = 0
+for shot in shots:
+    check(shot.get('transition','cut') in ('cut','dissolve','wipe','fade'), 'unknown transition')
+    check(number(shot.get('duration',0.5))>0, 'invalid transition duration')
+    key = shot['take']
+    check(key in takes, 'unknown take '+key)
+    lo = number(shot.get('from',0))
+    hi = number(shot.get('to',takes[key].get('duration',4)))
+    rate = number(shot.get('rate',1))
+    anchor = number(shot.get('start',end))
+    check(0 <= lo < hi and rate > 0 and anchor >= end, 'expected ordered non-overlapping cuts')
+    shot.update({'from':lo,'to':hi,'start':anchor,'rate':rate})
+    end = anchor + (hi-lo)/rate
+first = number(start or plan.get('from',0))
+last = number(stop or plan.get('to',end))
+check(0 <= first < last <= end, 'empty or out-of-range film interval')
+plan.update({'order':order,'shots':shots,'from':first,'to':last,'bpm':bpm,'fps':int(freq),
+             'silent':bool(mute or plan.get('silent'))})
+if dest:
+    # Private and exclusive. A plan can contain literal terminal commands.
+    import os
+    with os.fdopen(os.open(dest, os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as f:
+        json.dump(plan,f,ensure_ascii=False,indent=2)
+    sys.exit(0)
+print(int(freq), 'silent' if plan['silent'] else 'sound', int(plan.get('width',1024)), int(plan.get('height',640)))
+editing = {key:plan[key] for key in ('fps','bpm','from','to','silent','shots')}
+editing.update(root=str(path.resolve().parent),audio=plan.get('audio',[]))
+print(json.dumps(editing,separators=(',',':')))
+frame = 0
+def hold(until):
+    global frame
+    target = round((min(last,until)-first)*60*freq/bpm)
+    if target > frame:
+        print('film-frames',target-frame)
+        frame = target
+def command(cmd):
+    check(isinstance(cmd,str) and '\n' not in cmd and '\r' not in cmd, 'expected one scenario command per event')
+    print(cmd)
+replaying = False
+for shot in shots:
+    key = shot['take']
+    take = takes[key]
+    anchor,rate,lo,hi = (shot[k] for k in ['start','rate','from','to'])
+    finish = anchor+(hi-lo)/rate
+    if finish <= first or anchor >= last: continue
+    hold(anchor)
+    if take.get("recording") and not replaying:
+        command("ready")
+        replaying = True
+    for cmd in take.get('setup',[]): command(cmd)
+    for event in sorted(take.get('events',[]),key=lambda e:number(e['at'])):
+        beat = number(event['at'])
+        at = anchor+(beat-lo)/rate
+        if beat >= hi or at >= last: break
+        hold(at)
+        command(event['cmd'])
+    hold(finish)
+check(frame > 0, 'interval shorter than one frame')
+"#
+
+// Render against the captured PNG dimensions, including --size and Retina scale.
+// Arguments go straight to FFmpeg. Only validated numbers enter filter strings.
+priv const BT_FILM_ENCODE: str = r#"import json, math, pathlib, struct, subprocess, sys
+meta, frames, count, soundtrack, movie, beats = sys.argv[1:]
+edit = json.loads(meta)
+fps = edit['fps']
+total = int(count)
+def num(n):
+    x = float(n)
+    if not math.isfinite(x): sys.exit('expected a finite number')
+    return x
+def frame(beat):
+    return round((num(beat)-edit['from'])*60*fps/edit['bpm'])
+def seconds(beats):
+    return num(beats)*60/edit['bpm']
+with open(frames.replace('%d','0'),'rb') as f:
+    f.seek(16)
+    w,h = struct.unpack('>II',f.read(8))
+w,h = w+w%2,h+h%2
+args = ['ffmpeg','-nostdin','-loglevel','error','-y','-filter_complex_threads','1',
+        '-framerate',str(fps),'-i',frames]
+graph = []
+filters = ['pad=ceil(iw/2)*2:ceil(ih/2)*2','format=yuv444p']
+effects = []
+expr = ['1','0.5','0.5']
+for shot in edit['shots']:
+    lo = frame(shot['start'])
+    hi = frame(shot['start']+(shot['to']-shot['from'])/shot['rate'])
+    if hi <= max(0,lo) or lo >= total: continue
+    camera = shot.get('camera')
+    if camera:
+        src = camera.get('from',[1,0.5,0.5])
+        dst = camera.get('to',src)
+        if len(src)!=3 or len(dst)!=3: sys.exit('expected camera [zoom,x,y]')
+        for i,(a,b) in enumerate(zip(src,dst)):
+            a,b = num(a),num(b)
+            low,high = (1,10) if i==0 else (0,1)
+            if not low<=a<=high or not low<=b<=high: sys.exit('camera outside frame')
+            interp = f'{a}+({b}-{a})*(in-({lo}))/{max(1,hi-lo-1)}'
+            expr[i] = f'if(between(in,{lo},{hi-1}),{interp},{expr[i]})'
+    if 'title' in shot:
+        title = shot['title']
+        if not isinstance(title,str) or not title.strip(): sys.exit('expected title text')
+        # The scene directory is private and removed after the render. Text
+        # never enters the filter language, even when it contains %{...}.
+        name = pathlib.Path(frames).with_name(f'title-{lo}.txt')
+        name.write_text(title,encoding='utf-8')
+        when = f"enable='between(n,{lo},{hi-1})'"
+        filters += [f'drawbox=t=fill:c=black:{when}',
+                    f'drawtext=textfile={name}:expansion=none:fontcolor=white:fontsize={max(12,h//14)}:x=(w-tw)/2:y=(h-th)/2:{when}']
+    style = shot.get('transition','cut')
+    if style != 'cut' and lo >= 0:
+        n = min(hi-lo,max(1,round(seconds(shot.get('duration',0.5))*fps)))
+        if style=='fade' or lo==0:
+            filters.append(f'fade=t=in:s={lo}:n={n}:enable=between(n\\,{lo}\\,{lo+n})')
+        else: effects.append((lo,n,style))
+if expr[0]!='1':
+    z,x,y = expr
+    filters.insert(2,f"zoompan=z='{z}':x='(iw-iw/zoom)*({x})':y='(ih-ih/zoom)*({y})':d=1:s={w}x{h}:fps={fps}")
+graph.append('[0:v]'+','.join(filters)+'[v0]')
+for i,(lo,n,style) in enumerate(effects):
+    # Keep the last frame of the preceding shot visible over the new one.
+    graph.append(f'[v{i}]split[base{i}][still{i}]')
+    prev = (f'[still{i}]trim=start_frame={lo-1}:end_frame={lo},setpts=PTS-STARTPTS,'
+            f'tpad=stop_mode=clone:stop={n},format=yuva420p')
+    if style=='dissolve': prev+=f',fade=t=out:s=0:n={n}:alpha=1'
+    graph.append(prev+f',setpts=PTS+{lo}/({fps}*TB)[old{i}]')
+    shift = f'-W*(t*{fps}-{lo})/{n}' if style=='wipe' else '0'
+    graph.append(f"[base{i}][old{i}]overlay=x='{shift}':enable='between(n,{lo+1},{lo+n})':eof_action=pass[v{i+1}]")
+if beats:
+    positions = []
+    for beat in beats.split(','):
+        if not edit['from'] <= num(beat) < edit['to']: sys.exit('beat outside film interval')
+        positions.append(min(total-1,frame(beat)))
+    n = len(positions)
+    # Independent branches preserve arbitrary order and repeated beats.
+    graph.append(f'[v{len(effects)}]split={n}'+''.join(f'[s{i}]' for i in range(n)))
+    for i,pos in enumerate(positions):
+        graph.append(f'[s{i}]trim=start_frame={pos}:end_frame={pos+1},setpts=PTS-STARTPTS[t{i}]')
+    cols = min(4,n)
+    graph.append(''.join(f'[t{i}]' for i in range(n))+f'concat=n={n}:v=1:a=0,tile={cols}x{(n+cols-1)//cols}[tiles]')
+    args+=['-filter_complex',';'.join(graph),'-map','[tiles]','-frames:v','1','-update','1',movie]
+    sys.exit(subprocess.run(args).returncode)
+tracks = [] if edit['silent'] else edit['audio']
+if soundtrack: tracks.append({'file':str(pathlib.Path(soundtrack).resolve()),'at':edit['from']})
+mix = []
+for track in tracks:
+    at = num(track.get('at',0))
+    offset = num(track.get('offset',0))
+    gain = num(track.get('gain',1))
+    if gain<0 or offset<0: sys.exit('negative gain or offset')
+    if at>=edit['to']: continue
+    file = pathlib.Path(edit['root'])/track['file']
+    if not file.is_file(): sys.exit('missing film audio '+str(file))
+    delay = round(seconds(max(0,at-edit['from']))*1000)
+    skip = seconds(offset+max(0,edit['from']-at))
+    args+=['-i',str(file.resolve())]
+    i = len(mix)+1
+    graph.append(f'[{i}:a]atrim=start={skip},asetpts=PTS-STARTPTS,volume={gain},adelay={delay}:all=1,apad[a{i}]')
+    mix.append(f'[a{i}]')
+if mix:
+    graph.append(''.join(mix)+f'amix=inputs={len(mix)}:normalize=0,atrim=duration={total/fps}[sound]')
+args+=['-filter_complex',';'.join(graph),'-map',f'[v{len(effects)}]']
+if mix: args+=['-map','[sound]','-c:a','aac']
+args+=['-pix_fmt','yuv420p','-c:v','libx264','-movflags','+faststart',movie]
+sys.exit(subprocess.run(args).returncode)
+"#
+
+// A cache contains only raw frames. Effects and the output file can change
+// without running the terminal again. A changed scenario must be captured anew.
+priv const BT_FILM_CACHE: str = r#"import hashlib, os, pathlib, shutil, sys, tempfile, zipfile
+directory, scratch, action, count = sys.argv[1:]
+work = pathlib.Path(scratch)
+key = hashlib.sha256((work/'capture').read_bytes()).hexdigest()
+root = pathlib.Path(directory)
+if action != 'recut': root.mkdir(mode=0o700, parents=True, exist_ok=True)
+if not root.is_dir(): sys.exit('no film cache directory')
+if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+    sys.exit('use a private film cache directory owned by you (mode 700)')
+cache = root / ('bterm-'+key+'.zip')
+if action == 'save':
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        ready = pathlib.Path(tmp)/'capture.zip'
+        with zipfile.ZipFile(ready,'w') as archive:
+            for i in range(int(count)):
+                archive.write(work/f'0-{i}.png',f'{i}.png')
+        ready.chmod(0o600)
+        os.replace(ready,cache)
+elif action == 'fresh' or not cache.exists():
+    if action == 'recut': sys.exit('no matching film capture for --recut')
+    print(0)
+else:
+    if cache.is_symlink(): sys.exit('invalid film cache')
+    try:
+        with zipfile.ZipFile(cache) as archive:
+            n = len(archive.infolist())
+            if not n: sys.exit('empty film cache')
+            for i in range(n):
+                with archive.open(f'{i}.png') as src, (work/f'0-{i}.png').open('xb') as dst:
+                    if src.read(8) != b'\x89PNG\r\n\x1a\n': sys.exit('invalid cached film frame')
+                    dst.write(b'\x89PNG\r\n\x1a\n')
+                    shutil.copyfileobj(src,dst)
+            print(n)
+    except (zipfile.BadZipFile,KeyError): sys.exit('invalid film cache, use --fresh')
+"#

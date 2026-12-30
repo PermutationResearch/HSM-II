@@ -6,7 +6,14 @@ priv struct Params { name: str = "", arguments: std.json.Value = .Null }
 priv struct Request { id: std.json.Value = .Null, method: str = "", params: Params = Params {} }
 
 /// Offers the tools to a model program over stdio (Model Context Protocol).
-pub fn Shop.serve(s: Shop) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn Shop.serve(s: Shop) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let far = s.outside()?
+    let went: Result<(), std.sys.IoError> = try s.listen(mut far)
+    far.close()
+    went?
+}
+
+priv fn Shop.listen(s: Shop, mut far: Outside) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     let input = std.bytes.Bytes.new()
     let seen: u64 = 0
     let open = true
@@ -18,7 +25,7 @@ pub fn Shop.serve(s: Shop) needs { Machine, std.sys.Stdio } fails { std.sys.IoEr
         while end < input.len() {
             let line = std.text.from_utf8_lossy(input.view_range(start, end))
             if !line.trim_view().is_empty() {
-                if s.answer(line) is .Some(reply) { std.sys.Stdio.write_out("$reply\n")? }
+                if s.answer(line, mut far) is .Some(reply) { std.sys.Stdio.write_out("$reply\n")? }
             }
             start = end + 1
             end = std.bytes.find_byte(input, start, input.len(), '\n')
@@ -29,7 +36,7 @@ pub fn Shop.serve(s: Shop) needs { Machine, std.sys.Stdio } fails { std.sys.IoEr
 }
 
 /// The reply to one message, or none for a notification.
-pub fn Shop.answer(s: Shop, line: str) -> Option<str> needs { Machine } {
+pub fn Shop.answer(s: Shop, line: str, mut far: Outside) -> Option<str> needs { Machine } {
     let read = try std.json.decode<Request>(line)
     let .Ok(r) = read else { return .Some(r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#) }
     if r.id is .Null { return .None }
@@ -37,11 +44,16 @@ pub fn Shop.answer(s: Shop, line: str) -> Option<str> needs { Machine } {
     let result: str = match r.method {
         "initialize" => "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"agent\",\"version\":\"0.1.0\"}}",
         "ping" => "{}",
-        "tools/list" => "{\"tools\":$TOOLS}",
+        "tools/list" => "{\"tools\":${s.offers(far)}}",
         "tools/call" => {
             let input = if r.params.arguments is .Null { "{}" } else { r.params.arguments.encode() }
-            let went = try s.act(r.id.encode(), r.params.name, input)
+            let went = try s.act(r.id.encode(), r.params.name, input, mut far)
             let text = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
+            if picture_in(text) is .Some(p) {
+                let words = picture_words(text)
+                let more = if words.is_empty() { "" } else { ",{\"type\":\"text\",\"text\":${std.json.encode(words)}}" }
+                return .Some("$head,\"result\":{\"content\":[{\"type\":\"image\",\"data\":\"${p.1}\",\"mimeType\":\"${p.0}\"}$more],\"isError\":false}}")
+            }
             "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":${went is .Err(_)}}"
         },
         _ => return .Some("$head,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"),

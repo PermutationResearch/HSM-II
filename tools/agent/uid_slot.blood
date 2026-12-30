@@ -1,0 +1,70 @@
+namespace agent
+
+// A dedicated Linux UID for each task, as roboomp's slot pool does. The pool
+// is a folder of lock files under AGENT_STATE. A slot stays taken while the
+// task holds its lock. Commands then run under bubblewrap as that UID.
+
+priv const SLOT_FIRST: u32 = 61000
+priv const SLOT_LAST: u32 = 61031
+
+pub struct UidSlot { pub uid: u32, pub lock: str }
+
+priv fn slot_dir() -> str needs { Machine } {
+    let state = std.sys.Env.var("AGENT_STATE") ?? std.path.join(std.sys.Env.var("HOME") ?? "/tmp", ".local/state/agent")
+    std.path.join(state, "uid-slots")
+}
+
+priv fn slot_range() -> (u32, u32) needs { std.sys.Env } {
+    let named = std.sys.Env.var("AGENT_UID_SLOTS") ?? ""
+    if named.is_empty() { return (SLOT_FIRST, SLOT_LAST) }
+    let parts = std.text.split(named, "-")
+    if parts.len() != 2 { return (SLOT_FIRST, SLOT_LAST) }
+    let first = std.num.parse_u64(parts[0]) ?? SLOT_FIRST.to_u64()
+    let last = std.num.parse_u64(parts[1]) ?? SLOT_LAST.to_u64()
+    (first.to_u32(), last.to_u32())
+}
+
+/// Takes a free UID slot, or none when this is not Linux or slots are off.
+pub fn take_uid_slot() -> Option<UidSlot> needs { Machine } {
+    if !std.os.linux() { return .None }
+    if (std.sys.Env.var("AGENT_UID_SLOTS") ?? "on") == "off" { return .None }
+    let dir = slot_dir()
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let range = slot_range()
+    let uid = range.0
+    while uid <= range.1 {
+        let path = std.path.join(dir, "$uid.lock")
+        let opened: Option<std.os.Fd> = try std.sys.Fs.open(path, .ReadWriteCreateNoFollow)
+        let .Some(fd) = opened else { uid += 1; continue }
+        let taken = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+        if taken is .Ok(_) {
+            let _ = std.os.into_raw(move fd)
+            return .Some(UidSlot { uid, lock: path })
+        }
+        std.sys.Fs.close_quiet(move fd)
+        uid += 1
+    }
+    .None
+}
+
+/// The UID this process already holds for the current task, if a parent left one.
+pub fn held_uid_slot() -> u32 needs { std.sys.Env } {
+    (std.num.parse_u64(std.sys.Env.var("AGENT_TASK_UID") ?? "") ?? 0).to_u32()
+}
+
+/// One slot for this process: later commands of the same task reuse it.
+pub fn task_uid() -> u32 needs { Machine } {
+    let already = held_uid_slot()
+    if already > 0 { return already }
+    if !std.os.linux() { return 0 }
+    if (std.sys.Env.var("AGENT_UID_SLOTS") ?? "on") == "off" { return 0 }
+    let dir = slot_dir()
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let mark = std.path.join(dir, "pid-${Posix.pid()}")
+    let kept = std.sys.Fs.read_text(mark) ?? ""
+    let known = (std.num.parse_u64(std.text.trim(kept)) ?? 0).to_u32()
+    if known > 0 { return known }
+    let .Some(slot) = take_uid_slot() else { return 0 }
+    let _ = try std.sys.Fs.write_atomic(mark, "${slot.uid}")
+    slot.uid
+}

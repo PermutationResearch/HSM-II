@@ -1,0 +1,88 @@
+namespace agent
+
+/// What a browser gets from a relay: it joins the chat whose link it was opened
+/// with. The key stays in the address, behind the #.
+pub const GUEST_PAGE: str = "<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Shared chat</title>
+<style>
+:root{color-scheme:light dark;--line:color-mix(in srgb,currentColor 18%,transparent);--soft:color-mix(in srgb,currentColor 62%,transparent);--act:#2563eb}
+*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;margin:0;display:flex;flex-direction:column;height:100dvh}
+header,footer{padding:.7rem 1rem;border-bottom:1px solid var(--line)}footer{border-bottom:0;border-top:1px solid var(--line)}
+h1{font-size:1rem;margin:0}#state,.soft{color:var(--soft);font-size:.875rem}
+main{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,28rem),1fr));gap:1px}
+.pane{padding:1rem;min-width:0;max-width:52rem;width:100%;margin:0 auto}.pane h2{font-size:.875rem;margin:0 0 .75rem}
+.ask{border-left:3px solid var(--act);padding-left:.75rem;font-weight:600;margin:1.25rem 0 .75rem}.ask,.said,pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.said{margin:.75rem 0}.error{color:#dc2626}details{margin:.35rem 0;color:var(--soft);font-size:.875rem}pre{margin:.35rem 0;font:.8125rem/1.45 ui-monospace,monospace;max-height:22rem;overflow:auto}
+.question{border:1px solid var(--act);border-radius:.5rem;padding:.75rem;margin:1rem 0;white-space:pre-wrap}
+form{display:flex;gap:.5rem;max-width:52rem;margin:0 auto}textarea{flex:1;min-width:0;font:inherit;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.5rem;resize:vertical;min-height:2.75rem}
+button{font:inherit;min-height:2.75rem;padding:.4rem .9rem;border:1px solid var(--line);border-radius:.5rem;background:transparent;cursor:pointer;margin:.25rem .25rem 0 0}form button{margin:0}button.main{background:var(--act);color:#fff;border-color:var(--act)}
+:focus-visible{outline:2px solid var(--act);outline-offset:2px}[hidden]{display:none!important}
+</style>
+<header><h1 id=title>Shared chat</h1><div id=state role=status>Connecting</div><div id=crew></div></header>
+<main id=panes></main>
+<footer><form id=form><textarea id=box rows=1 aria-label=Message placeholder=Message></textarea><button class=main id=send>Send</button><button type=button id=stop hidden>Stop</button><button type=button id=aside hidden>Tell people only</button></form><div class=soft id=hint></div></footer>
+<script>
+'use strict';
+const el=id=>document.getElementById(id),NL=String.fromCharCode(10),enc=new TextEncoder,dec=new TextDecoder;
+const bytes=t=>Uint8Array.from(atob(t.split('-').join('+').split('_').join('/')),c=>c.charCodeAt(0));
+const text64=b=>{let s='';for(const x of b)s+=String.fromCharCode(x);return btoa(s)};
+const me=text64(crypto.getRandomValues(new Uint8Array(9)));
+let base=location.origin+location.pathname.replace(new RegExp('/+$$'),''),room='',key,token='',how='view',at=0,over=false,people=0,busy=false;
+const panes=new Map;
+function state(t){el('state').textContent=t}
+function show(){state((over?'Ended':busy?'Working':'Live')+' · '+people+(people===1?' person':' people')+(how==='control'?'':' · you can only look'));
+ const can=how==='control'&&!over;el('stop').hidden=!(can&&busy);el('aside').hidden=!can;el('send').textContent=can?'Send':'Tell people';el('box').disabled=el('send').disabled=over}
+function pane(id,title){let p=panes.get(id);if(!p){p=document.createElement('section');p.className='pane';p.append(document.createElement('h2'));el('panes').append(p);panes.set(id,p)}
+ if(title)p.firstChild.textContent=title;return p}
+function put(p,cls,t,tag){const d=document.createElement(tag||'div');d.className=cls;d.textContent=t;p.append(d);return d}
+function fold(p,head,t){const d=document.createElement('details'),s=document.createElement('summary');s.textContent=head;const c=document.createElement('pre');c.textContent=t;d.append(s,c);p.append(d);return c}
+function brief(t){try{const v=JSON.parse(t);return String(v.command||v.path||v.query||v.pattern||'').slice(0,160)}catch{return t.slice(0,160)}}
+function take(f){
+ const main=el('panes'),low=main.scrollHeight-main.scrollTop-main.clientHeight<80;
+ if(f.kind==='meta'){if(!f.pane&&f.who){how=f.who==='control'&&!token?'view':f.who;el('title').textContent=document.title=f.text||f.tool}else{pane(f.pane,f.text+(f.tool?' · '+f.tool:''))}show();return}
+ if(f.kind==='people'){people=f.choices.length;show();return}
+ if(f.kind==='crew'){el('crew').replaceChildren(...f.choices.map(c=>{const b=document.createElement('button');b.textContent=c;b.type='button';b.onclick=()=>say('look','',c.trim().split(' ')[0]);return b}));return}
+ if(f.kind==='bye'&&f.pane){panes.get(f.pane)?.remove();panes.delete(f.pane);return}
+ if(f.kind==='bye'){over=true;busy=false;show();return}
+ const p=pane(f.pane);
+ if(f.kind!=='text'&&f.kind!=='thought')p.said=p.thought=null;
+ if(f.kind==='ask'){busy=true;put(p,'ask',(f.who?f.who+': ':'')+f.text)}
+ else if(f.kind==='text'){p.thought=null;p.said||=put(p,'said','');p.said.append(f.text)}
+ else if(f.kind==='thought'){p.said=null;p.thought||=fold(p,'Thinking','');p.thought.append(f.text)}
+ else if(f.kind==='tool')fold(p,f.tool+' '+brief(f.text),f.text);
+ else if(f.kind==='result')fold(p,'Result of '+f.tool,f.text);
+ else if(f.kind==='done'){busy=false;if(f.text)put(p,'soft',f.text)}
+ else if(f.kind==='error'){busy=false;put(p,'error',f.text)}
+ else if(f.kind==='chat')put(p,'soft',f.who+': '+f.text);
+ else if(f.kind==='note')put(p,'soft',f.text);
+ else if(f.kind==='helper'){if(f.id===me){const c=fold(p,f.tool,f.text);c.parentNode.open=true;if(how==='control'){for(const[w,l]of[['tell','Tell it what is in the box'],['end','Stop it']]){const b=document.createElement('button');b.textContent=l;b.onclick=()=>{say(w,el('box').value,f.tool);if(w==='tell')el('box').value=''};c.parentNode.append(b)}}}}
+ else if(f.kind==='refused'){if(f.id===me)put(p,'error',f.text)}
+ else if(f.kind==='question'){const q=put(p,'question',f.text);q.dataset.id=f.id;if(how==='control'){const all=f.tool==='allow'?[['y','Yes'],['a','Always this'],['n','No']]:f.choices.map(c=>[c,c]);q.append(document.createElement('br'));
+  for(const[a,l]of all){const b=document.createElement('button');b.textContent=l;b.onclick=()=>say('answer',a,f.id);q.append(b)}
+  if(f.tool!=='allow'){const b=document.createElement('button');b.textContent='Answer with what is in the box';b.onclick=()=>{say('answer',el('box').value,f.id);el('box').value=''};q.append(b)}}}
+ else if(f.kind==='answered')for(const q of document.querySelectorAll('.question'))if(q.dataset.id===f.id)q.remove();
+ show();if(low)main.scrollTop=main.scrollHeight}
+const extra=enc.encode('agent room 1');
+async function open(line){const b=bytes(line);return dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:b.slice(0,12),additionalData:extra},key,b.slice(12)))}
+async function say(kind,text,to){const name=localStorage.getItem('name')||'web';const iv=crypto.getRandomValues(new Uint8Array(12));
+ const m={once:text64(crypto.getRandomValues(new Uint8Array(12))),id:me,name,kind,text:text||'',token,to:to||''};
+ const c=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:extra},key,enc.encode(JSON.stringify(m))));const all=new Uint8Array(12+c.length);all.set(iv);all.set(c,12);
+ try{const r=await fetch(base+'/r/'+room+'/in',{method:'POST',body:text64(all),headers:{'content-type':'text/plain'}});if(!r.ok&&kind!=='here')el('hint').textContent='Not sent: the relay said '+r.status}catch{el('hint').textContent='Not sent: no connection'}}
+async function listen(){let bad=0;while(!over){try{const r=await fetch(base+'/r/'+room+'/out?from='+at);if(r.status===404){state('There is no such chat, or it has ended');return}if(!r.ok)throw 0;
+ const rd=r.body.pipeThrough(new TextDecoderStream).getReader();let rest='';for(;;){const{value,done}=await rd.read();if(done)break;bad=0;rest+=value;let k;while((k=rest.indexOf(NL+NL))>=0){const e=rest.slice(0,k).split(NL);rest=rest.slice(k+2);
+  let id=0,d='',ev='';for(const l of e){if(l.startsWith('id: '))id=+l.slice(4);if(l.startsWith('data: '))d=l.slice(6);if(l.startsWith('event: '))ev=l.slice(7)}
+  if(ev==='over'){over=true;busy=false;show();return}if(id){at=id;for(const f of JSON.parse(await open(d)))take(f)}}}}catch(e){if(e instanceof DOMException){state('This link does not open the chat');return}bad++;state('No connection, trying again')}
+ await new Promise(r=>setTimeout(r,Math.min(500*2**bad,10000)))}}
+async function start(){let h=decodeURIComponent(location.hash.slice(1));const far=h.lastIndexOf('/r/');if(far>=0){base=h.slice(0,far);if(!base.includes('://'))base='https://'+base;h=h.slice(far+3)}
+ const k=h.search(/[.#]/);room=h.slice(0,k);if(k<0){state('Open the whole link: the part behind the # is missing');return}
+ if(!crypto.subtle){state('This browser only opens the chat over https');return}
+ let raw;try{raw=bytes(h.slice(k+1))}catch{raw=[]}if(raw.length!==32&&raw.length!==48){state('The link is not whole');return}
+ key=await crypto.subtle.importKey('raw',raw.slice(0,32),'AES-GCM',false,['encrypt','decrypt']);if(raw.length===48)token=btoa(String.fromCharCode(...raw.slice(32))).split('+').join('-').split('/').join('_').split('=').join('');
+ say('hello');setInterval(()=>over||say('here'),20000);addEventListener('pagehide',()=>say('bye'));listen()}
+el('form').onsubmit=e=>{e.preventDefault();const t=el('box').value;if(!t.trim())return;el('hint').textContent='';say(how==='control'?'say':'chat',t);el('box').value=''};
+el('aside').onclick=()=>{const t=el('box').value;if(t.trim()){say('chat',t);el('box').value=''}};
+el('stop').onclick=()=>say('stop');
+el('box').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();el('form').requestSubmit()}};
+start();
+</script></html>
+"

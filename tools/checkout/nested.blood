@@ -1,0 +1,84 @@
+namespace checkout
+
+// Submodules and repositories inside the folder. Each goes into the checkout
+// with its files and a git directory of its own, as in `ovnfs`, so that git
+// works in it there. The checkout's own snapshots see only which commit it is
+// on, so what else was done in it is looked for here.
+
+/// One of them, and how it was when the checkout opened.
+@derive(std.Json)
+pub struct Nested { pub path: str, pub state: str }
+
+/// The commit a repository is on and a tree of all its files, or nothing where
+/// there is no commit.
+priv fn repo_state(dir: str) -> Option<str> needs { Disk } fails { Refused } {
+    if kind_of(std.path.join(dir, ".git")) is .None { return .None }
+    let found = ask(dir, ["rev-parse", "--path-format=absolute", "--git-dir"])? ?? return .None
+    let gitdir = std.text.trim(found)
+    let head = ask(dir, ["rev-parse", "--verify", "-q", "HEAD"])? ?? return .None
+    let index = std.path.join(gitdir, "checkout-${Mac.getpid()}.index")
+    defer { let _ = try std.sys.Fs.remove(index) }
+    let repo = Repo { store: gitdir.clone(), tree: dir.clone(), index: index.clone() }
+    // From the last commit, so that what was removed is missed.
+    repo.git(["read-tree", "HEAD"])?
+    repo.git(["add", "-A"])?
+    .Some("${std.text.trim(head)} ${std.text.trim(repo.git(["write-tree"])?)}")
+}
+
+/// Puts the repository at `path` of `from` into the checkout that is being made
+/// in `to`, and those inside it. False where it cannot be given: it stays an
+/// empty folder.
+pub fn carry(from: str, to: str, path: str, rules: Vec<Rule>, mut found: Vec<Nested>) -> bool needs { Disk } fails { Refused } {
+    let source = std.path.join(from, path)
+    let dest = std.path.join(to, path)
+    let dotgit = std.path.join(source, ".git")
+    let kind = kind_of(dotgit) ?? return false
+    if ask(source, ["rev-parse", "--verify", "-q", "HEAD"])? is .None { return false }
+    // A submodule's git directory is in the folder's; a file says where.
+    if kind is .File {
+        let said = std.text.trim(read(dotgit)?)
+        if !said.starts_with("gitdir: ../") { return false }
+        let gitdir = std.text.trim(ask(source, ["rev-parse", "--path-format=absolute", "--git-dir"])? ?? return false)
+        let above = std.text.trim(ask(from, ["rev-parse", "--path-format=absolute", "--git-common-dir"])? ?? return false)
+        if !gitdir.starts_with("$above/modules/") { return false }
+        let own = std.path.join(to, ".git/${gitdir[above.len() + 1..gitdir.len()]}")
+        if kind_of(own) is .None {
+            folder(std.path.parent(own) ?? return false)?
+            clone(gitdir, own)?
+        }
+    } else if !(kind is .Dir) { return false }
+    folder(dest)?
+    clone(dotgit, std.path.join(dest, ".git"))?
+    let made: Map<str, bool> = Map.new()
+    let listed = ask(source, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])? ?? return false
+    for name in items(listed) {
+        let inside = "$path/$name"
+        let what = kind_of(std.path.join(from, inside)) ?? continue
+        if is_secret(inside) || class_of(rules, inside, what is .Dir) == "hidden" { continue }
+        if what is .Dir {
+            if !carry(from, to, inside, rules, mut found)? { folder(std.path.join(to, inside))? }
+            continue
+        }
+        make_above(to, inside, mut made)?
+        clone(std.path.join(from, inside), std.path.join(to, inside))?
+    }
+    if repo_state(dest)? is .Some(state) { found.push(Nested { path: path.clone(), state: state.clone() }) }
+    true
+}
+
+/// The repositories inside that hold work: a commit, or files changed.
+pub fn Places.nested_work(p: Places, r: Record) -> Vec<str> needs { Disk } fails { Refused } {
+    let root = if r.lazy { p.upper(r.name) } else { r.path.clone() }
+    let out: Vec<str> = []
+    for n in r.nested {
+        let dir = std.path.join(root, n.path)
+        if kind_of(dir) is .None { continue }
+        if repo_state(dir)? is .Some(now) && now != n.state { out.push(n.path.clone()) }
+    }
+    out
+}
+
+/// Says that what was done inside them is not part of the checkout's changes.
+pub fn Places.note_nested(p: Places, r: Record) needs { Disk, std.sys.Stdio } fails { Refused } {
+    for path in p.nested_work(r)? { std.sys.Stdio.eprintln("$path: changed inside, which is for git there; diff, apply and land leave it") }
+}

@@ -1,0 +1,190 @@
+/// A file of a sandbox, sent down as envd sends it: the whole of it, packed
+/// when that is wanted, or the part that a `Range` names.
+namespace microvm
+
+/// What `q=0.5` says, in thousandths.
+priv fn weight_of(piece: str) -> Option<i64> {
+    let text = std.text.trim(piece).clone()
+    if !text.starts_with("q=") { return .None }
+    let parts = std.text.split(text[2..text.len()].clone(), ".")
+    let whole = std.num.parse_u64(parts[0]) ?? return .None
+    let after = "${parts.get(1u64) ?? ""}000"
+    let part = std.num.parse_u64(after[0..3].clone()) ?? 0u64
+    .Some(std.num.min(whole * 1000u64 + part, 1000u64).to_i64())
+}
+
+/// The coding to send, from `Accept-Encoding`; none when what is wanted cannot
+/// be had. envd's rules.
+priv fn coding_for(accept: str) -> Option<str> {
+    if std.text.trim(accept).is_empty() { return .Some("identity") }
+    let gzip = -1i64
+    let identity = -1i64
+    let star = -1i64
+    for part in std.text.split(accept, ",") {
+        let pieces = std.text.split(part, ";")
+        let coding = std.text.lower(std.text.trim(pieces[0]))
+        let weight = 1000i64
+        for p in pieces { if weight_of(p) is .Some(w) { weight = w } }
+        match coding { "gzip" => gzip = weight, "identity" => identity = weight, "*" => star = weight, _ => {} }
+    }
+    let packed = if gzip >= 0i64 { gzip } else if star >= 0i64 { star } else { 0i64 }
+    let plain = if identity >= 0i64 { identity } else if star == 0i64 { 0i64 } else { 1000i64 }
+    if packed > 0i64 && packed >= plain { return .Some("gzip") }
+    if plain > 0i64 { return .Some("identity") }
+    .None
+}
+
+/// What `bytes=a-b` asks of a file of `size`, as first and last; `.None` sends
+/// the whole. A range that cannot be met fails.
+priv fn range_of(said: str, size: u64) -> Option<(u64, u64)> fails { Wrong } {
+    let text = std.text.trim(said)
+    if !text.starts_with("bytes=") { return .None }
+    let spec = text[6..text.len()].clone()
+    if std.text.contains(spec, ",") { return .None }
+    let pair = std.text.split_once(spec, "-") ?? fail Wrong { status: 416u16, why: "invalid range" }
+    let from = std.text.trim(pair.before)
+    let to = std.text.trim(pair.after)
+    let bad = Wrong { status: 416u16, why: "invalid range" }
+    if size == 0u64 { fail bad }
+    if from.is_empty() {
+        let n = std.num.parse_u64(to) ?? 0u64
+        if n == 0u64 { fail bad }
+        return .Some((size - std.num.min(n, size), size - 1u64))
+    }
+    let first = std.num.parse_u64(from) ?? fail bad
+    let last = if to.is_empty() { size - 1u64 } else { std.num.min(std.num.parse_u64(to) ?? fail bad, size - 1u64) }
+    if first >= size || first > last { fail bad }
+    .Some((first, last))
+}
+
+priv fn mime_of(path: str) -> str {
+    let parts = std.text.split(path, ".")
+    let ext = if parts.len() < 2u64 { "" } else { std.text.lower(parts[parts.len() - 1u64]) }
+    match ext {
+        "txt" | "log" | "md" => "text/plain; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "xml" => "text/xml; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+priv const MONTHS: str = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+/// A time as HTTP writes it: `Tue, 15 Nov 1994 08:12:31 GMT`.
+priv fn http_date(seconds: i64) -> str {
+    let text = rfc(seconds)
+    let month = ((std.num.parse_u64(text[5..7]) ?? 1u64) - 1u64) * 3u64
+    // The first day of 1970 was a Thursday.
+    let day = "SunMonTueWedThuFriSat"[(((seconds / 86_400i64 + 4i64) % 7i64) * 3i64).to_u64()..(((seconds / 86_400i64 + 4i64) % 7i64) * 3i64 + 3i64).to_u64()]
+    "$day, ${text[8..10]} ${MONTHS[month..month + 3u64]} ${text[0..4]} ${text[11..19]} GMT"
+}
+
+/// The seconds that such a time names.
+priv fn http_time(text: str) -> Option<i64> {
+    let parts = std.text.split(std.text.trim(text), " ")
+    if parts.len() != 6u64 { return .None }
+    let at = std.text.find(MONTHS, parts[2]) ?? return .None
+    let month = at / 3u64 + 1u64
+    let made = try std.time.parse_rfc3339("${parts[3]}-${if month < 10u64 { "0" } else { "" }}$month-${parts[1]}T${parts[4]}Z")
+    match made { .Ok(t) => .Some(t.ns / 1_000_000_000i64), .Err(_) => .None }
+}
+
+/// Reads the guest's `cat`, and sends it packed in members of a megabyte or as
+/// it comes. The answer's head has gone, so a failure only breaks off.
+priv fn pour_down(mut c: Conn, mut cmd: Running, packed: bool, counted: bool) -> bool needs { Stay } fails { Refused } {
+    let _ = send(cmd.line, IN, [])
+    let held: Vec<u8> = []
+    while true {
+        while next_piece(mut cmd)? is .Some(f) {
+            if f.kind == ERR { continue }
+            if packed {
+                held.push_bytes(f.body.view_of())
+                if held.len() < 1_048_576u64 { continue }
+                let small = std.compress.gzip.compress(held.view_of())
+                held = []
+                if !send_chunk(mut c, small.view_of()) { return false }
+            } else if counted {
+                if !raw_send(mut c, f.body.view_of()) { return false }
+            } else if !send_chunk(mut c, f.body.view_of()) { return false }
+        }
+        if cmd.over { break }
+        if wait([cmd.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { return false }
+    }
+    if cmd.code != 0u8 { return false }
+    if packed {
+        let small = std.compress.gzip.compress(held.view_of())
+        if !send_chunk(mut c, small.view_of()) { return false }
+    }
+    if !counted { let _ = end_chunks(mut c) }
+    true
+}
+
+priv fn download(mut c: Conn, r: Request, id: str, user: str, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let found = file_command(id, user, ["\x01file-stat", r.param("path")], me)?
+    if found.is_empty() { fail Wrong { status: 500u16, why: "the sandbox said nothing about the file" } }
+    let file = found[0].clone()
+    let path = file.path.clone()
+    if file.r#type == "FILE_TYPE_DIRECTORY" { fail wrong("path '$path' is a directory") }
+    let accept = r.header("accept-encoding")
+    let coding = coding_for(accept) ?? fail Wrong { status: 406u16, why: "no acceptable encoding found, supported: [gzip]" }
+    let range = r.header("range")
+    let since = r.header("if-modified-since")
+    // A part, or "has it changed", is of the file as it is, not of it packed.
+    if !range.is_empty() || !since.is_empty() || !r.header("if-none-match").is_empty() {
+        if coding_for("$accept, gzip;q=0") != .Some("identity") { fail Wrong { status: 406u16, why: "no acceptable encoding found, supported: [identity]" } }
+        coding = "identity"
+    }
+    let size = std.num.parse_u64(file.size) ?? 0u64
+    let told = try std.time.parse_rfc3339(file.modifiedTime)
+    let changed = match told { .Ok(t) => t.ns / 1_000_000_000i64, .Err(_) => 0i64 }
+    let parts = std.text.split(path, "/")
+    let name = std.text.replace(parts[parts.len() - 1u64], "\"", "\\\"")
+    let headers: Vec<str> = ["Vary: Accept-Encoding", "Content-Disposition: inline; filename=\"$name\""]
+    let packed = coding == "gzip"
+    let status = 200u16
+    let part: Option<(u64, u64)> = .None
+    if packed {
+        headers.push("Content-Encoding: gzip")
+    } else {
+        if !since.is_empty() && http_time(since) is .Some(t) && changed <= t {
+            headers.push("Last-Modified: ${http_date(changed)}")
+            let _ = begin_answer(mut c, 304u16, mime_of(path), .Some(0u64), headers)
+            return done_reply()
+        }
+        part = try { range_of(range, size)? } catch {
+            Wrong { status: s, why } => {
+                let body = std.bytes.of_str(std.json.encode(Trouble { code: s, message: why }))
+                let _ = begin_answer(mut c, s, "application/json", .Some(body.len()), ["Content-Range: bytes */$size"])
+                let _ = raw_send(mut c, body)
+                return done_reply()
+            },
+        }
+        headers.push("Accept-Ranges: bytes")
+        headers.push("Last-Modified: ${http_date(changed)}")
+        if part is .Some(p) { status = 206u16; headers.push("Content-Range: bytes ${p.0}-${p.1}/$size") }
+    }
+    let (from, count) = match part { .Some(p) => (p.0, p.1 - p.0 + 1u64), .None => (0u64, size) }
+    // A file of /proc says nothing of its size, so it goes as it comes.
+    let counted = !packed && size > 0u64
+    let words: Vec<str> = ["\x01file-cat", path.clone()]
+    if counted { words.push("$from"); words.push("$count") }
+    let cmd = command_in(id, Order { words, user: user.clone() }, me)?
+    defer { leave(cmd.line) }
+    if !begin_answer(mut c, status, mime_of(path), if counted { .Some(count) } else { .None }, headers) { return done_reply() }
+    if !pour_down(mut c, mut cmd, packed, counted)? { c.open = false }
+    done_reply()
+}

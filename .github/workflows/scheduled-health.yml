@@ -43,6 +43,18 @@ jobs:
           node-version: "22"
       - name: Alarm self-tests
         run: node --test scripts/check-scheduled-workflow-liveness.test.mjs
+      # A PR cannot rerun a cron on main with its own code. Only a change
+      # to the failing workflow can supply evidence from the same PR head.
+      - name: Identify cognitive workflow repairs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE...$HEAD" -- .github/workflows/ci-cognitive-infra.yml)
+          if [[ -n "$changed" ]]; then
+            echo "COGNITIVE_REPAIR_HEAD=$HEAD" >> "$GITHUB_ENV"
+          fi
       - name: Scheduled workflow liveness and health
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

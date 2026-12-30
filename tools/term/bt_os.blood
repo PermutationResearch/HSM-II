@@ -1,0 +1,104 @@
+/// OS registration for folders, files and bterm links on Linux and Windows,
+/// beside the existing macOS lsregister path.
+namespace bterm
+
+priv fn bt_desktop_entry(exec: str) -> str {
+    "[Desktop Entry]\nType=Application\nName=Blood Terminal\nExec=$exec %u\nMimeType=inode/directory;text/plain;x-scheme-handler/bterm;x-scheme-handler/tern;\nTerminal=false\n"
+}
+
+priv fn bt_windows_register_cmd(exec: str) -> str {
+    "assoc .bterm=BloodTerminal\r\nftype BloodTerminal=\"$exec\" \"%1\"\r\n"
+}
+
+priv fn bt_register_linux(exec: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? return .Err("HOME is not set")
+    let dir = std.path.join(home, ".local/share/applications")
+    let made = try std.sys.Fs.make_dir_all(dir)
+    if made is .Err(_) { return .Err("cannot make $dir") }
+    let path = std.path.join(dir, "blood-terminal.desktop")
+    let wrote = try std.sys.Fs.write(path, std.bytes.of_str(bt_desktop_entry(exec)))
+    if wrote is .Err(_) { return .Err("cannot write $path") }
+    .Ok("registered\n")
+}
+
+/// Explorer invokes wsl.exe directly. No command interpreter parses a file name.
+/// The legacy tern: scheme is only claimed when the operator explicitly asks.
+priv fn bt_windows_keys(exec: str, distro: str, tern: bool) -> Result<Vec<(str, str, str)>, str> {
+    if !exec.starts_with("/") || distro.is_empty() { return .Err("run this from the target WSL distribution") }
+    for part in [exec.clone(), distro.clone()] {
+        if part.contains("\"") || part.contains("%") || part.contains("\\") || part.contains("\r") || part.contains("\n") {
+            return .Err("unsupported path or WSL distribution name")
+        }
+    }
+    let launch = "\"%SystemRoot%\\System32\\wsl.exe\" --distribution \"$distro\" --exec \"$exec\" ctl windows-open"
+    let keys: Vec<(str, str, str)> = []
+    for (host, kind, arg) in [("Directory", "folder", "%1"), ("Directory\\Background", "folder", "%V"), ("*", "file", "%1")] {
+        let key = "$host\\shell\\BloodTerminal"
+        keys.push((key.clone(), "", "Open in Blood Terminal"))
+        keys.push(("$key\\command", "", "$launch $kind \"$arg\""))
+    }
+    keys.push(("BloodTerminal.Document", "", "Blood Terminal document"))
+    keys.push(("BloodTerminal.Document\\shell\\open\\command", "", "$launch file \"%1\""))
+    keys.push((".bterm\\OpenWithProgids", "BloodTerminal.Document", ""))
+    for scheme in ["bterm", "tern"] {
+        if scheme == "tern" && !tern { continue }
+        keys.push((scheme.clone(), "", "URL:Blood Terminal"))
+        keys.push((scheme.clone(), "URL Protocol", ""))
+        keys.push(("$scheme\\shell\\open\\command", "", "$launch link \"%1\""))
+    }
+    .Ok(keys)
+}
+
+priv fn bt_register_windows(tern: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.os.Libc } {
+    let distro = std.sys.Env.var_non_empty("WSL_DISTRO_NAME") ?? return .Err("register windows requires WSL interop")
+    let keys = bt_windows_keys(bt_myself(), distro, tern)?
+    for (key, name, value) in keys {
+        let cmd = std.sys.command("reg.exe")
+        cmd.args = ["add", "HKCU\\Software\\Classes\\$key"]
+        if name.is_empty() { cmd.args.push("/ve") } else { cmd.args.push("/v"); cmd.args.push(name.clone()) }
+        for word in ["/t", if key.ends_with("\\command") { "REG_EXPAND_SZ" } else { "REG_SZ" }, "/d", value.clone(), "/f"] { cmd.args.push(word.clone()) }
+        let done = try std.sys.Process.run_status(cmd)
+        if !(done is .Ok(out) && out.status is .Code { code } && code == 0u8) {
+            return .Err("Windows could not register $key with reg.exe")
+        }
+    }
+    .Ok("registered\n")
+}
+
+/// Convert a single Explorer selection. A link can only request an existing
+/// chat identifier, never a program, control command or arbitrary argument.
+priv fn bt_windows_selection(kind: str, value: str) -> Result<Vec<str>, str> needs { std.sys.Process, std.sys.Fs } {
+    if kind == "link" {
+        if !bt_valid_chat_link(value) { return .Err("invalid Blood Terminal chat link") }
+        return .Ok(["open", value.clone()])
+    }
+    if (kind != "file" && kind != "folder") || value.is_empty() || value.starts_with("-") { return .Err("expected an Explorer file or folder") }
+    let cmd = std.sys.command("wslpath")
+    cmd.args = ["-u", value.clone()]
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let path = std.text.trim_end((got ?? return .Err("wslpath could not translate this selection")).stdout)
+    if !path.starts_with("/") || path.contains("\n") || path.contains("\r") { return .Err("invalid translated path") }
+    if kind == "folder" {
+        if (try std.sys.Fs.list(path)) is .Err(_) { return .Err("cannot open the selected folder") }
+        return .Ok(["new-tab", "--dir", path.clone()])
+    }
+    if !(std.sys.Fs.exists(path) ?? false) { return .Err("cannot open the selected file") }
+    .Ok(["open", path.clone()])
+}
+
+priv fn bt_windows_open(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    if words.len() != 3u64 { std.sys.Stdio.eprintln("bterm: expected one Explorer selection"); return 2u8 }
+    let chosen = bt_windows_selection(words[1u64], words[2u64])
+    let args = match chosen {
+        .Ok(args) => args,
+        .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
+    }
+    if bt_ask_panes() is .None {
+        if bt_launch_app(bt_myself(), []) != 0u8 { return 1u8 }
+        for _ in 0u64..100u64 {
+            std.sys.Clock.sleep(std.time.millis(100))
+            if bt_ask_panes() is .Some(_) { break }
+        }
+    }
+    bt_ctl_send(BtAsk { words: args }, false)
+}

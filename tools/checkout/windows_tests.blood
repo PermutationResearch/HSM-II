@@ -1,0 +1,19 @@
+namespace checkout
+
+test "Windows mounts normalize only drive roots" {
+    assert drive_letter("o:") == .Some("O:")
+    assert drive_letter("Z:\\") == .Some("Z:")
+    assert drive_letter("d:/") == .Some("D:")
+    for path in ["directory", "1:", "O:relative", "C:\\path", "\\\\host\\share", "/mnt/c"] {
+        assert drive_letter(path) is .None
+    }
+}
+
+test "Windows defaults to SMB and requires an explicit WinFsp selection" {
+    assert (windows_mount_proto("") ?? "") == "smb"
+    assert (windows_mount_proto("smb") ?? "") == "smb"
+    assert (windows_mount_proto("winfsp") ?? "") == "winfsp"
+    for proto in ["nfs", "fuse", "unknown"] {
+        assert (try windows_mount_proto(proto)) is .Err(_)
+    }
+}

@@ -17,6 +17,13 @@ test('new source is disabled, cannot overwrite a folder, and cannot pass with pl
     const m=readManifests(dir)[0];assert.equal(m.enabled,false);assert.equal(renderIndex([m]).includes('get_example_data'),false);
     assert.throws(()=>newSource('example',{dir,provider:'https://api.example.com'}),/exists/);
     await assert.rejects(checkSource('example',{dir}),/tests failed/);
+    writeFileSync(join(folder,'contract.test.mjs'), `
+      import test from 'node:test';
+      import {writeFileSync} from 'node:fs';
+      test('executes the adapter contract', () => writeFileSync(new URL('./ran', import.meta.url), 'yes'));
+    `);
+    assert.equal((await checkSource('example',{dir})).enabled, false);
+    assert.equal(readFileSync(join(folder,'ran'),'utf8'), 'yes');
     assert.equal(JSON.parse(readFileSync(join(folder,'manifest.json'))).enabled,false);
     assert.throws(()=>newSource('../escape',{dir,provider:'https://api.example.com'}));
     assert.throws(()=>newSource('secret',{dir,provider:'https://user:pass@api.example.com'}));

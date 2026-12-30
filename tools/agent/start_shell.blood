@@ -1,0 +1,42 @@
+namespace agent
+
+// `shell --timeout MS`: each command is stopped after that long. With it the
+// lines are run one by one, each in a group of its own that can be ended and
+// with nothing on its input; the folder a line leaves is kept for the next, its
+// variables are not.
+
+/// `AGENT_SHELL_TIMEOUT`, which `--timeout` sets, in seconds.
+pub fn start_shell_timeout() -> Option<str> needs { std.sys.Env } fails { Failed } {
+    let given = std.sys.Env.var("AGENT_SHELL_TIMEOUT") ?? ""
+    if given.is_empty() { return .None }
+    let ms: Option<u64> = try std.num.parse_u64(given)
+    let .Some(n) = ms else { fail Failed { why: "--timeout is in milliseconds, such as 30000" } }
+    if n == 0 { return .None }
+    .Some(std.text.fmt_f64_fixed(n.to_f64() / 1000.0, 3))
+}
+
+// $1 the seconds, $2 the one command to run (or none), $3 where the folder goes.
+priv const START_TIMED: str = r#"set -m
+one() {
+  ( eval "$1"; s=$?; pwd > "$f"; exit "$s" ) </dev/null &
+  p=$!
+  { sleep "$t"; echo "timed out after $t s" >&2; kill -TERM -- "-$p"; } &
+  w=$!
+  wait "$p" 2>/dev/null
+  s=$?
+  kill -- "-$w" 2>/dev/null
+  wait "$w" 2>/dev/null
+  if [ -f "$f" ]; then cd "$(cat "$f")"; fi
+  return "$s"
+}
+t=$1 f=$3 p=
+trap '[ -z "$p" ] || kill -INT -- "-$p" 2>/dev/null' INT
+if [ -n "$2" ]; then one "$2"; exit; fi
+while IFS= read -er -p '(limits) $ ' line; do
+  [ "$line" = exit ] && break
+  one "$line"
+done"#
+
+pub fn start_timed_shell(seconds: str, command: str, folder_file: str) -> Vec<str> {
+    ["/bin/bash", "-c", START_TIMED, "shell", seconds.clone(), command.clone(), folder_file.clone()]
+}

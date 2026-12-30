@@ -1,0 +1,45 @@
+namespace agent
+
+// `vault.enabled`: `vault://NAME/path/to/note.md` is a note of the Obsidian
+// vault of that name, whose folder the Obsidian program tells.
+
+priv fn Shop.start_vault_file(s: Shop, url: str) -> str needs { Machine } fails { Failed } {
+    if !knob_on(s.root, "vault", "enabled", false) { fail Failed { why: "vault:// is turned off (vault.enabled)" } }
+    let rest = url[8..url.len()].clone()
+    let at = std.text.find(rest, "/") ?? fail Failed { why: "it is vault://NAME/path of the note" }
+    let name = rest[0..at].clone()
+    let path = rest[at + 1..rest.len()].clone()
+    let outside = "a note is named by its path inside the vault"
+    if name.is_empty() || path.is_empty() || path.starts_with("/") { fail Failed { why: outside.clone() } }
+    for part in std.text.split(path, "/") { if part == ".." || part.starts_with(".") { fail Failed { why: outside.clone() } } }
+    let program = std.sys.which("obsidian", .AllowScripts) ?? fail Failed { why: "the Obsidian program `obsidian` is not installed" }
+    let cmd = std.sys.command(program)
+    for w in ["vault=$name", "vault", "info=path"] { std.sys.arg(mut cmd, w) }
+    let got = try talk(cmd, "")
+    let .Ok(ran) = got else { fail Failed { why: "the Obsidian program did not answer" } }
+    let said = std.text.trim(ran.text)
+    if ran.code != 0 || !said.starts_with("/") { fail Failed { why: "Obsidian has no vault $name" } }
+    let folder = std.sys.Fs.resolve(said) ?? fail Failed { why: "the folder of the vault $name is not there" }
+    let file = std.path.join(folder, path)
+    // A link inside the vault must not lead out of it.
+    let near = file.clone()
+    while !(std.sys.Fs.exists(near) ?? false) { near = std.path.parent(near) ?? return fail Failed { why: outside.clone() } }
+    let real = std.sys.Fs.resolve(near) ?? fail Failed { why: outside.clone() }
+    if real != folder && !real.starts_with("$folder/") { fail Failed { why: outside.clone() } }
+    file
+}
+
+pub fn Shop.start_vault_read(s: Shop, url: str) -> str needs { Machine } fails { Failed } {
+    let file = s.start_vault_file(url)?
+    file_text(file) ?? fail Failed { why: "there is no such note" }
+}
+
+pub fn Shop.start_vault_write(s: Shop, url: str, text: str) -> str needs { Machine } fails { Failed } {
+    if s.looking { fail Failed { why: "the files are locked" } }
+    let file = s.start_vault_file(url)?
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.Fs.write_atomic(file, text.clone())?
+    } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    "wrote $url"
+}

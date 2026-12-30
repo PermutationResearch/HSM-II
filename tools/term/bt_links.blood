@@ -1,0 +1,63 @@
+/// A path written on its own, with no line number, is a link when there is such
+/// a file. The toolkit's widget cannot look at the disk, so the file under the
+/// pointer is found here and handed to it.
+namespace bterm
+
+/// What ends a word that may be a path.
+priv fn bt_word_end(c: str) -> bool {
+    c == " " || c == "\t" || c == "'" || c == "\"" || c == "`" || c == "(" || c == ")" || c == "[" || c == "]" || c == "{" || c == "}" || c == "<" || c == ">" || c == "|" || c == ";" || c == "," || c == ":" || c == "="
+}
+
+/// The word of `line` that covers cell `col`, and the cells it lies on.
+priv fn bt_word_at(line: str, col: u64) -> (str, u64, u64) {
+    let word: str = ""
+    let from: u64 = 0u64
+    let at: u64 = 0u64
+    let i: u64 = 0u64
+    while i < line.len() {
+        let next: u64 = i + 1u64
+        while next < line.len() && (line.byte(next) & 192u8) == 128u8 { next += 1u64 }
+        let c: str = line[i..next].clone()
+        let wide: u64 = std.text.str_width(c)
+        if bt_word_end(c) {
+            if col < at { break }
+            word = ""
+            from = at + wide
+        } else {
+            word.push(c)
+        }
+        at += wide
+        i = next
+    }
+    if col < from || col >= at { return ("", 0u64, 0u64) }
+    // A full stop after a path ends the sentence, not the name.
+    while word.ends_with(".") { word = word[0u64..word.len() - 1u64].clone() }
+    let to: u64 = from + std.text.str_width(word)
+    if col >= to { return ("", 0u64, 0u64) }
+    (word, from, to)
+}
+
+/// Tells the pane's widget of the file under the pointer, if there is one.
+priv fn bt_note_file(mut p: BtPaneEntry, x: f32, y: f32) needs { std.sys.Env, std.sys.Fs } {
+    p.state.bare = .None
+    let across: f32 = x - p.state.metrics.pad_x
+    let down: f32 = y - p.state.metrics.pad_y
+    if across < 0.0 || down < 0.0 { return }
+    let col: u64 = (across / p.state.metrics.cell_w).to_u64()
+    let row: u64 = (down / p.state.metrics.cell_h).to_u64()
+    let n: u64 = 0u64
+    for line in std.text.lines(p.state.shown_text()) {
+        if n == row {
+            let (word, from, to) = bt_word_at(line.clone(), col)
+            if word.is_empty() || word.contains("://") { return }
+            let path: str = if word.starts_with("/") { word.clone() }
+                else if word.starts_with("~/") { "${std.sys.Env.var("HOME") ?? ""}${word[1u64..word.len()]}" }
+                else { "${p.cwd}/$word" }
+            let looked = try std.sys.Fs.stat(path)
+            let file: bool = looked is .Ok(st) && st.kind is .File
+            if file { p.state.bare = .Some(ui.terminal.BareFile { row, from, to, path }) }
+            return
+        }
+        n += 1u64
+    }
+}

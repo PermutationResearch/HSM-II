@@ -1,0 +1,60 @@
+namespace agent
+
+// A theme file of omp's, read as it is: `themes/NAME.json` beside our settings,
+// or in omp's own folder. Of its colours we take those we paint with.
+
+/// Ours (dim, red, green, blue, code) and the tokens of a theme that say them.
+priv const TOKENS: [(str, str); 5] = [("dim", "dim"), ("red", "error"), ("green", "success"), ("blue", "accent"), ("code", "mdCode")]
+
+/// The colour codes of a theme file by our names, or nothing if there is none
+/// of that name or it says none of them.
+pub fn theme_file(name: str, colour_blind: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs } {
+    if name.is_empty() || name.contains("/") || name.contains("..") { return .Null }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let text = file_text(std.path.join(settings_folder(), "themes/$name.json")) ?? file_text(std.path.join(home, ".omp/agent/themes/$name.json")) ?? return .Null
+    let theme = std.json.Value.parse(text) ?? return .Null
+    let colours = theme.get("colors") ?? return .Null
+    let vars = theme.get("vars") ?? std.json.Value.Null
+    let depth = std.sys.Env.var("COLORTERM") ?? ""
+    let true_colour = depth == "truecolor" || depth == "24bit"
+    let out: Vec<str> = []
+    for t in TOKENS {
+        // Diffs are what green is mostly for.
+        let given = if t.0 == "green" { colours.get("toolDiffAdded") ?? colours.get(t.1) ?? continue } else { colours.get(t.1) ?? continue }
+        let code = colour_code(given, vars, true_colour, 0)
+        if t.0 == "green" && colour_blind && !code.is_empty() { code = "38;5;33" }
+        if !code.is_empty() { out.push("${std.json.encode(t.0)}:${std.json.encode(code)}") }
+    }
+    std.json.Value.parse("{${std.text.join(out, ",")}}") ?? .Null
+}
+
+/// A colour as a theme writes it: `#RRGGBB`, a number of the 256, the name of a
+/// variable, or "" for the terminal's own.
+priv fn colour_code(given: std.json.Value, vars: std.json.Value, true_colour: bool, deep: u64) -> str {
+    if given.as_str() is .None {
+        let n = std.num.parse_u64(std.json.encode(given)) ?? 256
+        return if n < 256 { "38;5;$n" } else { "" }
+    }
+    let text = given.as_str() ?? ""
+    if text.is_empty() { return "39" }
+    if !text.starts_with("#") {
+        if deep > 8 { return "" }
+        return colour_code(vars.get(text) ?? return "", vars, true_colour, deep + 1)
+    }
+    if text.len() != 7 { return "" }
+    let parts: Vec<u64> = []
+    for k in [1u64, 3, 5] {
+        let high = hex_digit(text.byte(k)) ?? return ""
+        let low = hex_digit(text.byte(k + 1)) ?? return ""
+        parts.push(high * 16 + low)
+    }
+    if true_colour { return "38;2;${parts[0]};${parts[1]};${parts[2]}" }
+    // The nearest of the 6x6x6 colours.
+    "38;5;${16 + 36 * ((parts[0] * 5 + 127) / 255) + 6 * ((parts[1] * 5 + 127) / 255) + (parts[2] * 5 + 127) / 255}"
+}
+
+priv fn hex_digit(b: u8) -> Option<u64> {
+    if b >= 48 && b <= 57 { return .Some(b.to_u64() - 48) }
+    let l = if b >= 65 && b <= 70 { b + 32 } else { b }
+    if l >= 97 && l <= 102 { .Some(l.to_u64() - 87) } else { .None }
+}

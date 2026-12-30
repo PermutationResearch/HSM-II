@@ -1,0 +1,87 @@
+namespace agent
+
+// `startup.checkUpdate`, `update.auto`, `startup.changelogMode` and
+// `session.worktreeScope`. We are updated from our source folder by Git, so an
+// update's notes are its commits.
+
+/// The folder the program was built from, where it still is one.
+priv fn start_source(me: str) -> Option<str> needs { std.sys.Fs } {
+    let real = (try std.sys.Fs.resolve(me))
+    let .Ok(at) = real else { return .None }
+    let folder = std.path.parent(at) ?? "."
+    if std.sys.Fs.exists(std.path.join(folder, "package.blood")) ?? false { .Some(folder) } else { .None }
+}
+
+priv fn start_git_said(source: str, words: [str]) -> str needs { Machine } {
+    let cmd = std.sys.command("git")
+    for a in ["-C", source.clone()] { std.sys.arg(mut cmd, a) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    let ran = try talk(cmd, "")
+    match ran { .Ok(r) => if r.code == 0 { std.text.trim(r.text) } else { "" }, .Err(_) => "" }
+}
+
+/// The commit the source is at, or nothing.
+pub fn start_at(source: str) -> str needs { Machine } { start_git_said(source, ["rev-parse", "HEAD"]) }
+
+/// The tag `update.channel` asks for: the newest release for `stable`, the
+/// newest of releases and pre-releases for any other word, and none where the
+/// channel is not set, which follows the source branch.
+pub fn start_release(source: str) -> Option<str> needs { Machine } fails { Failed } {
+    let channel = settings(source, "")?.word("", "update", "channel", "")
+    if channel.is_empty() { return .None }
+    let _ = start_git_said(source, ["fetch", "--quiet", "--tags"])
+    for tag in std.text.lines(start_git_said(source, ["-c", "versionsort.suffix=-", "tag", "--list", "v[0-9]*", "--sort=-v:refname"])) {
+        if channel != "stable" || !tag.contains("-") { return .Some(tag.clone()) }
+    }
+    fail Failed { why: "the source has no release for the $channel channel: unset update.channel to follow its branch" }
+}
+
+/// What an update brought, as `startup.changelogMode` says: `summary` lists the
+/// commits, `full` gives their words too, `hidden` says nothing.
+pub fn start_notes(source: str, before: str) -> str needs { Machine } {
+    let read = try settings(source, "")
+    let mode: str = if read is .Ok(s) { s.word("", "startup", "changelogMode", "summary") } else { "summary" }
+    if mode == "hidden" || before.is_empty() { return "" }
+    let form: str = if mode == "full" || mode == "expanded" { "--format=- %s%n%w(0,4,4)%b" } else { "--format=- %s" }
+    let said = start_git_said(source, ["log", form.clone(), "--no-merges", "-n", "40", "$before..HEAD"])
+    if said.is_empty() { "" } else { "What is new:\n$said" }
+}
+
+/// What to say when a chat opens: that there is something newer, or that it is
+/// being installed.
+pub fn start_news_of_us(set: Settings, me: str) -> Option<str> needs { Machine } {
+    let check = set.on_or("startup", "checkUpdate", false)
+    let auto = set.on_or("update", "auto", false)
+    if !check && !auto { return .None }
+    let source = start_source(me) ?? return .None
+    let _ = start_git_said(source, ["fetch", "--quiet"])
+    let n = start_git_said(source, ["rev-list", "--count", "HEAD..@{u}"])
+    if n.is_empty() || n == "0" { return .None }
+    if !auto { return .Some("$n new commits of this program; `agent update` builds them") }
+    let cmd = std.sys.command(me)
+    std.sys.arg(mut cmd, "update")
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })
+    let started = match move made { .Err(_) => false, .Ok(child) => match child.detach() { .Ok(_) => true, .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); false } } }
+    .Some(if started { "installing $n new commits of this program; the next start runs them" } else { "$n new commits; the update could not be started" })
+}
+
+/// With `session.worktreeScope: "repo"`, the other worktrees of the project,
+/// whose chats the picker then offers too.
+pub fn start_worktrees_of(root: str) -> Vec<str> needs { Machine } {
+    let set = (try settings(root, ""))
+    let .Ok(s) = set else { return [] }
+    if s.word("", "session", "worktreeScope", "repo") != "repo" { return [] }
+    let out: Vec<str> = []
+    for l in std.text.lines(start_git_said(root, ["worktree", "list", "--porcelain"])) {
+        if l.starts_with("worktree ") && l[9..l.len()].clone() != root { out.push(l[9..l.len()].clone()) }
+    }
+    out
+}
+
+/// `agent update` with omp's channel and plugin flags.
+pub fn start_update_as(from: str, check: bool, stable: bool, canary: bool, plugins: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if stable && canary { fail Failed { why: "--stable or --canary, not both" } }
+    if plugins { return pack(PackWords { what: "upgrade", from: "", more: [], root: std.sys.Fs.resolve(".")?, dry: check })? }
+    if stable || canary { let _ = start_config("set", "update.channel", if stable { "stable" } else { "canary" }, false, false, "")? }
+    update(from, check, me)?
+}

@@ -1,0 +1,81 @@
+namespace agent
+
+// Derive chat separately to keep Command within the compiler's expansion budget.
+// The nested struct keeps all options directly on `agent chat`.
+@derive(cli.Command)
+priv struct ChatOptions {
+    @cli.Command(positional: true, help: "The folder to work in. Its files are changed directly")
+    priv dir: str = ".",
+    @cli.Command(help: "Ask this at once")
+    priv say: str = "",
+    @cli.Command(help: "Go on with an earlier chat: its name, or `last` for the newest in this folder")
+    priv resume: str = "",
+    @cli.Command(help: "Go on with the chat of this folder that was cut off in the middle")
+    priv restore: bool = false,
+    @cli.Command(help: "Go on in a copy of an earlier chat")
+    priv fork: str = "",
+    @cli.Command(help: "What commands may reach: none, local (this computer) or all")
+    priv network: str = "",
+    @cli.Command(help: "local (any OpenAI-style server), claude, codex or omp")
+    priv engine: str = "",
+    @cli.Command(help: "Default for local: deepseek-flash")
+    priv model: str = "",
+    @cli.Command(help: "How much to think, in the engine's own words, such as low or high")
+    priv think: str = "",
+    @cli.Command(help: "For local: the server. $$AGENT_API_KEY is its key, or $$DEEPSEEK_API_KEY")
+    priv url: str = "",
+    @cli.Command(help: "Stop the chat at this many dollars (5), where the price is known")
+    priv budget: f64 = -1.0,
+    @cli.Command(help: "Say so when it has cost this many dollars")
+    priv warn: f64 = -1.0,
+    @cli.Command(help: "Stop the chat after this many minutes")
+    priv minutes: f64 = -1.0,
+    @cli.Command(help: "Work in a new checkout of the folder with this name, not in the folder")
+    priv worktree: str = "",
+    @cli.Command(help: "Let the model ask up to this many others at once, which only look. A quarter of the budget is theirs")
+    priv helpers: f64 = -1.0,
+    @cli.Command(help: "A file with the MCP servers to offer. They run without our limits")
+    priv mcp: str = "",
+    @cli.Command(help: "Ask you before: never, changes or always")
+    priv approve: str = "",
+    @cli.Command(help: "Another folder the tools may change")
+    priv add: Vec<str> = [],
+    @cli.Command(help: "Let the model search and read the web")
+    priv web: bool = false,
+    @cli.Command(help: "Only these tools, as read,glob, or all but some, as -bash,-write; none for no tools")
+    priv tools: str = "",
+    @cli.Command(help: "Another model that looks at every change, such as codex or claude:opus")
+    priv advisor: str = "",
+    @cli.Command(help: "The model for plan mode")
+    priv planner: str = "",
+    @cli.Command(help: "Instructions in place of ours: the text, or a file")
+    priv system: str = "",
+    @cli.Command(help: "Settings from profiles/NAME.json")
+    priv profile: str = "",
+    @cli.Command(help: "Keep nothing of this chat")
+    priv fleeting: bool = false,
+    @cli.Command(help: "Talk with a program: a line in is {\"say\": TEXT}, and each line out is an event")
+    priv json: bool = false,
+    @cli.Command(help: "Serve an editor, over stdio (Agent Client Protocol)")
+    priv acp: bool = false,
+    @cli.Command(short: "e", help: "A TypeScript or JavaScript extension to load. May be repeated")
+    priv extension: Vec<str> = [],
+    @cli.Command(help: "A flag of an extension, as NAME or NAME=VALUE. May be repeated")
+    priv flag: Vec<str> = [],
+    @cli.Command(help: "The same as -e")
+    priv hook: Vec<str> = [],
+    @cli.Command(help: "Load these extension files and no others, each by its full path")
+    priv trusted_extension: Vec<str> = [],
+    @cli.Command(help: "Load only the extensions named with -e")
+    priv no_extensions: bool = false,
+    @cli.Command(help: "How much moves on the screen: full, reduced or none")
+    priv motion: str = "",
+    @cli.Command(help: "Milliseconds between frames of the working line; 0 holds it still")
+    priv spinner_interval: str = "",
+    @cli.Command(help: "The most frames a second, 1 to 120")
+    priv max_fps: str = "",
+    @cli.Command(help: "Show the prompt before startup is done: on, off or force; on under defaults.set omp")
+    priv prepaint: str = "",
+    @cli.Command(help: "Do not show what the model thinks, whatever the settings say")
+    priv hide_thinking: bool = false,
+}

@@ -1,9 +1,8 @@
 # CI performance and verification
 
-The implementation is a stack of focused review commits and draft PRs. It has not been merged or measured
-on functioning hosted CI. GitHub currently rejects new hosted jobs for an account
-billing/spending restriction. A fast red billing result is not a successful CI
-result, and none of the latency targets below are established by local timings.
+Hosted jobs now run on PRs. The historical billing failures below do not
+measure the latency of successful runs. Use the current job summaries and
+timing artifacts for per-revision measurements.
 
 ## Historical baseline
 
@@ -37,14 +36,38 @@ invoice or a monthly cost baseline.
   inputs have a supported dependency model. The experimental selector refuses
   a supplied diff that omits a real Git change and otherwise falls back to full
   on unmodeled inputs. Current package/runner configuration forces that fallback.
-- Tests run once. Missing provider credentials, failed installs/builds, skipped
+- Cognitive PR, merge queue, feature branch and scheduled runs exercise Ollama
+  and each configured vendor. The context benchmark uses configured OpenAI
+  and Anthropic endpoints, or Ollama when neither is available. With no
+  endpoint configured, the runner starts a pinned CPU model and verifies a
+  real reply. The provider plan lists the exact live coverage in the run summary.
+  Main pushes used for image promotion and manual runs require all four vendor
+  keys. No selected provider can fall back to a mock or another provider.
+- Tests run once. Missing selected credentials, failed installs/builds, skipped
   or empty supported test runs, and missing prerequisites fail validation.
   The final gate rejects failed, cancelled, skipped or absent dependencies.
-- Setup has a 30-second budget, derived from the actual GitHub job start so
-  service initialization is included. The metadata request runs once; failure
-  to establish the timestamp fails the check. Test commands have 60 seconds on
-  PRs and 150 on full main/queue runs. Total running work must finish under
-  150 seconds, and each suite job has a three-minute hard deadline.
+- Ordinary suites have 30 seconds to prepare dependencies and 60 seconds
+  for all setup, including service initialization. The job start timestamp
+  comes from GitHub. Missing timing metadata fails the job. Test commands
+  have 60 seconds on PRs and 150 seconds on main and the merge queue. Total
+  running time must stay below 150 seconds within a four-minute job.
+- The required Rust workspace job has a 300-minute deadline and five minutes
+  for setup, because it builds the whole workspace cold. It compiles the
+  locked workspace with `--no-run`, then invokes
+  `bash scripts/cargo-reliable.sh test --workspace --locked -- --include-ignored`.
+  The job summary reports each phase and the `timings-rust-workspace` artifact
+  retains command timings.
+  A timeout or any failed build, fixture or test still fails the full gate.
+- The required live Console job has a 30-minute deadline, with 20 minutes for
+  tests, because a local CPU model answers its live turns. It runs the entire
+  Console package once with the signed worker, verified backend, Chromium
+  and real local Ollama. Its job summary and `timings-live-console` artifact
+  report each phase against those limits. The full gate still
+  requires success from both dedicated jobs and the ordinary suite matrix.
+- Linux runs the PostgreSQL, executor and local Ollama proofs. The analytics
+  binary runs on fresh and replayed migrations with private PostgreSQL roles.
+  The native VCS job runs the sandbox-exec cases on macOS and checks each
+  named test against the harness output.
 - Setup, native build and artifact verification are distinct phases. Console's
   one production build feeds both OSS packaging and the otherwise unreachable
   artifact-dependent tests. Independent test suites do not wait for that build.

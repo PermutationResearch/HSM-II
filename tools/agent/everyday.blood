@@ -1,0 +1,354 @@
+namespace agent
+
+/// Something asked again and again, also when no chat is open: launchd starts
+/// it on a Mac, cron on Linux.
+@derive(std.Json)
+priv struct Plan { dir: str, say: str, every: u64 = 0, at: str = "" }
+
+priv fn plans_file() -> str needs { std.sys.Env } { std.path.join(settings_folder(), "schedule.json") }
+
+priv fn plan_label(name: str) -> str { "blood.agent.$name" }
+
+/// `agent schedule`.
+pub fn schedule(what: str, name: str, say: str, dir: str, every: u64, at: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let all = std.json.Value.parse(file_text(plans_file()) ?? "{}") ?? fail Failed { why: "${plans_file()} is not JSON" }
+    if what == "list" {
+        for n in names_in(all) {
+            let p = std.json.decode<Plan>(dig(all, [n.clone()]).encode()) ?? continue
+            std.sys.Stdio.write_out("$n  ${if p.at.is_empty() { "every ${p.every} minutes" } else { "daily at ${p.at}" }}  ${p.dir}  ${plain(one_line(p.say, 100))}\n")?
+        }
+        return 0
+    }
+    if !skill_name(name) { fail Failed { why: "its name has only small letters, digits and -" } }
+    let one = dig(all, [name.clone()])
+    if what != "add" && one is .Null { fail Failed { why: "nothing is scheduled as $name" } }
+    match what {
+        "add" => {
+            if !(one is .Null) { fail Failed { why: "$name is there already; remove it first" } }
+            if std.text.trim(say).is_empty() || (every == 0) == at.is_empty() { fail Failed { why: "it is agent schedule add NAME --say QUESTION, with --every MINUTES or --at HH:MM" } }
+            let p = Plan { dir: std.sys.Fs.resolve(dir)?, say: say.clone(), every, at: at.clone() }
+            // The timer first: without one there is nothing to remember.
+            if std.os.linux() { cron_with(name, .Some(cron_line(p, name, me)?))? } else { launchd_start(p, name, me)? }
+            std.sys.Fs.write_atomic(plans_file(), "${changed(all, name, .Some(std.json.encode(p)))}\n")?
+        },
+        "remove" => {
+            if std.os.linux() { cron_with(name, .None)? } else { launchd_stop(name)? }
+            std.sys.Fs.write_atomic(plans_file(), "${changed(all, name, .None)}\n")?
+        },
+        // What the timer starts. The chat it makes is among the others.
+        "run" => {
+            let p = std.json.decode<Plan>(one.encode()) ?? fail Failed { why: "the plan $name is not understood" }
+            let cmd = std.sys.command(me)
+            for a in ["chat", p.dir.clone(), "--say", p.say.clone()] { std.sys.arg(mut cmd, a) }
+            let ran = hear_all(cmd, 3_600)?
+            std.sys.Stdio.write_out(plain(ran.text))?
+            if ran.code != 0 { fail Failed { why: clip(std.text.trim(ran.note), 1_000) } }
+        },
+        _ => fail Failed { why: "it is agent schedule list, add, remove or run" },
+    }
+    0
+}
+
+priv fn clock_time(at: str) -> (u64, u64) fails { Failed } {
+    let p = std.text.split(at, ":")
+    let bad: str = "--at is a time such as 07:30"
+    if p.len() != 2 { fail Failed { why: bad } }
+    let h = std.num.parse_u64(p[0]) ?? 99
+    let m = std.num.parse_u64(p[1]) ?? 99
+    if h > 23 || m > 59 { fail Failed { why: bad } }
+    (h, m)
+}
+
+/// Cron knows minutes of an hour and hours of a day, nothing between.
+priv fn cron_line(p: Plan, name: str, me: str) -> str needs { std.sys.Env } fails { Failed } {
+    let when = if !p.at.is_empty() { let (h, m) = clock_time(p.at)?; "$m $h * * *" } else if p.every < 60 && 60 % p.every == 0 { "*/${p.every} * * * *" } else if p.every % 60 == 0 && p.every <= 1_440 && 24 % (p.every / 60) == 0 { if p.every == 1_440 { "0 0 * * *" } else { "0 */${p.every / 60} * * *" } } else { fail Failed { why: "cron can do every ${p.every} minutes only by halves; choose a part of an hour or of a day, such as 15, 60 or 240" } }
+    let words = shell_line(["/usr/bin/env", "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", me.clone(), "schedule", "run", name.clone()])
+    "$when ${std.text.replace(words, "%", "\\%")} >/dev/null 2>&1 # ${plan_label(name)}"
+}
+
+priv fn cron_with(name: str, line: Option<str>) needs { Machine } fails { Failed, std.sys.IoError } {
+    let ask = std.sys.command("crontab")
+    std.sys.arg(mut ask, "-l")
+    let now = talk(ask, "")?
+    // Without a table yet it says so and fails; any other failure must not empty one.
+    if now.code != 0 && !std.text.lower(now.note).contains("no crontab") { fail Failed { why: "crontab: ${std.text.trim(now.note)}" } }
+    let out: str = ""
+    for l in std.text.lines(now.text) { if !l.ends_with(" # ${plan_label(name)}") { out.push("$l\n") } }
+    if line is .Some(l) { out.push("$l\n") }
+    let put = std.sys.command("crontab")
+    std.sys.arg(mut put, "-")
+    let went = talk(put, out)?
+    if went.code != 0 { fail Failed { why: "crontab: ${std.text.trim(went.note)}" } }
+}
+
+priv fn agent_plist(name: str) -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var("HOME") ?? "/", "Library/LaunchAgents/${plan_label(name)}.plist") }
+
+priv fn launchctl(words: [str]) -> Ran needs { Machine } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Env.var("AGENT_LAUNCHCTL") ?? "/bin/launchctl")
+    for w in words { std.sys.arg(mut cmd, w) }
+    talk(cmd, "")?
+}
+
+priv fn gui_domain() -> str needs { Machine } fails { std.sys.IoError } {
+    let id = std.sys.command("/usr/bin/id")
+    std.sys.arg(mut id, "-u")
+    "gui/${std.text.trim(talk(id, "")?.text)}"
+}
+
+/// The property list for launchd.
+pub fn plan_plist(name: str, me: str, path: str, every: u64, at: str) -> str fails { Failed } {
+    let words: str = ""
+    for w in [me.clone(), "schedule", "run", name.clone()] { words.push("<string>${escaped(w)}</string>") }
+    let when = if at.is_empty() { "<key>StartInterval</key><integer>${every * 60}</integer>" } else { let (h, m) = clock_time(at)?; "<key>StartCalendarInterval</key><dict><key>Hour</key><integer>$h</integer><key>Minute</key><integer>$m</integer></dict>" }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>${plan_label(name)}</string><key>ProgramArguments</key><array>$words</array><key>EnvironmentVariables</key><dict><key>PATH</key><string>${escaped(path)}</string></dict>$when</dict></plist>\n"
+}
+
+priv fn launchd_start(p: Plan, name: str, me: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let file = agent_plist(name)
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+    std.sys.Fs.write_atomic(file, plan_plist(name, me, std.sys.Env.var("PATH") ?? "/usr/bin:/bin", p.every, p.at)?)?
+    let ran = launchctl(["bootstrap", gui_domain()?, file.clone()])?
+    if ran.code != 0 { let _ = try std.sys.Fs.remove(file); fail Failed { why: "launchd: ${std.text.trim(ran.note)}" } }
+}
+
+priv fn launchd_stop(name: str) needs { Machine } fails { std.sys.IoError } {
+    let _ = launchctl(["bootout", "${gui_domain()?}/${plan_label(name)}"])?
+    let _ = try std.sys.Fs.remove(agent_plist(name))
+}
+
+/// Where a program is, or nothing.
+pub fn on_path(name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    for p in std.text.split(std.sys.Env.var("PATH") ?? "", ":") { if !p.is_empty() && (std.sys.Fs.exists(std.path.join(p, name)) ?? false) { return std.path.join(p, name) } }
+    ""
+}
+
+/// The words after `setup`: the component, `--check` and `--json`. They are
+/// read here, since the parser has no room for more fields.
+pub fn setup_asked(words: [str]) -> Option<(str, bool, bool)> fails { Failed } {
+    if words.len() < 2 || words[0] != "setup" { return .None }
+    let component: str = ""
+    let check = false
+    let json = false
+    for k in 1..words.len() {
+        let w = words[k].clone()
+        if w == "--help" || w == "-h" { return .None }
+        if w == "-c" || w == "--check" { check = true } else if w == "--json" { json = true } else if !w.starts_with("-") && component.is_empty() { component = w } else { fail Failed { why: "it is agent setup [python|speech] [-c] [--json], not $w" } }
+    }
+    .Some((component, check, json))
+}
+
+/// `agent setup`: what is here, what is missing, and what that costs.
+pub fn setup(component: str, check: bool, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match component {
+        "" => { if !check && !json && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { setup_steps()?; return 0 } },
+        "python" => return setup_python(json)?,
+        "speech" => return setup_speech(check, json)?,
+        _ => fail Failed { why: "Unknown component: $component. Valid components: python, speech" },
+    }
+    let needed: Vec<(str, str, bool)> = [("git", "everything", true), ("curl", "asking servers", true), ("checkout", "`run`, `issue` and helpers that change files", false), ("code-index", "code_search and code_grep", false), ("gh", "GitHub", false), ("fcb", "better text from web pages", false), ("less", "reading long answers", false), ("sqlite3", "databases", false)]
+    if std.os.linux() { for x in [("bwrap", "the limits on commands", true), ("pdftotext", "PDF files", false), ("magick", "pictures", false), ("soffice", "old Office files", false)] { needed.push((x.0.clone(), x.1.clone(), x.2)) } }
+    let bad = false
+    for n in needed {
+        let at = on_path(n.0)
+        if at.is_empty() && n.0 == "magick" { at = on_path("convert") }
+        if at.is_empty() && n.2 { bad = true }
+        std.sys.Stdio.write_out("${if at.is_empty() { if n.2 { "✗" } else { "–" } } else { "✓" }} ${padded(n.0, 12)}${if at.is_empty() { "missing: ${n.1}" } else { at }}\n")?
+    }
+    std.sys.Stdio.write_out("\n")?
+    if claude_program() is .Some(p) { std.sys.Stdio.write_out("✓ claude      $p\n")? }
+    for e in ["codex", "omp"] { let at = on_path(e); if !at.is_empty() { std.sys.Stdio.write_out("✓ ${padded(e, 12)}$at\n")? } }
+    let keys: Vec<str> = []
+    for p in places()? { if !on_this_mac(p.url) && (try p.keys()) is .Ok(_) { keys.push(p.name.clone()) } }
+    std.sys.Stdio.write_out("${if keys.is_empty() { "– no key for a server; `agent key add NAME` keeps one" } else { "✓ keys for ${std.text.join(keys, ", ")}" }}\n")?
+    let set = settings(std.sys.Fs.resolve(".")?, "")?
+    std.sys.Stdio.write_out("\na chat uses ${set.word("", "chat", "engine", "local")} ${set.word("", "chat", "model", "deepseek-flash")}; `agent config chat.model NAME` changes it, and `agent models` lists them\n")?
+    if bad { 1 } else { 0 }
+}
+
+/// `agent setup python`: cells run on the computer's own Python, so there is
+/// nothing of ours to install; it is only looked for.
+priv fn setup_python(json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let named = settings(std.sys.Fs.resolve(".")?, "")?.word("", "python", "interpreter", "")
+    let at = on_path(if named.is_empty() { "python3" } else { named.clone() })
+    let found = !at.is_empty()
+    std.sys.Stdio.write_out(if json { "{\"available\":$found,\"pythonPath\":${std.json.encode(at)},\"usingManagedEnv\":false}\n" } else if found { "Python: $at\n\n✓ Python execution is ready\n" } else { "✗ Python not found: install python3, or set python.interpreter\n" })?
+    if found { 0 } else { 1 }
+}
+
+/// `agent setup speech`: whether something listens and something speaks.
+/// Without `--check` the model that listens is fetched when it is what misses.
+priv fn setup_speech(check: bool, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let set = settings(std.sys.Fs.resolve(".")?, "")?
+    if !check && !hearing(set).0 && std.sys.which("whisper-cli", .AllowScripts) is .Some(_) {
+        let word = set.word("", "voice", "listener", "")
+        let named: str = if word.starts_with("whisper/") { word[8..word.len()].clone() } else { "" }
+        // At a terminal it is asked and kept, as omp keeps the model picked.
+        let picked: str = if !named.is_empty() { named } else if std.sys.Stdio.is_tty(0) && !json { setup_listener() } else { "base" }
+        if !picked.is_empty() {
+            let _ = voice_setup("get", picked)?
+            if word.is_empty() { let _ = configure("voice.listener", std.json.encode("whisper/$picked"), false)? }
+        }
+        set = settings(std.sys.Fs.resolve(".")?, "")?
+    }
+    let records = recording_command(set)
+    let plays = playing_command(set)
+    let parts = [("Speech-to-Text model", hearing(set)), ("Text-to-Speech model", speaking(set)), ("Recording", (records is .Some(_), records ?? "nothing: install ffmpeg or sox")), ("Playing", (plays is .Some(_), plays ?? "nothing: install ffmpeg or sox"))]
+    let missing = !parts[0].1.0 || !parts[1].1.0
+    if json {
+        std.sys.Stdio.write_out("{${std.text.join(["\"${p.0}\":{\"ready\":${p.1.0},\"status\":${std.json.encode(p.1.1)}}" for p in parts[0..2]], ",")}}\n")?
+    } else {
+        std.sys.Stdio.write_out("Speech dependencies:\n")?
+        for p in parts { std.sys.Stdio.write_out("  [${if p.1.0 { "ok" } else { "missing" }}] ${p.0}: ${p.1.1}\n")? }
+    }
+    if missing { 1 } else { 0 }
+}
+
+/// `agent update`: the newest source, built, in place of this program.
+pub fn update(from: str, check: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let source = if from.is_empty() { std.path.parent(std.sys.Fs.resolve(me)?) ?? "." } else { std.sys.Fs.resolve(from)? }
+    if !(std.sys.Fs.exists(std.path.join(source, "package.blood"))?) { fail Failed { why: "$source does not hold the source; give the folder with it: agent update FOLDER" } }
+    let release = start_release(source)?
+    if check {
+        if release is .Some(tag) {
+            std.sys.Stdio.write_out("the newest of your channel is ${plain(tag)}; `agent update` builds it\n")?
+            return 0
+        }
+        return start_behind(source)?
+    }
+    let own = std.sys.command("git")
+    let words: Vec<str> = match release { .Some(tag) => ["merge", "--ff-only", "--quiet", tag.clone()], .None => ["pull", "--ff-only", "--quiet"] }
+    for a in ["-C", source.clone()] { std.sys.arg(mut own, a) }
+    for a in words { std.sys.arg(mut own, a) }
+    let before = start_at(source)
+    let pulled = talk(own, "")?
+    if pulled.code != 0 { fail Failed { why: "git: ${clip(std.text.trim(pulled.note), 1_000)}" } }
+    let blood = on_path("blood")
+    if blood.is_empty() { blood = std.path.join(std.sys.Env.var("HOME") ?? "/", ".blood/bin/blood") }
+    let build = std.sys.command(blood)
+    let new = "$me.new"
+    for a in ["build", "-o", new.clone()] { std.sys.arg(mut build, a) }
+    std.sys.in_dir(mut build, source)
+    let built = talk(build, "")?
+    if built.code != 0 { fail Failed { why: "it does not build, so nothing was replaced:\n${clip("${built.text}${built.note}", 4_000)}" } }
+    std.sys.Fs.rename(new, me)?
+    std.sys.Stdio.eprintln("updated $me")
+    let notes = start_notes(source, before)
+    if !notes.is_empty() { std.sys.Stdio.write_out("${plain(notes)}\n")? }
+    0
+}
+
+@derive(std.Json)
+priv struct Deed { tool: str = "", input: std.json.Value = .Null, failed: bool = false, ms: u64 = 0 }
+
+/// `agent debug`: where the time of a chat or run went.
+pub fn debug_report(name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let desk = desk_of(if name.starts_with("chat-") || !name.is_empty() && (std.sys.Fs.exists(desk_of(name)) ?? false) { name } else { meant(std.sys.Fs.resolve(".")?, if name.is_empty() { "last" } else { name })? })
+    let deeds: Vec<Deed> = []
+    for l in std.text.lines(file_text(std.path.join(desk, "log.jsonl")) ?? "") { deeds.push(std.json.decode<Deed>(l) ?? continue) }
+    std.sys.Stdio.write_out("$desk\n")?
+    if deeds.is_empty() { std.sys.Stdio.write_out("no tool was used\n")?; return 0 }
+    let names: Vec<str> = []
+    for d in deeds { if !names.contains(d.tool) { names.push(d.tool.clone()) } }
+    std.sys.Stdio.write_out("${padded("tool", 20)}${padded("times", 8)}${padded("failed", 8)}${padded("seconds", 10)}longest\n")?
+    for n in names {
+        let times: u64 = 0
+        let bad: u64 = 0
+        let sum: u64 = 0
+        let most: u64 = 0
+        for d in deeds { if d.tool == n { times += 1; if d.failed { bad += 1 }; sum += d.ms; most = std.num.max(most, d.ms) } }
+        std.sys.Stdio.write_out("${padded(plain(n), 20)}${padded("$times", 8)}${padded("$bad", 8)}${padded(std.text.fmt_f64_fixed(sum.to_f64() / 1_000.0, 1), 10)}${std.text.fmt_f64_fixed(most.to_f64() / 1_000.0, 1)}\n")?
+    }
+    std.Vec.sort_by(mut deeds) { x, y => y.ms.cmp(x.ms) }
+    std.sys.Stdio.write_out("\nthe slowest:\n")?
+    for d in deeds[0..std.num.min(deeds.len(), 5)] { std.sys.Stdio.write_out("${padded(std.text.fmt_f64_fixed(d.ms.to_f64() / 1_000.0, 1), 8)}${plain(d.tool)} ${plain(one_line(hidden(d.input.encode()), 120))}\n")? }
+    0
+}
+
+/// `agent try`: one tool, as the model would use it, which may only look.
+pub fn try_tool(name: str, input: str, dir: str, change: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(dir)?
+    let folder = std.path.join(settings_folder(), ".try-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.make_dir_all(settings_folder())?
+    std.sys.Fs.create_dir_mode(folder, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    let s = Shop { root, scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: !change, owner: Posix.pid() }
+    let far = Outside.none()
+    let went = try s.act("try", name, input, mut far)
+    far.close()
+    std.sys.Stdio.write_out("${plain(went?)}\n")?
+    0
+}
+
+/// `agent shell`: a shell for the person with the limits that commands of the
+/// model have.
+pub fn shell_here(dir: str, network: Network, command: str, looking: bool, bare_shell: bool = false) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let folder = std.path.join(settings_folder(), ".shell-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.make_dir_all(settings_folder())?
+    std.sys.Fs.create_dir_mode(folder, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    let s = Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(folder)?, network, log: std.path.join(folder, "log"), looking }
+    let words: Vec<str> = if command.is_empty() { if bare_shell { ["/bin/bash", "--norc", "--noprofile", "-i"] } else { ["/bin/bash", "-i"] } } else { ["/bin/bash", "-c", command.clone()] }
+    if start_shell_timeout()? is .Some(t) { words = start_timed_shell(t, command, std.path.join(s.scratch, ".cwd")) }
+    // With no terminal of the person's to shield, a Mac does without one: its
+    // `script` fails when a program calls us with a socket for input.
+    let seen = std.sys.Stdio.is_tty(0) || std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2)
+    let cmd = s.confined(words, seen || std.os.linux())
+    if cmd.env is .Some(e) {
+        let env = [x.clone() for x in e if !x.starts_with("TERM=") && !x.starts_with("NO_COLOR=")]
+        env.push("TERM=${std.sys.Env.var("TERM") ?? "xterm"}")
+        env.push("PS1=(limits) \\w \\$ ")
+        cmd.env = .Some(env)
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    let out = child.close()?
+    match out.status { .Code { code } => code, _ => 1 }
+}
+
+/// `/shell`: the same from a chat, which gets the terminal back afterwards.
+pub fn Talk.shell(t: Talk, command: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !v.screen { fail Failed { why: "that needs a terminal" } }
+    let words: Vec<str> = [t.mind.me.clone(), "shell", "--network", match t.kept.network { .None => "none", .Local => "local", .All => "all" }]
+    if t.shop.looking { words.push("--looking") }
+    if !command.is_empty() { words.push("--run=$command") }
+    hand_over(shell_line(words), t.kept.root)?
+}
+
+/// `/dictate`: listens until it is given again, and puts what was said into the
+/// line, to be read before it is sent. With `chat.dictate` a program of the
+/// person's own does all of it, and prints what it heard.
+pub fn Talk.dictate(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !t.set.on_or("stt", "enabled", true) { fail Failed { why: "dictation is off: stt.enabled" } }
+    let run = t.set.word("", "chat", "dictate", "")
+    if run.is_empty() {
+        if !v.screen { fail Failed { why: "speech is written into the line of a terminal; there is none here" } }
+        let _ = dictate_switch(t.mind.desk, t.name, t.mind.me)?
+        return
+    }
+    v.say("${DIM}listening$OFF\n")?
+    let cmd = std.sys.command("/bin/bash")
+    for a in ["-c", run] { std.sys.arg(mut cmd, a) }
+    let ran = try { hear_all(cmd, 300)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot listen: ${kind.message()}" } }
+    if ran.code != 0 { fail Failed { why: "cannot listen: ${clip(std.text.trim(ran.note), 400)}" } }
+    t.draft = std.text.trim(plain(ran.text))
+    if t.draft.is_empty() { fail Failed { why: "nothing was heard" } }
+}
+
+/// A checkout of its own for a chat, made by our `checkout`. A copy and no
+/// mount: builds and tests read nearly every file, which a mount is slower at.
+pub fn own_copy(dir: str, name: str, rev: str, with: [str]) -> str needs { Machine } fails { Failed } {
+    let words: Vec<str> = ["--json", "new", dir.clone(), "--name", name.clone()]
+    // `worktree.base`: the copy goes there, as files of its own: what mounts
+    // serves one folder only.
+    let base = wt_base(dir)
+    if base.is_empty() {
+        for x in wt_backend() { words.push(x.clone()) }
+    } else {
+        words = ["--mount", base, "--json", "new", dir.clone(), "--name", name.clone(), "--copy"]
+    }
+    if !rev.is_empty() { words.push("--rev"); words.push(rev.clone()) }
+    for w in with { words.push("--with"); words.push(w.clone()) }
+    // Saved build output, one `SRC:PATH` a line.
+    for t in std.text.split(std.sys.Env.var("AGENT_TAKE") ?? "", "\n") { if !t.is_empty() { words.push("--take"); words.push(t.clone()) } }
+    let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+    made.checkout.path.clone()
+}

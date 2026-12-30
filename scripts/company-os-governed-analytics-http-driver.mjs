@@ -143,7 +143,9 @@ async function run(directory) {
   if (!["fresh", "upgrade"].includes(kind))
     throw new Error("run requires an owned fresh or upgrade fixture");
   if (
-    !process.env.HSM_INTEGRATION_FIXTURE_PG_SOCKET?.startsWith("/private/tmp/cos-integration-pg-")
+    !/^\/(?:private\/)?tmp\/cos-integration-pg-[A-Za-z0-9]+\/socket$/.test(
+      process.env.HSM_INTEGRATION_FIXTURE_PG_SOCKET ?? "",
+    )
   ) {
     throw new Error("run requires the isolated integration fixture socket");
   }

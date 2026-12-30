@@ -1,0 +1,11 @@
+Package {
+    name: "durable"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    entry: "durable.main"
+    ffi: Ffi {
+        symbols: ["dq_*"]
+        macos: Link { lib_dirs: ["native"], libs: ["durable", "m"] }
+        linux: Link { lib_dirs: ["native"], libs: ["durable", "m", "dl", "pthread"] }
+    }
+}

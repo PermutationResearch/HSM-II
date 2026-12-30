@@ -1,0 +1,38 @@
+namespace checkout
+
+// `stats`: what was done over a period, and how the server is. ovnfs totals its
+// daemon's processor time, jobs and timers; these fields are our own, from what
+// is kept here.
+
+@derive(std.Json)
+pub struct Count { pub event: str, pub count: u64 }
+
+@derive(std.Json)
+pub struct Stats {
+    pub since_s: u64
+    /// Checkouts that are open now.
+    pub checkouts: u64
+    pub events: Vec<Count>
+    /// None when the server is not running.
+    pub server: Option<Status>
+}
+
+pub fn Places.stats(p: Places, since_ns: i64) -> Stats needs { Disk } fails { Refused, std.sys.IoError } {
+    let from = std.sys.Clock.wall().ns - since_ns
+    let counts: Map<str, u64> = Map.new()
+    let file = std.path.join(p.state, "events.jsonl")
+    if kind_of(file) is .Some(_) {
+        for line in std.text.lines(read(file)?) {
+            let parsed = try std.json.decode<Event>(line)
+            let .Ok(e) = parsed else { continue }
+            let at = try std.time.parse_rfc3339(e.at)
+            let .Ok(when) = at else { continue }
+            if when.ns >= from { counts.insert(e.event.clone(), (counts.lookup(e.event) ?? 0) + 1) }
+        }
+    }
+    let events: Vec<Count> = []
+    for event in counts.keys_view() { events.push(Count { event: event.clone(), count: counts.lookup(event) ?? 0 }) }
+    let open: u64 = 0
+    for h in p.records()? { if h.open { open += 1 } }
+    Stats { since_s: (since_ns / 1_000_000_000).to_u64(), checkouts: open, events, server: p.status() }
+}

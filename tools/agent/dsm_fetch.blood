@@ -1,0 +1,78 @@
+namespace agent
+
+// Ghidra and a JDK, fetched into our state folder where the person turned
+// `ghidra.download` on and said yes. Each file is checked against the checksum
+// its own release gives.
+
+/// The managed Ghidra's headless program, or nothing.
+pub fn Shop.managed_ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
+    std.text.trim(desk_run(["/bin/bash", "-c", "for f in \"$$1\"/ghidra_*/support/analyzeHeadless; do [ -x \"$$f\" ] && echo \"$$f\" && break; done; true", "find", desk_of("ghidra")])?).clone()
+}
+
+/// The managed JDK's folder, or nothing.
+pub fn Shop.managed_jdk(s: Shop) -> str needs { Machine } fails { Failed } {
+    std.text.trim(desk_run(["/bin/bash", "-c", "for d in \"$$1\"/jdk*/Contents/Home \"$$1\"/jdk*; do [ -x \"$$d/bin/java\" ] && echo \"$$d\" && break; done; true", "find", desk_of("ghidra")])?).clone()
+}
+
+priv fn got(url: str) -> std.json.Value needs { Machine } fails { Failed } {
+    let asked: Result<str, Failed> = try desk_run(["/usr/bin/curl", "-sSfL", "--max-time", "60", "--", url.clone()])
+    let said = match asked { .Ok(said) => said, .Err(e) => fail Failed { why: "$url could not be fetched: ${clip(e.why, 300)}" } }
+    std.json.Value.parse(said) ?? fail Failed { why: "$url did not answer as expected" }
+}
+
+/// Fetches one archive, checks it and unpacks it into `into`.
+priv fn unpacked(url: str, sha256: str, into: str) needs { Machine } fails { Failed } {
+    if url.is_empty() || sha256.len() != 64 { fail Failed { why: "the release names no file with a checksum: $url" } }
+    let script = "set -e; f=\"$$2/fetching\"; curl -sSfL --max-time 3600 -o \"$$f\" -- \"$$1\"; sum=$$( (command -v sha256sum >/dev/null && sha256sum \"$$f\" || shasum -a 256 \"$$f\") | cut -c1-64); [ \"$$sum\" = \"$$3\" ] || { rm -f \"$$f\"; echo 'the checksum differs' >&2; exit 1; }; case \"$$1\" in *.zip) unzip -qo \"$$f\" -d \"$$2\";; *) tar -xzf \"$$f\" -C \"$$2\";; esac; rm -f \"$$f\""
+    let _ = desk_run(["/bin/bash", "-c", script, "fetch", url.clone(), into.clone(), sha256.clone()])?
+}
+
+/// The JDK for Ghidra: the person's `JAVA_HOME`, else the one we fetched. The
+/// limits start with a clean environment, so it is named to them.
+pub fn Shop.java_home(s: Shop) -> str needs { Machine } fails { Failed } {
+    match std.sys.Env.var_non_empty("JAVA_HOME") { .Some(given) => given, .None => s.managed_jdk()? }
+}
+
+/// Downloads what Ghidra needs and gives its headless program.
+pub fn Shop.fetch_ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
+    let have = s.managed_ghidra()?
+    if !have.is_empty() {
+        ready_python(have)?
+        return have
+    }
+    if !(s.network is .All) { fail Failed { why: "ghidra.download fetches from the net, so it needs the network `all`" } }
+    s.person_allows("the download of Ghidra and a Java kit, about 700 MB")?
+    let folder = desk_of("ghidra")
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $folder: ${kind.message()}" } }
+    let system = std.text.split_whitespace(desk_run(["/bin/bash", "-c", "uname -s; uname -m"])?)
+    let os: str = if system[0] == "Darwin" { "mac" } else { "linux" }
+    let arch: str = if system[system.len() - 1] == "x86_64" { "x64" } else { "aarch64" }
+    if std.sys.Env.var("JAVA_HOME") is .None && s.managed_jdk()?.is_empty() {
+        let asked: Result<std.json.Value, Failed> = try got("${std.sys.Env.var("AGENT_JDK_RELEASES") ?? "https://api.adoptium.net/v3/assets/latest/25/hotspot"}?image_type=jdk&os=$os&architecture=$arch")
+        let kits = match asked { .Ok(kits) => kits, .Err(e) => fail Failed { why: "${e.why}. Install JDK 25 yourself and set JAVA_HOME to it; Ghidra is then fetched alone" } }
+        let kit = kits.at(0) ?? fail Failed { why: "there is no Java kit for $os on $arch" }
+        unpacked(text_at(dig(kit, ["binary", "package"]), "link"), text_at(dig(kit, ["binary", "package"]), "checksum"), folder)?
+    }
+    let release = got(std.sys.Env.var("AGENT_GHIDRA_RELEASES") ?? "https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest")?
+    let assets = dig(release, ["assets"])
+    for i in 0..assets.len() {
+        let one = assets.at(i) ?? continue
+        if !text_at(one, "name").ends_with(".zip") { continue }
+        unpacked(text_at(one, "browser_download_url"), std.text.replace(text_at(one, "digest"), "sha256:", ""), folder)?
+        break
+    }
+    let made = s.managed_ghidra()?
+    if made.is_empty() { fail Failed { why: "the download held no Ghidra" } }
+    ready_python(made)?
+    made
+}
+
+/// pyghidra, for `exec`, from the wheels Ghidra ships, in a Python of its own.
+/// Where that cannot be made yet, decompiling still works and `exec` says why;
+/// it is tried again the next time.
+priv fn ready_python(headless: str) needs { Machine } fails { Failed } {
+    let venv = std.path.join(desk_of("ghidra"), "venv")
+    if std.sys.Fs.exists(std.path.join(venv, "ready")) ?? false { return }
+    let wheels = "${std.path.parent(std.path.parent(headless) ?? "") ?? ""}/Ghidra/Features/PyGhidra/pypkg/dist"
+    let _ = try desk_run(["/bin/bash", "-c", "[ -d \"$$2\" ] && rm -rf \"$$1\" && python3 -m venv \"$$1\" && \"$$1/bin/pip\" install -q --no-index -f \"$$2\" pyghidra && : > \"$$1/ready\"", "venv", venv.clone(), wheels.clone()])
+}

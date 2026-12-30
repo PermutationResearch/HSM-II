@@ -23,11 +23,6 @@
  * execution turns.
  */
 
-import {
-  fetchNotebookSourcesForQuery,
-  formatNotebookSourcesPromptBlock,
-  type NotebookSource,
-} from "@/app/lib/notebook-sources";
 import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
 import {
   buildCompactedContextBundle,
@@ -193,7 +188,10 @@ import {
 import { safetyCompletionForBackend } from "@/app/lib/chat-safety-runtime";
 import { renderAgentChatCapabilityContract } from "@/app/lib/agent-chat-prompt-policy.mjs";
 import { cacheLayoutEnabled, layoutTurnMessages } from "@/app/lib/agent-chat-prompt-layout.mjs";
-import { emitReferenceAtlasContextForTurn } from "@/app/lib/agent-chat-stream-context";
+import {
+  emitNotebookContextForTurn,
+  emitReferenceAtlasContextForTurn,
+} from "@/app/lib/agent-chat-stream-context";
 import type { NdjsonLineWriter } from "@/app/lib/agent-chat-stream-runtime";
 import type { AgentChatTurnRequest as AgentChatRequestBody } from "@/app/lib/agent-chat-turn-contract";
 import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
@@ -427,29 +425,6 @@ function buildWorkerCompactContext(params: {
 // The Company OS runtime remains the canonical backend factory
 // `readCompanyRuntimeChatBackend(companyId)`; the optional binding argument
 // only replaces the model identity and never introduces a local provider lane.
-
-async function emitNotebookContextForTurn(
-  write: NdjsonLineWriter,
-  companyId: string | undefined,
-  query: string,
-): Promise<{ sources: NotebookSource[]; block: string }> {
-  if (!companyId || !query.trim()) return { sources: [], block: "" };
-  try {
-    const retrieval = await fetchNotebookSourcesForQuery(UPSTREAM, companyId, query, 8);
-    const sources = retrieval.sources;
-    if (sources.length === 0) return { sources: [], block: "" };
-    const block = formatNotebookSourcesPromptBlock(sources);
-    await write({
-      type: "notebook_sources",
-      query: query.slice(0, 500),
-      sources,
-    });
-    return { sources, block };
-  } catch (error) {
-    logBestEffortFailure("notebook source retrieval", error);
-    return { sources: [], block: "" };
-  }
-}
 
 type RuntimePayloadHandler = (payload: JsonObject) => void | Promise<void>;
 type ChatBackend = ReturnType<typeof readCompanyRuntimeChatBackend>;

@@ -1,0 +1,12 @@
+/// What the window tells `keep`.
+namespace bterm
+
+/// Says how many lines the keepers write to disk, when that setting is new to them.
+priv fn bt_tell_keep(mut app: BtApp) needs { std.sys.Process } {
+    if app.keep_bin.is_empty() || app.extra.lines_told == .Some(app.cfg.keep_lines) { return }
+    app.extra.lines_told = .Some(app.cfg.keep_lines)
+    let cmd: std.sys.Command = std.sys.command(app.keep_bin)
+    cmd.args = ["lines", "${app.cfg.keep_lines}"]
+    cmd.timeout_ns = 5_000_000_000u64
+    let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}

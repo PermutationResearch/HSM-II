@@ -1,0 +1,23 @@
+namespace keep
+
+test "a blocked session asks the phone for allow or deny" {
+    let alert = mobile_alert("agent", "blocked", "Allow the edit?")
+    assert alert.action == "allow-deny"
+    assert mobile_decide("one", "allow:one") == .Some("y\r")
+    assert mobile_decide("one", "deny:one") == .Some("n\r")
+    assert mobile_decide("", "deny:") is .None
+    assert mobile_decide("two", "allow:one") is .None
+    assert mobile_decide("one", "other:one") is .None
+    assert mobile_alert("agent", "done", "").action == ""
+}
+
+test "desktop presence uses coarse idle time and only attached terminals" {
+    assert hid_idle_ms("  \"HIDIdleTime\" = 60999333111\n") == .Some(60_000i64)
+    assert hid_idle_ms("  \"HIDIdleTime\" = 999999333111\n") == .Some(300_000i64)
+    assert hid_idle_ms("  \"HIDIdleTime\" = missing") is .None
+    assert hid_idle_ms("  \"OtherTime\" = 1") is .None
+    assert presence_age(false, -1i64, 2_000i64) == -1i64
+    assert presence_age(true, -1i64, 2_000i64) == 2_000i64
+    assert presence_age(true, 800i64, 2_000i64) == 800i64
+    assert presence_age(true, 53_000i64, 2_000i64) == 2_000i64
+}

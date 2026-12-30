@@ -1,0 +1,14 @@
+/// Narrowing a folder's list to the names that have the typed letters.
+namespace look
+
+/// The rows of `dir` that stay: all of them, unless this folder is narrowed.
+priv fn narrowed(move rows: Vec<Row>, here: Here, dir: str) -> Vec<Row> {
+    if here.only.is_empty() || here.only_in != dir { return rows }
+    let want = std.text.lower(here.only)
+    let kept: Vec<Row> = []
+    for r in rows {
+        let name: str = match r.place { .File(p) => std.path.file_name(p) ?? "", .Folder(p) => std.path.file_name(p) ?? "", _ => r.text.clone() }
+        if std.text.lower(name).contains(want) { kept.push(r.clone()) }
+    }
+    kept
+}

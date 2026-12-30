@@ -1,0 +1,105 @@
+namespace agent
+
+// `auth.encrypt`: the keys of the file store sealed with AES-256-GCM, under a
+// master key that the Secret Service keyring holds. Where the keychain holds
+// the secrets themselves there is nothing to seal.
+
+priv const START_SEALED: str = "sealed:"
+
+/// What is written for a secret. `had` is what the file holds now: with the
+/// setting unset, a sealed one stays sealed.
+pub fn start_seal(text: str, had: str) -> str needs { Machine } fails { Failed } {
+    let asked: Option<bool> = match std.sys.Env.var("OMP_AUTH_ENCRYPT") {
+        .Some(v) => if v == "1" { .Some(true) } else if v == "0" { .Some(false) } else { .None },
+        .None => .None,
+    }
+    let asked: Option<bool> = match asked { .Some(b) => .Some(b), .None => match knob("", "auth", "encrypt") { .Some(v) => v.as_bool(), .None => .None } }
+    if !(asked ?? had.starts_with(START_SEALED)) { return text.clone() }
+    start_seal_with(start_master(true)?, text)?
+}
+
+priv fn start_seal_with(key: [u8], text: str) -> str needs { Machine } fails { Failed } {
+    // Made of the text too, so that no two texts share one.
+    let once = std.crypto.sha256(std.bytes.of_str("${std.sys.Clock.wall().ns}\n${Posix.pid()}\n${std.enc.hex_str(key)}\n$text"))[0..12]
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(once)
+    if (try std.crypto.aes_gcm_seal(key, once, std.bytes.of_str("agent key 1"), std.bytes.of_str(text), mut out)) is .Err(_) { fail Failed { why: "cannot seal the key" } }
+    "$START_SEALED${std.enc.base64_str(out.view_of(), .Standard)}"
+}
+
+/// The secret a file holds, sealed or not; nothing if it cannot be opened.
+pub fn start_unseal(stored: str) -> str needs { Machine } {
+    if !stored.starts_with(START_SEALED) { return stored.clone() }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(stored[START_SEALED.len()..stored.len()]), .Standard) ?? return ""
+    if raw.len() < 28 { return "" }
+    let .Ok(key) = try start_master(false) else { return "" }
+    let out = std.bytes.Bytes.new()
+    if (try std.crypto.aes_gcm_open(key, raw[0..12], std.bytes.of_str("agent key 1"), raw[12..raw.len()], mut out)) is .Err(_) { return "" }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The master key, from the keyring; with `make`, one is made if there is none.
+priv fn start_master(make: bool) -> Vec<u8> needs { Machine } fails { Failed } {
+    let none = "auth.encrypt needs a keyring to hold the master key, and `secret-tool` gives none"
+    let program = std.sys.which("secret-tool", .AllowScripts) ?? fail Failed { why: none.clone() }
+    let find = std.sys.command(program)
+    for w in ["lookup", "service", "agent", "account", "master"] { std.sys.arg(mut find, w) }
+    let got = try talk(find, "")
+    let .Ok(found) = got else { fail Failed { why: none.clone() } }
+    let had = std.text.trim(found.text)
+    if found.code == 0 && !had.is_empty() { return std.enc.hex_decode_vec(had) ?? fail Failed { why: "the master key in the keyring is not one of ours" } }
+    if !make { fail Failed { why: none.clone() } }
+    let random = std.sys.command("/usr/bin/od")
+    for w in ["-An", "-tx1", "-N32", "/dev/urandom"] { std.sys.arg(mut random, w) }
+    let drawn = try talk(random, "")
+    let .Ok(bytes) = drawn else { fail Failed { why: "this computer gives no random numbers" } }
+    let hex = std.text.replace(std.text.replace(std.text.trim(bytes.text), " ", ""), "\n", "")
+    let new = std.enc.hex_decode_vec(hex) ?? fail Failed { why: "this computer gives no random numbers" }
+    if new.len() != 32 { fail Failed { why: "this computer gives no random numbers" } }
+    start_keep(program, hex)?
+    new
+}
+
+/// Puts a master key into the keyring.
+priv fn start_keep(program: str, hex: str) needs { Machine } fails { Failed } {
+    let keep = std.sys.command(program)
+    for w in ["store", "--label=agent master key", "service", "agent", "account", "master"] { std.sys.arg(mut keep, w) }
+    // It goes in as input: no list of running programs shows it.
+    let went = try talk(keep, hex)
+    if !(went is .Ok(kept) && kept.code == 0) { fail Failed { why: "auth.encrypt needs a keyring to hold the master key, and `secret-tool` gives none" } }
+}
+
+/// Why `auth key` has nothing to give where the keychain keeps the secrets.
+priv const NO_MASTER: str = "the keychain holds each key itself here, so there is no master key of ours to show or change; `agent auth export` writes the keys for a backup, and `agent auth import` takes them in on another machine"
+
+/// `agent auth key`: the master key, made if there is none yet.
+pub fn start_master_hex() -> str needs { Machine } fails { Failed } {
+    if !start_sealing() { fail Failed { why: NO_MASTER.clone() } }
+    std.enc.hex_str(start_master(true)?)
+}
+
+/// `agent auth key NEW`: seals what was sealed again under another master key,
+/// and says how many that were.
+pub fn start_rekey(hex: str) -> u64 needs { Machine } fails { Failed } {
+    if !start_sealing() { fail Failed { why: NO_MASTER.clone() } }
+    let key = std.enc.hex_decode_vec(hex) ?? fail Failed { why: "a master key is 64 hexadecimal digits" }
+    if key.len() != 32 { fail Failed { why: "a master key is 64 hexadecimal digits" } }
+    let program = std.sys.which("secret-tool", .AllowScripts) ?? fail Failed { why: "auth.encrypt needs a keyring to hold the master key, and `secret-tool` gives none" }
+    // All are opened before anything is changed, so that one failure loses none.
+    let opened: Vec<(str, str)> = []
+    let folder = secrets_folder()
+    for e in std.sys.Fs.list(folder) ?? [] {
+        let path = std.path.join(folder, e.name)
+        let stored = std.text.trim(std.sys.Fs.read_text(path) ?? "")
+        if !stored.starts_with(START_SEALED) { continue }
+        let text = start_unseal(stored)
+        if text.is_empty() { fail Failed { why: "a stored key cannot be opened with the old master key; nothing was changed" } }
+        opened.push((path, text))
+    }
+    let sealed: Vec<(str, str)> = [(o.0.clone(), start_seal_with(key, o.1)?) for o in opened]
+    start_keep(program, hex)?
+    for s in sealed {
+        try { write_secret(s.0, std.bytes.of_str(s.1))? } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot store it in $path: ${kind.message()}" } }
+    }
+    sealed.len()
+}

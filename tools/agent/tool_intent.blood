@@ -1,0 +1,31 @@
+namespace agent
+
+// `tools.intentTracing`: every call says in `i` what it is for.
+
+/// As set, or by `PI_INTENT_TRACING`; at a terminal unless either says no.
+pub fn intent_on(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var("PI_INTENT_TRACING") is .Some(v) && !v.is_empty() { return !one_of(["0", "false", "off", "no"], std.text.lower(v)) }
+    knob_on(root, "tools", "intentTracing", std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1))
+}
+
+/// The offered tools, each taking `i`. `tools` as in `Shop.functions`.
+pub fn intent_offered(on: bool, tools: str) -> str {
+    if !on { return tools.clone() }
+    let out: Vec<str> = []
+    for t in parts_of(std.json.Value.parse("[$tools]") ?? std.json.Value.Null) {
+        let names: Vec<str> = [std.json.encode(x.as_str() ?? "") for x in parts_of(dig(t, ["function", "parameters", "required"])) if x.as_str() != .Some("i")]
+        names.push("\"i\"")
+        let more = "{\"function\":{\"parameters\":{\"properties\":{\"i\":{\"type\":\"string\",\"description\":\"What this call is for, in a few words\"}},\"required\":[${std.text.join(names, ",")}]}}}"
+        out.push(with_more(t.encode(), std.json.Value.parse(more) ?? std.json.Value.Null))
+    }
+    std.text.join(out, ",")
+}
+
+/// The arguments without `i`, and what it said.
+pub fn intent_taken(on: bool, args: str) -> (str, str) {
+    if !on { return (args.clone(), "") }
+    let v = std.json.Value.parse(args) ?? return (args.clone(), "")
+    let why = text_at(v, "i")
+    if why.is_empty() { return (args.clone(), "") }
+    (with_more(args, std.json.Value.parse("{\"i\":null}") ?? std.json.Value.Null), why)
+}

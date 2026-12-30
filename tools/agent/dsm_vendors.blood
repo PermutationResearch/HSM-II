@@ -1,0 +1,150 @@
+namespace agent
+
+/// What IDA runs, without its window: one view, written to a file.
+priv const IDA_BODY: str = r#"idaapi.auto_wait()
+import json, ida_funcs
+notes = json.load(open("notes.json"))
+def at_of(a): return int(a, 16) if a.startswith("0x") else idc.get_name_ea_simple(a)
+for a in notes["made"]: ida_funcs.add_func(int(a, 16))
+for m in notes["renames"]: idc.set_name(at_of(m["at"]), m["to"])
+for m in notes["comments"]: idc.set_cmt(at_of(m["at"]), m["to"], 1 if m.get("repeatable") else 0)
+for m in notes["types"]: idc.SetType(at_of(m["at"]), m["to"] + ";")
+def ea_of(t):
+    return int(t, 16) if t.startswith("0x") else idc.get_name_ea_simple(t)
+def lines():
+    if action == "functions":
+        for f in idautils.Functions(): yield "0x%x  %s" % (f, idc.get_func_name(f))
+    elif action == "strings":
+        for s in idautils.Strings(): yield "0x%x %s" % (s.ea, str(s))
+    elif action == "imports":
+        for i in range(idaapi.get_import_module_qty()):
+            names = []
+            idaapi.enum_import_names(i, lambda ea, name, o: names.append("0x%x  %s" % (ea, name)) or True)
+            yield from names
+    elif action == "exports":
+        for _, _, ea, name in idautils.Entries(): yield "0x%x  %s" % (ea, name)
+    elif action == "save":
+        idc.save_database(idc.get_idb_path(), 0)
+        yield "saved"
+    else:
+        ea = ea_of(target)
+        if ea == idaapi.BADADDR: yield "there is no " + target
+        elif action == "decompile": yield str(ida_hexrays.decompile(ea))
+        elif action == "disasm":
+            for a in idautils.FuncItems(ea): yield "%x: %s" % (a, idc.generate_disasm_line(a, 0))
+        elif action == "xrefs":
+            for x in idautils.XrefsTo(ea): yield "called by %s at 0x%x" % (idc.get_func_name(x.frm), x.frm)
+open(out, "w").write("\n".join(lines()))
+"#
+
+/// How the script starts inside IDA, and ends.
+priv const IDA_INSIDE: str = r#"import idaapi, idautils, idc, ida_hexrays
+action, target, out = idc.ARGV[1], idc.ARGV[2], idc.ARGV[3]
+"#
+
+/// And in a Python of the person's own that loads IDA as a library.
+priv const IDA_LIBRARY: str = r#"import sys, idapro
+path, action, target, out = sys.argv[1:5]
+idapro.open_database(path, True)
+import idaapi, idautils, idc, ida_hexrays
+"#
+
+/// The same for Binary Ninja, through its Python API.
+priv const BINJA_SCRIPT: str = r#"import json, sys, binaryninja
+path, action, target = sys.argv[1], sys.argv[2], sys.argv[3]
+bv = binaryninja.load(path)
+notes = json.load(open(sys.argv[4]))
+def at_of(a): return int(a, 16) if a.startswith("0x") else bv.get_functions_by_name(a)[0].start
+for a in notes["made"]: bv.add_user_function(int(a, 16))
+for m in notes["renames"]: bv.get_functions_containing(at_of(m["at"]))[0].name = m["to"]
+for m in notes["comments"]: bv.set_comment_at(at_of(m["at"]), m["to"])
+for m in notes["types"]:
+    try: bv.get_functions_containing(at_of(m["at"]))[0].type = bv.parse_type_string(m["to"])[0]
+    except Exception as why: print("; type not taken: %s" % why)
+def func(t):
+    if t.startswith("0x"): return bv.get_functions_containing(int(t, 16))[0]
+    return bv.get_functions_by_name(t)[0]
+if action == "functions":
+    for f in bv.functions: print("0x%x  %s" % (f.start, f.name))
+elif action == "strings":
+    for s in bv.strings: print("0x%x %s" % (s.start, s.value))
+elif action == "imports":
+    for s in bv.get_symbols_of_type(binaryninja.SymbolType.ImportedFunctionSymbol): print("0x%x  %s" % (s.address, s.name))
+elif action == "exports":
+    for f in bv.functions:
+        if f.symbol.binding == binaryninja.SymbolBinding.GlobalBinding: print("0x%x  %s" % (f.start, f.name))
+elif action == "decompile":
+    for line in func(target).hlil.root.lines: print(line)
+elif action == "disasm":
+    for tokens, address in func(target).instructions: print("%x: %s" % (address, "".join(str(t) for t in tokens)))
+elif action == "save":
+    bv.save_auto_snapshot()
+    print("saved")
+elif action == "xrefs":
+    for r in bv.get_code_refs(func(target).start): print("called by %s at 0x%x" % (r.function.name, r.address))
+"#
+
+/// A program named by a path is found from the project.
+pub fn Shop.from_root(s: Shop, program: str) -> str { if program.contains("/") && !program.starts_with("/") { std.path.join(s.root, program) } else { program.clone() } }
+
+/// The words that start a Python with Binary Ninja's module: binja.python, and
+/// where an installation is found, its module's folder on PYTHONPATH. The
+/// folder is binja.installDir, else BN_INSTALL_DIR, else where Binary Ninja
+/// last ran from, else where it is usually put.
+pub fn Shop.binja_python(s: Shop) -> Vec<str> needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    let python = s.from_root(set.word("", "binja", "python", "python3"))
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let user = std.sys.Env.var("BN_USER_DIRECTORY") ?? std.path.join(home, if std.os.linux() { ".binaryninja" } else { "Library/Application Support/Binary Ninja" })
+    let given = set.word("", "binja", "installDir", std.sys.Env.var("BN_INSTALL_DIR") ?? "")
+    let places: Vec<str> = if !given.is_empty() { [if given.starts_with("/") { given.clone() } else { std.path.join(s.root, given) }] } else {
+        [std.text.trim(file_text(std.path.join(user, "lastrun")) ?? ""), "/Applications/Binary Ninja.app/Contents/MacOS", std.path.join(home, "binaryninja")]
+    }
+    for at in places {
+        if at.is_empty() { continue }
+        for inner in ["python", "../Resources/python"] {
+            let module = std.path.join(at, inner)
+            if std.sys.Fs.exists(std.path.join(module, "binaryninja")) ?? false { return ["PYTHONPATH=$module", python] }
+        }
+    }
+    if !given.is_empty() { fail Failed { why: "there is no Binary Ninja module under $given" } }
+    [python]
+}
+
+priv const VENDOR_VIEWS: [str; 7] = ["functions", "strings", "imports", "exports", "decompile", "disasm", "xrefs"]
+
+/// Whether IDA or Binary Ninja answers this view.
+pub fn vendor_view(action: str) -> bool { one_of(VENDOR_VIEWS, action) }
+
+/// Asks IDA or Binary Ninja. Both work on a copy, as they write beside what
+/// they open.
+pub fn Shop.vendor(s: Shop, which: str, a: Look, file: str, notes: DsmNotes) -> str needs { Machine } fails { Failed } {
+    let target = if one_of(["decompile", "disasm", "xrefs"], a.action) { plain_target(a.target)? } else { "-" }
+    let dir = std.path.join(s.scratch, ".$which-${std.sys.Clock.wall().ns}")
+    // A saved database keeps its ending, which is how it is known.
+    let called: str = if database_owner(file).is_empty() { "program" } else { "program${file[file.len() - if file.ends_with(".bndb") { 5 } else { 4 }..file.len()]}" }
+    // `save` writes into the database itself; a view reads a copy of it.
+    let copy = if a.action == "save" { file.clone() } else { std.path.join(dir, called.clone()) }
+    if a.action == "save" { called = file.clone() }
+    let script = std.path.join(dir, "view.py")
+    let set = settings(s.root, "")?
+    let library = if which == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
+    let text = if which != "ida" { "$BINJA_SCRIPT" } else if library.is_empty() { "$IDA_INSIDE${IDA_BODY}idc.qexit(0)\n" } else { "$IDA_LIBRARY${IDA_BODY}idapro.close_database(False)\n" }
+    try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic(script, text)?; std.sys.Fs.write_atomic(std.path.join(dir, "notes.json"), std.json.encode(notes))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
+    if a.action != "save" { let _ = s.told(["/bin/cp", "--", file.clone(), copy.clone()])? }
+    let ran = if which == "ida" && !library.is_empty() {
+        s.run(["/bin/bash", "-c", "cd \"$$2\" && \"$$1\" view.py \"$$5\" \"$$3\" \"$$4\" out.txt >log 2>&1; cat out.txt 2>/dev/null || { tail -c 1500 log; exit 1; }", "ida", library, dir.clone(), a.action.clone(), target, called.clone()], 900)?
+    } else if which == "ida" {
+        let at = set.word("", "ida", "installDir", std.sys.Env.var("IDADIR") ?? "")
+        let idat = std.path.join(if at.starts_with("/") { at } else { std.path.join(s.root, at) }, "idat64")
+        s.run(["/bin/bash", "-c", "cd \"$$2\" && HOME=\"$$2\" \"$$1\" -A -S\"view.py $$3 $$4 out.txt\" \"$$5\" >log 2>&1; cat out.txt 2>/dev/null || { tail -c 1500 log; exit 1; }", "ida", idat, dir.clone(), a.action.clone(), target, called.clone()], 900)?
+    } else {
+        let words: Vec<str> = ["/usr/bin/env"]
+        for w in s.binja_python()? { words.push(w.clone()) }
+        for w in [script.clone(), copy.clone(), a.action.clone(), target, std.path.join(dir, "notes.json")] { words.push(w.clone()) }
+        s.run(words, 900)?
+    }
+    let _ = s.run(["/bin/rm", "-rf", "--", dir.clone()], 60)?
+    if ran.code != 0 { fail Failed { why: "${if which == "ida" { "IDA" } else { "Binary Ninja" }} gave nothing: ${clip(std.text.trim(ran.text), 1_500)}" } }
+    ran.text
+}

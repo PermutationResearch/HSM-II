@@ -1,0 +1,53 @@
+/// Manifest lifecycle and the node kinds supported by the plugin host.
+namespace bterm
+
+priv struct BtPluginLife { name: str, manifest: str = "", loaded: bool = false, reloads: u64 = 0 }
+
+priv fn bt_plugin_load(name: str) -> BtPluginLife {
+    BtPluginLife { name: name.clone(), loaded: true }
+}
+
+priv fn bt_plugin_reload(move life: BtPluginLife) -> BtPluginLife {
+    let next = life
+    // Reopening a previously observed plugin is a reload, including after
+    // a save that briefly left its manifest empty.
+    next.loaded = true
+    next.reloads += 1u64
+    next
+}
+
+priv fn bt_plugin_unload(move life: BtPluginLife) -> BtPluginLife {
+    let next = life
+    next.loaded = false
+    next
+}
+
+priv fn bt_plugin_block_kinds() -> Vec<str> {
+    ["text", "table", "card", "button", "input", "list", "col", "row", "rule", "badge", "kv", "stats", "meter", "overflow"]
+}
+
+priv fn bt_plugin_chrome_ok(kind: str) -> bool {
+    kind == "title" || kind == "widget" || kind == "button" || kind == "css"
+}
+
+/// A linked manifest can change without an install command. Drop cached
+/// titles and widgets whenever a valid manifest appears, changes or vanishes.
+priv fn bt_plugin_observe(mut extra: BtExtra, name: str, manifest: str) {
+    for i in 0u64..extra.plugin_lives.len() {
+        if extra.plugin_lives[i].name != name { continue }
+        if extra.plugin_lives[i].manifest == manifest { return }
+        let old = extra.plugin_lives[i].clone()
+        let life = if manifest.is_empty() { bt_plugin_unload(move old) } else { bt_plugin_reload(move old) }
+        life.manifest = manifest.clone()
+        extra.plugin_lives[i] = move life
+        extra.titled = []
+        extra.widgets_ns = 0u64
+        return
+    }
+    if manifest.is_empty() { return }
+    let life = bt_plugin_load(name)
+    life.manifest = manifest.clone()
+    extra.plugin_lives.push(move life)
+    extra.titled = []
+    extra.widgets_ns = 0u64
+}

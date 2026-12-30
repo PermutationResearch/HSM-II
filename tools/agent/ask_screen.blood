@@ -1,0 +1,450 @@
+namespace agent
+
+// An `ask` form in a terminal, on one screen: every field with its choices and
+// what it holds, a line to send it, and a `<booldeck>` card by card. A picture
+// can be pasted into words, an "Other" answer or a note. The screen only edits;
+// `Shop.ask_form` reads what was asked and judges nothing here but the rules.
+
+/// What a person has put in one field so far.
+@derive(std.Json)
+priv struct AskState {
+    /// One for each option: chosen, and the note on it.
+    on: Vec<bool> = []
+    notes: Vec<str> = []
+    /// Words typed, or a radio's and a group's own answer.
+    words: str = ""
+    /// A card: "true", "false", "skip", or "" while undecided; and its note.
+    card: str = ""
+    note: str = ""
+}
+
+/// The screen as it goes to the terminal and comes back.
+@derive(std.Json)
+priv struct AskShown {
+    fields: Vec<AskField>
+    state: Vec<AskState>
+    at: u64 = 0
+    /// Files of the pasted pictures: `[Image #1]` stands for the first.
+    pictures: Vec<str> = []
+    /// A picture the clipboard had, to be put where the cursor is.
+    pasted: str = ""
+    told: str = ""
+    /// What the person did: "send", "late", "paste" or "stop".
+    did: str = ""
+}
+
+priv const ASK_SCREEN: str = "screen:"
+
+priv fn ask_begun(fields: [AskField]) -> AskShown {
+    let state: Vec<AskState> = [AskState {
+        on: [o.on for o in f.options],
+        notes: ["" for _ in f.options],
+        words: if f.options.is_empty() && f.kind != "card" { f.value.clone() } else { "" },
+    } for f in fields]
+    AskShown { fields: [f.clone() for f in fields], state, at: 0 }
+}
+
+/// What a field holds, as JSON; empty for one that is then left out.
+priv fn ask_value(f: AskField, st: AskState) -> str {
+    let chosen: Vec<str> = []
+    for k in 0..f.options.len() { if st.on[k] { chosen.push(f.options[k].value.clone()) } }
+    let words = std.text.trim(st.words).clone()
+    match f.kind {
+        "hidden" => ask_preset(f),
+        "card" => if st.card == "true" || st.card == "false" { st.card.clone() } else { "" },
+        "radio" | "select" => if !words.is_empty() { std.json.encode(words) } else if chosen.is_empty() { "" } else { std.json.encode(chosen[0]) },
+        "checkbox" => if chosen.is_empty() { "" } else { std.json.encode(chosen[0]) },
+        "many" => {
+            if !words.is_empty() { chosen.push(words) }
+            let all: Vec<str> = [std.json.encode(x) for x in chosen]
+            if all.is_empty() { "" } else { "[${std.text.join(all, ",")}]" }
+        },
+        "number" | "range" => if (try std.num.parse_f64(words)) is .Ok(_) { words.clone() } else { "" },
+        _ => if st.words.is_empty() { "" } else { std.json.encode(st.words) },
+    }
+}
+
+/// Why a field cannot be sent as it is.
+priv fn ask_unfit(f: AskField, st: AskState) -> Option<str> {
+    if f.kind == "hidden" || f.kind == "card" { return .None }
+    if !f.options.is_empty() {
+        if !f.required || !ask_value(f, st).is_empty() { return .None }
+        return .Some(if f.kind == "checkbox" { "it has to be checked" } else { "an answer is needed" })
+    }
+    ask_wrong(f, st.words)
+}
+
+/// The notes a person left, those on options not chosen among them.
+priv fn ask_notes(shown: AskShown) -> Vec<AskNote> {
+    let out: Vec<AskNote> = []
+    for i in 0..shown.fields.len() {
+        let f = shown.fields[i].clone()
+        let st = shown.state[i].clone()
+        if f.kind == "card" {
+            if st.note.is_empty() { continue }
+            let side = if st.card == "true" { f.yes.clone() } else if st.card == "false" { f.no.clone() } else { "Skip" }
+            out.push(AskNote { name: f.name.clone(), option: side, value: ask_value(f, st), text: st.note.clone() })
+            continue
+        }
+        for k in 0..f.options.len() {
+            if st.notes[k].is_empty() { continue }
+            out.push(AskNote { name: f.name.clone(), option: f.options[k].label.clone(), value: f.options[k].value.clone(), unchosen: !st.on[k], text: st.notes[k].clone() })
+        }
+    }
+    out
+}
+
+/// A line the cursor can be on: an option, the words of a field, or the sending.
+priv struct AskStop { field: u64, option: Option<u64>, send: bool = false }
+
+priv fn ask_stops(fields: [AskField]) -> Vec<AskStop> {
+    let out: Vec<AskStop> = []
+    for i in 0..fields.len() {
+        let f = fields[i].clone()
+        if f.kind == "hidden" { continue }
+        for k in 0..f.options.len() { out.push(AskStop { field: i, option: .Some(k) }) }
+        if f.options.is_empty() || ask_other(f) { out.push(AskStop { field: i, option: .None }) }
+    }
+    out.push(AskStop { field: 0, option: .None, send: true })
+    out
+}
+
+priv fn ask_deck(fields: [AskField]) -> bool {
+    for f in fields { if f.kind != "card" && f.kind != "hidden" { return false } }
+    true
+}
+
+/// The words the cursor is in, if it is in any: a note being written, a text
+/// field, or an "Other" line.
+priv fn ask_words(shown: AskShown, stops: [AskStop], noting: bool) -> Option<str> {
+    let s = stops[shown.at].clone()
+    if s.send { return .None }
+    let st = shown.state[s.field].clone()
+    if noting { return .Some(match s.option { .Some(k) => st.notes[k].clone(), .None => st.note.clone() }) }
+    match s.option { .Some(_) => .None, .None => .Some(st.words.clone()) }
+}
+
+priv fn ask_write(mut shown: AskShown, stops: [AskStop], noting: bool, words: str) {
+    let s = stops[shown.at].clone()
+    let st = shown.state[s.field].clone()
+    if noting {
+        match s.option { .Some(k) => st.notes[k] = words.clone(), .None => st.note = words.clone() }
+    } else {
+        st.words = words.clone()
+        // A radio has its own answer or one of the options, not both.
+        if shown.fields[s.field].kind == "radio" && !words.is_empty() { for k in 0..st.on.len() { st.on[k] = false } }
+    }
+    shown.state[s.field] = st.clone()
+}
+
+priv fn ask_pick(mut shown: AskShown, field: u64, option: u64) {
+    let kind = shown.fields[field].kind.clone()
+    let st = shown.state[field].clone()
+    if kind == "radio" || kind == "select" {
+        for k in 0..st.on.len() { st.on[k] = k == option }
+        st.words = ""
+    } else { st.on[option] = !st.on[option] }
+    shown.state[field] = st.clone()
+}
+
+/// The words of a field, with its cursor when they are being typed.
+priv fn ask_line(words: str, typing: Option<Line>, lead: str, cols: u64) -> Vec<str> {
+    let shown: Vec<str> = match typing {
+        .Some(l) => l.rows(cols).rows,
+        .None => [plain(x) for x in std.text.split(words, "\n")],
+    }
+    let out: Vec<str> = []
+    for k in 0..shown.len() { out.push("${if k == 0 { lead.clone() } else { "      " }}${shown[k]}") }
+    out
+}
+
+priv struct AskDrawn { rows: Vec<str>, cursor: u64 = 0 }
+
+priv fn ask_draw(shown: AskShown, stops: [AskStop], noting: bool, typing: Option<Line>, cols: u64) -> AskDrawn {
+    let out = AskDrawn { rows: [] }
+    let here = stops[shown.at].clone()
+    for i in 0..shown.fields.len() {
+        let f = shown.fields[i].clone()
+        if f.kind == "hidden" { continue }
+        let st = shown.state[i].clone()
+        for l in std.text.split(std.text.trim(f.context), "\n") { if !l.is_empty() { out.rows.push("  ${plain(l)}") } }
+        out.rows.push("\x1b[1m${plain(ask_title(f))}\x1b[0m${if f.required { " *" } else { "" }}")
+        for k in 0..f.options.len() {
+            let at = !here.send && here.field == i && here.option == .Some(k)
+            if at { out.cursor = out.rows.len() }
+            let mark: str = if f.kind == "radio" || f.kind == "select" { if st.on[k] { "(•)" } else { "( )" } } else if st.on[k] { "[x]" } else { "[ ]" }
+            out.rows.push("${if at { "›" } else { " " }} $mark ${plain(f.options[k].label)}")
+            if at && noting { for l in ask_line(st.notes[k], typing, "      note: ", cols) { out.rows.push(l.clone()) } } else if !st.notes[k].is_empty() { for l in ask_line(st.notes[k], .None, "      note: ", cols) { out.rows.push(l.clone()) } }
+        }
+        if f.options.is_empty() || ask_other(f) {
+            let at = !here.send && here.field == i && here.option is .None
+            if at { out.cursor = out.rows.len() }
+            let lead: str = "${if at { "›" } else { " " }} ${if f.options.is_empty() { "" } else { "Other: " }}"
+            for l in ask_line(st.words, if at { typing.clone() } else { .None }, lead, cols) { out.rows.push(l.clone()) }
+        }
+    }
+    if here.send { out.cursor = out.rows.len() }
+    out.rows.push("${if here.send { "›" } else { " " }} [ Send ]")
+    if !shown.told.is_empty() { out.rows.push("\x1b[33m${plain(shown.told)}\x1b[0m") }
+    out.rows.push("\x1b[2m↑↓ move · Space chooses · n notes an option · Enter next, or sends on [ Send ] · Ctrl+V pastes a picture · Esc cancels\x1b[0m")
+    out
+}
+
+/// One card of a deck, the one the cursor names.
+priv fn ask_card(shown: AskShown, cards: [u64], noting: bool, typing: Option<Line>, cols: u64) -> AskDrawn {
+    let k = shown.at
+    let i = cards[k]
+    let f = shown.fields[i].clone()
+    let st = shown.state[i].clone()
+    let pips: str = ""
+    for c in cards { pips.push(match shown.state[c].card { "true" => "●", "false" => "○", "skip" => "»", _ => "·" }) }
+    let rows: Vec<str> = []
+    for l in std.text.split(std.text.trim(f.context), "\n") { if !l.is_empty() { rows.push("  ${plain(l)}") } }
+    rows.push("Card ${k + 1} of ${cards.len()}  $pips")
+    for l in std.text.split(ask_title(f), "\n") { rows.push("\x1b[1m${plain(l)}\x1b[0m") }
+    let said: str = match st.card { "true" => f.yes.clone(), "false" => f.no.clone(), "skip" => "Skip", _ => "" }
+    rows.push("← ${plain(f.no)}   → ${plain(f.yes)}${if said.is_empty() { "" } else { "   decided: ${plain(said)}" }}")
+    if noting { for l in ask_line(st.note, typing, "  note: ", cols) { rows.push(l.clone()) } } else if !st.note.is_empty() { for l in ask_line(st.note, .None, "  note: ", cols) { rows.push(l.clone()) } }
+    if !shown.told.is_empty() { rows.push("\x1b[33m${plain(shown.told)}\x1b[0m") }
+    rows.push("\x1b[2ms skips · ↑ notes · ↓ goes back · Enter sends once every card is decided · Esc cancels\x1b[0m")
+    AskDrawn { rows, cursor: 0 }
+}
+
+/// A path to a picture, as dragging a file into a terminal pastes it.
+priv fn ask_picture_path(pasted: str) -> Option<str> needs { std.sys.Fs } {
+    let path = std.text.replace(std.text.trim_matches(std.text.trim(pasted), "'"), "\\ ", " ")
+    let low = std.text.lower(path)
+    for end in [".png", ".jpg", ".jpeg", ".gif", ".webp"] {
+        if low.ends_with(end) && !path.contains("\n") && (std.sys.Fs.exists(path) ?? false) { return .Some(path.clone()) }
+    }
+    .None
+}
+
+/// The path's ending, which says what kind of picture it holds.
+priv fn ask_kind(path: str) -> str {
+    let dot: u64 = std.text.rfind(path, ".") ?? path.len()
+    path[dot..path.len()].clone()
+}
+
+/// The number of the chip that ends at `at`, and where it begins.
+priv fn ask_chip(words: str, at: u64) -> Option<u64> {
+    if !words[0..at].ends_with("]") { return .None }
+    let open: Option<u64> = try std.text.rfind(words[0..at], "[Image #")
+    let from = match open { .Some(n) => n, .None => return .None }
+    if (std.num.parse_u64(words[from + 8..at - 1]) ?? 0) == 0 { return .None }
+    .Some(from)
+}
+
+/// Shows the form and takes keys until it is sent, given up, out of time, or
+/// wants the clipboard.
+priv fn ask_screen(given: AskShown, wait: u64) -> AskShown needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+    let shown = given.clone()
+    let deck = ask_deck(shown.fields)
+    let cards: Vec<u64> = []
+    for i in 0..shown.fields.len() { if shown.fields[i].kind == "card" { cards.push(i) } }
+    let stops = ask_stops(shown.fields)
+    // In a deck the cursor names a card; its words are only its note.
+    let marks: Vec<AskStop> = if deck { [AskStop { field: i, option: .None } for i in cards] } else { stops.clone() }
+    shown.at = std.num.min(shown.at, marks.len() - 1)
+    let noting = false
+    let line = Line.with([])
+    line.soft = true
+    // Which words `line` holds.
+    let held: str = ""
+    let up: u64 = 0
+    // What the terminal shows now: it is written again only when it changes.
+    let showing: str = ""
+    let pasting = false
+    let pasted: str = ""
+    let rest: Vec<u8> = []
+    let until = std.sys.Clock.wall().ns + wait.to_i64() * 1_000_000_000
+    let _ = try std.sys.Stdio.write_out("\x1b[?25l\x1b[?2004h")
+    if !shown.pasted.is_empty() {
+        shown.pictures.push(shown.pasted.clone())
+        let chip: str = "[Image #${shown.pictures.len()}]"
+        if ask_words(shown, marks, false) is .Some(w) { ask_write(mut shown, marks, false, "$w$chip") } else if !marks[shown.at].send {
+            noting = true
+            let had = ask_words(shown, marks, true) ?? ""
+            ask_write(mut shown, marks, true, "$had$chip")
+        }
+        shown.pasted = ""
+    }
+    while true {
+        let words = if deck && !noting { Option<str>.None } else { ask_words(shown, marks, noting) }
+        let name: str = "${shown.at} $noting"
+        if words is .Some(w) {
+            if held != name || line.text != w { line.text = w.clone(); line.at = w.len(); held = name }
+        } else { held = "" }
+        let typing: Option<Line> = if words is .None { Option<Line>.None } else { .Some(line.clone()) }
+        let cols = columns()
+        let drawn = if deck { ask_card(shown, cards, noting, typing, cols) } else { ask_draw(shown, marks, noting, typing, cols) }
+        // What does not fit is left out above and below the cursor.
+        let room = std.num.max(screen_rows(), 8) - 2
+        let from = if drawn.rows.len() <= room || drawn.cursor < room / 2 { 0 } else { std.num.min(drawn.cursor - room / 2, drawn.rows.len() - room) }
+        let seen: Vec<str> = [drawn.rows[k].clone() for k in from..std.num.min(drawn.rows.len(), from + room)]
+        let now: str = std.text.join(seen, "\r\n")
+        if now != showing {
+            let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
+            if (try std.sys.Stdio.write_out("\r$back\x1b[J$now")) is .Err(_) { shown.did = "stop"; break }
+            up = 0
+            for r in seen { up += 1 + (std.num.max(std.text.str_width(bare(r)), 1) - 1) / cols }
+            up -= 1
+            showing = now.clone()
+        }
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
+        match got {
+            .Ok(n) => if n == 0 { shown.did = "stop"; break },
+            .Err(e) => if e.kind is .TimedOut {
+                if wait > 0 && std.sys.Clock.wall().ns > until { shown.did = "late"; break }
+                // An Escape that nothing followed.
+                if rest.len() == 1 && rest[0] == 27 { rest = []; if noting { noting = false } else { shown.did = "stop"; break } }
+                continue
+            } else { shown.did = "stop"; break },
+        }
+        until = std.sys.Clock.wall().ns + wait.to_i64() * 1_000_000_000
+        for b in bytes.view_of() { rest.push(b) }
+        let k: u64 = 0
+        while k < rest.len() && shown.did.is_empty() {
+            let n = key_length(rest[k..rest.len()]) ?? break
+            let key = std.text.from_utf8_lossy(rest[k..k + n])
+            k += n
+            if key == "\x1b[200~" { pasting = true; continue }
+            if pasting && key != "\x1b[201~" { pasted.push(if key == "\r" { "\n" } else { key.clone() }); continue }
+            shown.told = ""
+            let here = marks[shown.at].clone()
+            let words = if deck && !noting { Option<str>.None } else { ask_words(shown, marks, noting) }
+            if words is .Some(w) && (held != "${shown.at} $noting" || line.text != w) { line.text = w.clone(); line.at = w.len(); held = "${shown.at} $noting" }
+            if key == "\x1b[201~" {
+                pasting = false
+                if words is .Some(_) {
+                    match ask_picture_path(pasted) {
+                        .Some(path) => { shown.pictures.push(path); line.insert("[Image #${shown.pictures.len()}]") },
+                        .None => line.insert(pasted),
+                    }
+                    ask_write(mut shown, marks, noting, line.text)
+                }
+                pasted = ""
+                continue
+            }
+            if key == "\x03" || key == "\x04" { shown.did = "stop"; continue }
+            if key == "\x1b" { if noting { noting = false } else { shown.did = "stop" }; continue }
+            if key == "\x16" { if words is .Some(_) { shown.did = "paste" }; continue }
+            let newline = key == "\x1b\r" || key == "\x1b[13;2u" || key == "\x1b[27;2;13~"
+            let kind: str = if here.send { "" } else { shown.fields[here.field].kind.clone() }
+            if noting && key == "\r" { noting = false; continue }
+            if deck && !noting {
+                let st = shown.state[here.field].clone()
+                let side = if key == "\x1b[C" || key == "\x1bOC" || key == "y" { "true" } else if key == "\x1b[D" || key == "\x1bOD" || key == "n" { "false" } else if key == "s" { "skip" } else { "" }
+                if !side.is_empty() {
+                    st.card = side.clone()
+                    shown.state[here.field] = st.clone()
+                    // On to the next one without a verdict, around the deck.
+                    for step in 1..cards.len() {
+                        let next = (shown.at + step) % cards.len()
+                        if shown.state[cards[next]].card.is_empty() { shown.at = next; break }
+                    }
+                } else if key == "\x1b[A" || key == "\x1bOA" { noting = true }
+                else if key == "\x1b[B" || key == "\x1bOB" { shown.at = if shown.at > 0 { shown.at - 1 } else { cards.len() - 1 } }
+                else if key == "\r" {
+                    let open = false
+                    for c in cards { if shown.state[c].card.is_empty() { open = true } }
+                    if open { shown.told = "not every card is decided" } else { shown.did = "send" }
+                }
+                continue
+            }
+            let move_up = key == "\x1b[A" || key == "\x1bOA" || key == "\x1b[Z"
+            let move_down = key == "\x1b[B" || key == "\x1bOB" || key == "\t"
+            if (move_up || move_down) && !deck {
+                noting = false
+                shown.at = if move_up { if shown.at > 0 { shown.at - 1 } else { marks.len() - 1 } } else { (shown.at + 1) % marks.len() }
+                continue
+            }
+            if key == "\r" {
+                if here.send {
+                    for i in 0..shown.fields.len() {
+                        if ask_unfit(shown.fields[i], shown.state[i]) is .Some(why) {
+                            shown.told = "${ask_title(shown.fields[i])}: $why"
+                            for s in 0..marks.len() { if !marks[s].send && marks[s].field == i { shown.at = s; break } }
+                            break
+                        }
+                    }
+                    if shown.told.is_empty() { shown.did = "send" }
+                    continue
+                }
+                if here.option is .Some(o) && (kind == "radio" || kind == "select") { ask_pick(mut shown, here.field, o) }
+                // On to the next field.
+                while shown.at + 1 < marks.len() {
+                    shown.at += 1
+                    if marks[shown.at].send || marks[shown.at].field != here.field { break }
+                }
+                continue
+            }
+            if words is .None {
+                if here.option is .Some(o) {
+                    if key == " " { ask_pick(mut shown, here.field, o) }
+                    else if key == "n" { noting = true }
+                }
+                continue
+            }
+            if newline { if kind == "textarea" || noting { line.insert("\n"); ask_write(mut shown, marks, noting, line.text) }; continue }
+            if key == "\x7f" && ask_chip(line.text, line.at) is .Some(from) {
+                line.text = "${line.text[0..from]}${line.text[line.at..line.text.len()]}"
+                line.at = from
+            } else { let _ = line.take(std.bytes.of_str(key)) }
+            ask_write(mut shown, marks, noting, line.text)
+        }
+        let left: Vec<u8> = []
+        for i in k..rest.len() { left.push(rest[i]) }
+        rest = left
+        if !shown.did.is_empty() { break }
+    }
+    let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
+    let _ = try std.sys.Stdio.write_out("\r$back\x1b[J\x1b[?25h")
+    shown
+}
+
+/// Two bytes as a number.
+priv fn two_at(raw: [u8], k: u64) -> u64 { raw[k].to_u64() * 256 + raw[k + 1].to_u64() }
+
+/// The size of a PNG or JPEG, as `640x480`.
+priv fn ask_size(data: str) -> str {
+    let head = data[0..std.num.min(data.len(), 262_144) / 4 * 4].clone()
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(head), .Standard) ?? return ""
+    if raw.len() > 24 && raw[0] == 137 && raw[1] == 80 { return "${two_at(raw, 16) * 65_536 + two_at(raw, 18)}x${two_at(raw, 20) * 65_536 + two_at(raw, 22)}" }
+    if raw.len() < 4 || raw[0] != 255 || raw[1] != 216 { return "" }
+    let k: u64 = 2
+    while k + 9 < raw.len() && raw[k] == 255 {
+        let mark = raw[k + 1]
+        // A frame header holds the height, then the width.
+        if mark >= 192 && mark <= 207 && mark != 196 && mark != 200 && mark != 204 { return "${two_at(raw, k + 7)}x${two_at(raw, k + 5)}" }
+        k += 2 + two_at(raw, k + 2)
+    }
+    ""
+}
+
+/// The answers with each `[Image #N]` still in them given its size and number,
+/// and the pictures themselves ahead of the words.
+pub fn Shop.ask_pictured(s: Shop, said: str, pictures: [str]) -> str needs { Machine, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let out = said.clone()
+    let ahead: str = ""
+    let sent: u64 = 0
+    for k in 0..pictures.len() {
+        let chip: str = "[Image #${k + 1}]"
+        if !out.contains(chip) { continue }
+        // The person chose the file, wherever it is. Commands may not read there, so
+        // the picture is made from a copy.
+        let own = std.path.join(s.scratch, ".asked-${std.sys.Clock.wall().ns}-$k${ask_kind(pictures[k])}")
+        let copied = try std.sys.Fs.write_atomic(own, std.sys.Fs.read_regular_bounded_nofollow(pictures[k], 64_000_000) ?? fail Failed { why: "${pictures[k]} cannot be read" })
+        if copied is .Err(_) { fail Failed { why: "${pictures[k]} cannot be copied" } }
+        let picture = try s.picture(own)
+        let _ = try std.sys.Fs.remove(own)
+        let picture = match picture { .Ok(p) => p, .Err(e) => fail e }
+        let (_, data) = picture_in(picture) ?? fail Failed { why: "${pictures[k]} is not a picture that can be read" }
+        sent += 1
+        let size = ask_size(data)
+        out = std.text.replace(out, chip, "[Image #$sent${if size.is_empty() { "" } else { ", $size" }}]")
+        ahead.push("$picture\n")
+    }
+    "$ahead$out"
+}

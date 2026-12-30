@@ -1,0 +1,65 @@
+/// A one-use invitation exists only in this listener, expires on its monotonic
+/// clock and authorizes only a sealed exchange for a fresh per-device key.
+namespace keep
+
+priv const PAIR_NS: u64 = 600_000_000_000u64
+
+priv struct Invitation { key: Vec<u8> = [], issued: u64 = 0 }
+
+priv fn valid_invitation(invite: Invitation, now: u64) -> bool {
+    invite.key.len() == 32u64 && now >= invite.issued && now - invite.issued < PAIR_NS
+}
+
+priv fn device_id_ok(id: str) -> bool {
+    if id.len() != 16u64 { return false }
+    for b in std.bytes.of_str(id) {
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false }
+    }
+    true
+}
+
+priv fn device_file(id: str) -> str needs { std.sys.Env } {
+    std.path.join(home(), "device-$id.key")
+}
+
+priv fn device_key(id: str) -> Option<Vec<u8>> needs { std.sys.Env, std.sys.Fs } {
+    if !device_id_ok(id) { return .None }
+    let text = std.sys.Fs.read_text(device_file(id)) ?? return .None
+    let key = std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard) ?? return .None
+    if key.len() == 32u64 { .Some(key) } else { .None }
+}
+
+priv fn issue_device() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let key = std.sys.Random.bytes(32) ?? return .None
+    let handle = std.sys.Random.bytes(8) ?? return .None
+    let id = std.enc.hex_str(handle.view_of())
+    if (try write_private(device_file(id), std.bytes.of_str(std.enc.base64_str(key.view_of(), .Standard)))) is .Err(_) { return .None }
+    .Some("${std.enc.hex_str(key.view_of())}~$id")
+}
+
+priv fn list_devices() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for f in std.sys.Fs.list(home()) ?? [] {
+        if f.name.starts_with("device-") && f.name.ends_with(".key") && f.name.len() == 27u64 {
+            let id = f.name[7u64..23u64].clone()
+            if device_id_ok(id) { std.sys.Stdio.write_out("$id\n")? }
+        }
+    }
+}
+
+/// Each additional route reuses the main port. Only the operator chooses these.
+priv fn pair_routes(hosts: str) -> Option<str> {
+    let routes = std.text.split(hosts, ",")
+    if routes.is_empty() || routes.len() > 2u64 { return .None }
+    for host in routes {
+        let parts = std.text.split(host, ".")
+        if parts.len() != 4u64 { return .None }
+        for part in parts {
+            let n = std.num.parse_u64(part) ?? return .None
+            if n > 255u64 || "$n" != part { return .None }
+        }
+        let second = std.num.parse_u64(parts[1]) ?? return .None
+        if !(parts[0] == "10" || parts[0] == "127" || host.starts_with("192.168.") || host.starts_with("169.254.") ||
+            (parts[0] == "172" && second >= 16u64 && second <= 31u64)) { return .None }
+    }
+    .Some(",$hosts")
+}

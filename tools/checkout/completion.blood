@@ -1,0 +1,19 @@
+namespace checkout
+
+// Tab completion. The verbs and their options are asked of the program itself,
+// so that they cannot fall behind.
+
+priv const BASH: str = "_checkout() {\n  local cur=\"$${COMP_WORDS[COMP_CWORD]}\" prev=\"$${COMP_WORDS[COMP_CWORD-1]}\" verb=\"\" w\n  for w in \"$${COMP_WORDS[@]:1:COMP_CWORD-1}\"; do case \"$$w\" in -*) ;; *) verb=\"$$w\"; break ;; esac; done\n  local bin=\"$${COMP_WORDS[0]}\" list\n  if [ -z \"$$verb\" ]; then\n    list=$$(\"$$bin\" --color never --help 2>/dev/null | awk '/^  [a-z]/{print $$1}')\n  elif [ \"$${cur#-}\" != \"$$cur\" ]; then\n    list=$$(\"$$bin\" \"$$verb\" --help 2>/dev/null | grep -oE -- '--[a-z][a-z-]*' | sort -u)\n  elif [ \"$$prev\" = --from ] || [ \"$$verb\" = drop ]; then\n    list=$$(\"$$bin\" names snapshots 2>/dev/null)\n  else\n    case \"$$verb\" in\n      diff|apply|land|snap|fork|rm|pull|push|share|smb|source|ls|attach|plan|explain|mount|ticket|grep|glob|send|new) list=$$(\"$$bin\" names 2>/dev/null) ;;\n    esac\n  fi\n  COMPREPLY=($$(compgen -W \"$$list\" -- \"$$cur\"))\n}\ncomplete -o default -F _checkout checkout"
+
+priv const ZSH: str = "#compdef checkout\nautoload -U +X bashcompinit && bashcompinit\n"
+
+priv const FISH: str = "function __checkout_verb\n  for w in (commandline -opc)[2..-1]\n    string match -qv -- '-*' $$w; and echo $$w; and return\n  end\nend\ncomplete -c checkout -n 'test -z (__checkout_verb)' -f -a \"(checkout --color never --help 2>/dev/null | string match -r '^  [a-z][a-z-]*' | string trim)\"\ncomplete -c checkout -n 'contains -- (__checkout_verb) diff apply land snap fork rm pull push share smb source ls attach plan explain mount ticket grep glob send' -a '(checkout names 2>/dev/null)'\ncomplete -c checkout -n 'test (__checkout_verb) = drop' -a '(checkout names snapshots 2>/dev/null)'"
+
+pub fn completion(shell: str) -> str fails { Refused } {
+    match shell {
+        "bash" => BASH,
+        "zsh" => "$ZSH$BASH",
+        "fish" => FISH,
+        _ => fail Refused { why: "checkout completion bash|zsh|fish", exit: 2 },
+    }
+}

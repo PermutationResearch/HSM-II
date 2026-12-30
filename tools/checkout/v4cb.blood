@@ -1,0 +1,80 @@
+namespace checkout
+
+// The calls NFSv4.0 makes back to a client: one to see that it can be reached,
+// and one to ask a delegation back. The server waits for the answer; a client
+// gives it at once and returns the delegation afterwards.
+
+priv const WAIT: u64 = 5_000_000_000
+priv const LAST_PART: u32 = 2147483648
+
+/// `h1.h2.h3.h4.p1.p2`, as SETCLIENTID gives an address; port 0 if it is none.
+pub fn callback_at(netid: str, uaddr: str) -> (str, u16) {
+    let parts = std.text.split(uaddr, ".")
+    if netid != "tcp" || parts.len() != 6 { return ("", 0) }
+    let numbers: Vec<u64> = []
+    for part in parts {
+        let n: Option<u64> = try std.num.parse_u64(part.clone())
+        match n { .Some(v) if v < 256 => numbers.push(v), _ => return ("", 0) }
+    }
+    ("${numbers[0]}.${numbers[1]}.${numbers[2]}.${numbers[3]}", (numbers[4] * 256 + numbers[5]).to_u16())
+}
+
+priv fn exchange(to: str, request: std.bytes.Bytes) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll } fails { Refused, std.sys.IoError } {
+    let at = address(to)?
+    let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, request.view_of())?
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let got = std.bytes.Bytes.new()
+    while got.len() < 4 || got.len() < 4 + (std.bytes.load_u32_be(got.view_of(), 0) % LAST_PART).to_u64() {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(WAIT))?
+        if ready.is_empty() || got.len() > 65536 || std.sys.Net.recv_upto(fd, mut got, 4096)? == 0 {
+            fail Refused { why: "no answer" }
+        }
+    }
+    got
+}
+
+/// Makes call `proc` of the client's callback program and gives what it
+/// answered, if it took the call.
+pub fn call_back(to: str, program: u32, xid: u32, proc: u32, args: std.bytes.Bytes) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll } {
+    let out = std.bytes.Bytes.new()
+    put_u32(mut out, 0)
+    for word in [xid, 0u32, 2, program, 1, proc] { put_u32(mut out, word) }
+    // AUTH_SYS as user 0, and no verifier.
+    let who = std.bytes.Bytes.new()
+    put_u32(mut who, 0)
+    put_opaque(mut who, std.bytes.of_str("localhost").view_of())
+    for _ in 0..3 { put_u32(mut who, 0) }
+    put_u32(mut out, 1)
+    put_opaque(mut out, who.view_of())
+    put_u32(mut out, 0)
+    put_u32(mut out, 0)
+    out.push_bytes(args.view_of())
+    let n = out.len() - 4
+    std.bytes.store_u32_be_slice(mut out.slice_mut(0, 4), 0, LAST_PART + n.to_u32())
+    try {
+        let got = exchange(to, out)?
+        let a = Xdr { data: got.view_of().to_vec(), at: 4 }
+        answered(mut a, xid)
+    } catch {
+        Refused { .. } => .None,
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn answered(mut a: Xdr, xid: u32) -> Option<Vec<u8>> {
+    try {
+        let theirs = a.u32()?
+        let kind = a.u32()?
+        let taken = a.u32()?
+        let _ = a.u32()?
+        let _ = a.opaque()?
+        let status = a.u32()?
+        if theirs != xid || kind != 1 || taken != 0 || status != 0 { return .None }
+        .Some(a.data.slice(a.at, a.data.len()))
+    } catch { Garbled {} => .None }
+}

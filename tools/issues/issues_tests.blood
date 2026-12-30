@@ -1,0 +1,112 @@
+namespace issues
+
+test "a signature must be right, whole and made with a secret" {
+    let body = "Hello, World!"
+    // GitHub's own example.
+    let good = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+    assert verified("It's a Secret to Everybody", std.bytes.of_str(body), good)
+    assert !verified("It's a Secret to Everybody", std.bytes.of_str("Hello"), good)
+    assert !verified("", std.bytes.of_str(body), good)
+    assert !verified("It's a Secret to Everybody", std.bytes.of_str(body), "")
+}
+
+test "an order starts with our call, and may choose a model" {
+    assert order_in("/agent", "/agent: use a flag\n/model opus\nand test it") is .Some(o) && o.said == "use a flag\nand test it" && o.model == "opus"
+    assert order_in("/agent", "/agent /thinking=High /model gpt\ngo") is .Some(p) && p.said == "go" && p.model == "gpt" && p.think == "high"
+    assert order_in("/agent", "/agent /model is slow") is .Some(q) && q.said == "/model is slow" && q.model.is_empty()
+    assert order_in("/agent", "/agents are nice") is .None
+    assert order_in("/agent", "please /agent do it") is .None
+}
+
+test "the lines of a diff are those of its new side" {
+    let d = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@ fn\n a\n-b\n+c\n d\n@@ -9 +9,2 @@\n-+++ b/evil\n+e\n+f\n\\ No newline at end of file\ndiff --git a/y b/y\n--- a/y\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n"
+    assert lines_shown(d) == ["x:1", "x:2", "x:3", "x:9", "x:10"]
+}
+
+test "one thing for each issue at a time, orders first" {
+    let e = Event { id: "a", kind: "comment", repo: "o/r", number: 1, made: 1 }
+    let all: Vec<Event> = [e.clone()]
+    let b = e.clone(); b.id = "b"; b.made = 2; all.push(b)
+    let c = e.clone(); c.id = "c"; c.number = 2; c.made = 3; c.order = true; all.push(c)
+    let d = e.clone(); d.id = "d"; d.number = 3; d.after = 99; all.push(d)
+    assert due(all, Settings { parallel: 5 }, 10) == ["c", "a"]
+    assert due(all, Settings { parallel: 1 }, 10) == ["c"]
+}
+
+test "a repository has a limit of its own" {
+    let e = Event { id: "a", kind: "comment", repo: "o/r", number: 1, made: 1 }
+    let b = e.clone(); b.id = "b"; b.number = 2
+    let c = e.clone(); c.id = "c"; c.number = 3; c.repo = "o/x"
+    let s = Settings { parallel: 5, repos: [Repo { name: "o/r", dir: "", parallel: 1 }] }
+    assert due([e, b, c], s, 10) == ["a", "c"]
+}
+
+test "profiles lie under the entry of a repository" {
+    let v = std.json.Value.parse(r#"{"profiles":{"mine":{"profile":"rust","minutes":9,"check":"a"}},"repos":[{"name":"o/r","dir":"d","profile":"mine","check":"b","typo":1}]}"#) ?? std.json.Value.Null
+    let r = parts_of(dig(resolved(v)?, ["repos"]))[0].clone()
+    assert text_at(r, ["check"]) == "b" && number_at(r, ["minutes"]) == 9 && parts_of(dig(r, ["gates"])).len() == 3
+    assert strange(v) == ["o/r: typo"]
+}
+
+test "keys do not get into a text for others" {
+    assert masked("a ghp_0123456789abcdefghij b https://me:pw@host/x and x@y.z") == "a [secret] b https://[secret]@host/x and x@y.z"
+    assert masked("ghp_short https://host/a:b@c") == "ghp_short https://host/a:b@c"
+}
+
+test "gates run only where they fit, and one can be left out" {
+    let r = Repo { name: "o/r", dir: "", check: "last", gates: [Gate { name: "fmt", run: "f", changes: true }, Gate { name: "lint", run: "l", when: ["it's"] }, Gate { name: "test", run: "t", script: "test" }] }
+    assert r.gate_words(true, []) .contains("( f\n)")
+    let w = r.gate_words(false, ["lint"])
+    assert !w.contains("( l\n)") && w.contains("grep -q") && w.contains("( last\n)")
+    assert r.gate_words(false, []).contains("[ -e 'it'\\''s' ]")
+}
+
+test "light slots and cleanups do not wait for the work, and keep the order of their issue" {
+    let a = Event { id: "a", kind: "comment", repo: "o/r", number: 1, made: 1, state: "running" }
+    let b = Event { id: "b", kind: "triage", repo: "o/r", number: 2, made: 2, state: "waiting" }
+    let c = Event { id: "c", kind: "clean", repo: "o/r", number: 3, made: 3, state: "waiting" }
+    let d = Event { id: "d", kind: "comment", repo: "o/r", number: 4, made: 4, state: "waiting" }
+    let s = Settings { parallel: 1 }
+    assert due([a.clone(), b, c, d.clone()], s, 10) == ["b", "c"]
+    // The comment is older, and waits for a slot: the cleanup does not pass it.
+    let e = Event { id: "e", kind: "clean", repo: "o/r", number: 4, made: 5, state: "waiting" }
+    assert due([a, d, e], s, 10).is_empty()
+}
+
+test "a cleanup that waits for another try holds nothing up" {
+    let a = Event { id: "a", kind: "clean", repo: "o/r", number: 1, made: 1, after: 99 }
+    let b = Event { id: "b", kind: "comment", repo: "o/r", number: 1, made: 2 }
+    assert due([a, b], Settings { parallel: 1 }, 10) == ["b"]
+}
+
+test "how hard to think has several spellings, and any other word is left" {
+    assert level_of("HI") is .Some(a) && a == "high"
+    assert level_of("none") is .Some(b) && b == "off"
+    assert level_of("banana") is .None
+    assert order_in("/agent", "/agent go\n/thinking banana") is .Some(o) && o.think.is_empty() && o.said == "go"
+}
+
+test "Forgejo host, numeric labels and new-side review positions" {
+    let r = Repo { name: "o/r", dir: ".", forgejo: "forge.example.test:8443" }
+    assert r.forge_error().is_empty()
+    for port in ["1", "65535"] {
+        let valid = r.clone()
+        valid.forgejo = "forge.example.test:$port"
+        assert valid.forge_error().is_empty()
+    }
+    for host in ["https://forge.example.test", "evil@forge.example.test", "forge.example.test/path", "forge.example.test:0", "forge.example.test:65536", "forge.example.test:invalid"] {
+        let bad = r.clone()
+        bad.forgejo = host.clone()
+        assert !bad.forge_error().is_empty()
+    }
+    let labels = parts_of(std.json.Value.parse(r#"[{"id":52,"name":"Question"}]"#) ?? std.json.Value.Null)
+    assert (try r.forge_label(labels, "question")) is .Ok(id) && id == 52
+    assert (try r.forge_label(labels, "unknown")) is .Err(_)
+    let draft = Draft { id: "a", repo: r.name.clone(), number: 8, kind: "review", rev: "abc", notes: [Note { file: "x", line: 7, body: "why?" }] }
+    let call = std.json.Value.parse(draft.forge_review()) ?? std.json.Value.Null
+    let comments = parts_of(dig(call, ["comments"]))
+    assert text_at(call, ["commit_id"]) == "abc" && comments.len() == 1
+    assert number_at(comments[0], ["new_position"]) == 7 && text_at(comments[0], ["path"]) == "x"
+    assert pull_in("https://forge.example.test/o/r/pulls/8") == 8
+    assert pull_in("https://github.com/o/r/pull/8") == 8
+}

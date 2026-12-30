@@ -24,7 +24,7 @@ keep() { # The first original only: a second install must not keep ours.
 mkdir -p "$bin"
 keep code-index
 # `agent` is already the name of Cursor's program.
-for pair in code-index:code-index flywheel:flywheel checkout:checkout agent:code-agent desk:desk microvm:microvm e2b:e2b; do
+for pair in code-index:code-index flywheel:flywheel checkout:checkout agent:code-agent desk:desk microvm:microvm e2b:e2b issues:issues durable-js:durable-js abhost:abhost-client; do
   dir=${pair%%:*}
   [ -d "$here/$dir" ] || continue
   if [ -x "$here/$dir/build.sh" ]; then

@@ -1,0 +1,140 @@
+namespace agent
+
+// `code_grep`, which is omp's `grep`: pages of 20 files, a few lines of each,
+// lines around each with `grep.contextBefore` and `grep.contextAfter`, and in
+// the hashline edit mode under `[PATH#TAG]` with the lines counting as seen.
+
+priv const PAGE: u64 = 20
+
+@derive(std.Json)
+priv struct Grep { pattern: str, regex: bool = false, path: str = "", case: bool = true, i: bool = false, skip: u64 = 0, gitignore: bool = true }
+
+priv struct FileHits { path: str, lines: Vec<u64>, texts: Vec<str> }
+
+/// A pattern that means exactly these characters.
+pub fn exactly(text: str) -> str {
+    let out: str = ""
+    for k in 0..text.len() {
+        let b = text.byte(k)
+        let end = k + 1
+        if b == 92 || b == 46 || b == 43 || b == 42 || b == 63 || b == 40 || b == 41 || b == 124 || b == 91 || b == 93 || b == 123 || b == 125 || b == 94 || b == 36 { out.push("\\") }
+        if std.text.is_char_boundary(text, k) {
+            while end < text.len() && !std.text.is_char_boundary(text, end) { end += 1 }
+            out.push(text[k..end])
+        }
+    }
+    out
+}
+
+/// The lines that match, each as `PATH:LINE:TEXT`.
+priv fn Shop.matching(s: Shop, a: Grep, path: str, regex: bool, any_case: bool) -> str needs { Machine } fails { Failed } {
+    if a.gitignore {
+        let words: Vec<str> = ["grep", "--limit", "2000"]
+        if regex || any_case { words.push("--regex") }
+        if !path.is_empty() { words.push("--path"); words.push(path.clone()) }
+        words.push("--")
+        let wanted = if regex { a.pattern.clone() } else if any_case { exactly(a.pattern) } else { a.pattern.clone() }
+        words.push(if any_case { "(?i)$wanted" } else { wanted.clone() })
+        return s.index(words)?
+    }
+    // The index holds no ignored files, so the system's grep reads them.
+    let words: Vec<str> = ["/usr/bin/grep", "-rnIH", "--exclude-dir=.git", if regex { "-E" } else { "-F" }]
+    if any_case { words.push("-i") }
+    words.push("-e")
+    words.push(a.pattern.clone())
+    words.push(if path.is_empty() { "." } else { path.clone() })
+    let ran = s.run(words, 60)?
+    if ran.code > 1 { fail Failed { why: clip(std.text.trim(ran.text), 500) } }
+    std.text.join([if l.starts_with("./") { l[2..l.len()].clone() } else { l.clone() } for l in std.text.lines(ran.text)], "\n")
+}
+
+pub fn Shop.grep(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<Grep>("code_grep", input)?
+    if std.text.trim(a.pattern).is_empty() { fail Failed { why: "grep needs a pattern" } }
+    let any_case = a.i || !a.case
+    let places: Vec<str> = []
+    for p in std.text.split(a.path, ";") { let t = std.text.trim(p); if !t.is_empty() { places.push(t) } }
+    if places.is_empty() { places.push("") }
+    let missing: Vec<str> = []
+    for one in places {
+        if one.is_empty() || one.contains("*") || one.contains("?") || one.contains("{") || one.contains("[") || one.contains("://") { continue }
+        if s.run(["/bin/test", "-e", one.clone()], 10)?.code != 0 && s.run(["/bin/test", "-e", picked(one).path], 10)?.code != 0 { missing.push(one.clone()) }
+    }
+    if !missing.is_empty() {
+        let hint = if places.len() == 1 { "" } else if missing.len() == places.len() { "; list each target in the semicolon-delimited `path`" } else { " (`path` list entries must each exist relative to cwd)" }
+        fail Failed { why: "Path not found: ${std.text.join(missing, ", ")}$hint" }
+    }
+    let found: Vec<FileHits> = []
+    let at_most = false
+    let odd: str = ""
+    for one in places {
+        // `file:50-100` searches those lines of the one file.
+        let p = Selected { path: one.clone(), ranges: [] }
+        if !one.is_empty() && s.run(["/bin/test", "-e", one.clone()], 10)?.code != 0 { p = picked(one) }
+        let path = p.path.clone()
+        let out: str = match (try s.matching(a, path, a.regex, any_case)) {
+            .Ok(t) => t.clone(),
+            // A pattern neither engine takes is searched for as it is written.
+            .Err(e) => {
+                if !a.regex || a.gitignore && !e.why.contains("invalid pattern") { fail e }
+                odd = "[`${a.pattern}` is not a valid pattern; searched for it literally]\n"
+                s.matching(a, path, false, any_case)?
+            },
+        }
+        let n: u64 = 0
+        for line in std.text.lines(out) {
+            let first = std.text.find(line, ":") ?? continue
+            let second: Option<u64> = place(line, ":", first + 1)
+            let at = second ?? continue
+            let row = std.num.parse_u64(line[first + 1..at]) ?? continue
+            let file = line[0..first].clone()
+            let wanted = p.ranges.is_empty()
+            for r in p.ranges { if row >= r.0 && (row <= r.1 || r.1 == 0) { wanted = true } }
+            if !wanted { continue }
+            n += 1
+            if found.is_empty() || found[found.len() - 1].path != file { found.push(FileHits { path: file, lines: [], texts: [] }) }
+            let k = found.len() - 1
+            found[k].lines.push(row)
+            found[k].texts.push(line[at + 1..line.len()].clone())
+        }
+        if n >= 2000 { at_most = true }
+    }
+    if found.is_empty() { return "${odd}No matches." }
+    if a.skip >= found.len() && found.len() > 1 { return "No more results (${found.len()} files total; skip=${a.skip} is past the end)" }
+    let before = knob_number(s.root, "grep", "contextBefore", 0.0).to_u64()
+    let after = knob_number(s.root, "grep", "contextAfter", 0.0).to_u64()
+    let hashed = s.edit_mode() == "hashline"
+    let from = if found.len() > 1 { a.skip } else { 0 }
+    let to = std.num.min(from + PAGE, found.len())
+    let most: u64 = if found.len() == 1 { 50 } else { 10 }
+    let out: str = odd.clone()
+    for f in found[from..to] {
+        let shown = std.num.min(f.lines.len(), most)
+        // The file itself is read only where its lines around or its tag are wanted.
+        let text: str = ""
+        if before > 0 || after > 0 || hashed { if (try s.text_of(f.path)) is .Ok(t) { text = t.clone() } }
+        let all = std.text.lines(text)
+        if hashed && !text.is_empty() { out.push("[${f.path}#${file_tag(text)}]\n") }
+        let done: u64 = 0
+        for k in 0..shown {
+            let n = f.lines[k]
+            let first = if before < n { n - before } else { 1 }
+            let last = std.num.max(std.num.min(n + after, all.len()), n)
+            if done > 0 && std.num.max(first, done + 1) > done + 1 && (before > 0 || after > 0) { out.push("--\n") }
+            let row = std.num.max(first, done + 1)
+            while row <= last {
+                let matched = false
+                for x in f.lines { if x == row { matched = true } }
+                let words = if row == n { narrow(f.texts[k], 512) } else if row <= all.len() { narrow(all[row - 1], 512) } else { "" }
+                out.push(if hashed { "${if matched { "*" } else { " " }}$row:$words\n" } else if matched { "${f.path}:$row:$words\n" } else { "${f.path}-$row-$words\n" })
+                row += 1
+            }
+            if hashed && !text.is_empty() && last >= std.num.max(first, done + 1) { s.saw(f.path, text, std.num.max(first, done + 1), last) }
+            done = std.num.max(done, last)
+        }
+        if f.lines.len() > shown { out.push("[${f.lines.len() - shown} more matches in ${f.path}]\n") }
+    }
+    if to < found.len() { out.push("[${found.len() - to} more files; use skip=$to for the next page]\n") }
+    if at_most { out.push("[stopped at 2000 matches; narrow the pattern or the path]\n") }
+    clip(out, 51_200)
+}

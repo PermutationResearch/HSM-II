@@ -1,0 +1,507 @@
+namespace checkout
+
+// `checkout config`, which reads and writes settings by key, as `ovnfs config`
+// does. The files are YAML, of which these few shapes are used: `key: value`,
+// a list, one level of maps under `env:` and `cache:`, and the `rules: |`
+// block. Editing works on the lines, so that comments stay.
+
+/// The keys that set the server and the places. They go to the user's
+/// settings file; every other key goes to an `.o2/ovnfs.yml`.
+priv const DAEMON_KEYS: [str; 21] = ["smb_write_cache", "state", "mount", "proto", "memory", "write_memory", "fsync", "blob_cache", "atime", "allow_other", "nfs_io_size", "nfs_nointr", "nfs_xattrs", "git_remotes", "git_hooks", "local", "stale_purge", "idle_exit", "apply", "rm_guard", "sticky_snapshots"]
+
+/// The exit codes of `git config`, which `ovnfs config` follows.
+priv const UNSET_GET: u8 = 1
+priv const UNSET_UNSET: u8 = 5
+
+/// Where a key sits: the file's top level, or below `env:` or `cache: ROOT:`.
+priv struct CfgKey {
+    pub section: str
+    pub root: str
+    pub leaf: str
+}
+
+pub fn daemon_key(key: str) -> bool {
+    for k in DAEMON_KEYS { if k == key { return true } }
+    false
+}
+
+priv fn one_of(word: str, among: Vec<str>) -> bool { among.contains(word) }
+
+priv fn cfg_key(key: str) -> CfgKey fails { Refused } {
+    if key == "rules" || daemon_key(key) { return CfgKey { section: "", root: "", leaf: key.clone() } }
+    if key == "env.image" || key == "env.setup" { return CfgKey { section: "env", root: "", leaf: key[4..key.len()].clone() } }
+    for leaf in ["rebuild", "key"] {
+        // A root may hold dots itself: `cache.web/.next.key`.
+        if key.starts_with("cache.") && key.ends_with(".$leaf") && key.len() > 7 + leaf.len() {
+            return CfgKey { section: "cache", root: cfg_root(key[6..key.len() - leaf.len() - 1].clone()), leaf: leaf.clone() }
+        }
+    }
+    fail Refused { why: "unknown key: $key", exit: 2 }
+}
+
+/// A cache root however it is spelled: `./web/dist/` is `web/dist`.
+priv fn cfg_root(root: str) -> str {
+    let r = std.text.trim_matches(root, "/")
+    while r.starts_with("./") { r = r[2..r.len()].clone() }
+    r
+}
+
+priv fn cfg_many(key: CfgKey) -> bool { key.leaf == "rules" || key.leaf == "setup" || key.leaf == "key" }
+
+priv fn indent_of(line: str) -> u64 {
+    let n: u64 = 0
+    let b: [u8] = line
+    while n < b.len() && (b[n] == ' ' || b[n] == '\t') { n += 1 }
+    n
+}
+
+priv fn cfg_blank(line: str) -> bool {
+    let t = std.text.trim(line)
+    t.is_empty() || t.starts_with("#")
+}
+
+/// The line past the block that line `at` opens: what is indented deeper.
+/// Blank lines and comments belong to it only if it goes on after them.
+priv fn block_end(lines: Vec<str>, at: u64, upto: u64) -> u64 {
+    let end = at + 1
+    let k = at + 1
+    while k < upto {
+        if !cfg_blank(lines[k]) {
+            if indent_of(lines[k]) <= indent_of(lines[at]) { break }
+            end = k + 1
+        }
+        k += 1
+    }
+    end
+}
+
+/// `name: rest` of one line, or nothing.
+priv fn cfg_pair(line: str) -> Option<(str, str)> {
+    let t = std.text.trim(line)
+    if t.is_empty() || t.starts_with("#") || t.starts_with("- ") { return .None }
+    let parts = std.text.split(t, ":")
+    if parts.len() < 2 { return .None }
+    .Some((cfg_scalar(parts[0]), std.text.trim(t[parts[0].len() + 1..t.len()])))
+}
+
+/// A value as written, without its quotes and comment.
+priv fn cfg_scalar(text: str) -> str {
+    let t = std.text.trim(text)
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) {
+        if t.starts_with("\"") {
+            let got = try std.json.decode<str>(t)
+            if got is .Ok(found) { return found.clone() }
+        }
+        return t[1..t.len() - 1].clone()
+    }
+    std.text.trim(std.text.split(t, " #")[0])
+}
+
+/// The items of `[a, b]` or of `{k: v, l: w}`, cut at the commas outside
+/// brackets and quotes.
+priv fn flow_items(text: str) -> Vec<str> {
+    let t = std.text.trim(text)
+    let out: Vec<str> = []
+    if t.len() < 2 { return out }
+    let inner: [u8] = t[1..t.len() - 1]
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let from: u64 = 0
+    let body = t[1..t.len() - 1].clone()
+    for k in 0..inner.len() {
+        let b = inner[k]
+        if quote != 0 { if b == quote { quote = 0 } }
+        else if b == '"' || b == '\'' { quote = b }
+        else if b == '[' || b == '{' { depth += 1 }
+        else if (b == ']' || b == '}') && depth > 0 { depth -= 1 }
+        else if b == ',' && depth == 0 {
+            out.push(std.text.trim(body[from..k]))
+            from = k + 1
+        }
+    }
+    let last = std.text.trim(body[from..body.len()])
+    if !last.is_empty() { out.push(last) }
+    out
+}
+
+/// The lines of the block under the key that line `at` holds, with the
+/// block's own indent taken off.
+priv fn block_text(lines: Vec<str>, at: u64, upto: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let cut: u64 = 0
+    for k in at + 1..block_end(lines, at, upto) {
+        if cut == 0 && !std.text.trim(lines[k]).is_empty() { cut = indent_of(lines[k]) }
+        out.push(if lines[k].len() >= cut { lines[k][cut..lines[k].len()].clone() } else { "" })
+    }
+    out
+}
+
+/// The values the key on line `at` has.
+priv fn values_at(lines: Vec<str>, at: u64, upto: u64, key: CfgKey) -> Vec<str> {
+    let rest = match cfg_pair(lines[at]) { .Some(p) => p.1.clone(), .None => "" }
+    if rest.starts_with("[") { return [cfg_scalar(v) for v in flow_items(rest)] }
+    if key.leaf == "rules" {
+        if !rest.is_empty() && !rest.starts_with("|") { return [cfg_scalar(rest)] }
+        return [std.text.trim(l) for l in block_text(lines, at, upto) if !cfg_blank(l)]
+    }
+    if !rest.is_empty() && !rest.starts_with("#") { return [cfg_scalar(rest)] }
+    [cfg_scalar(std.text.trim(l)[2..std.text.trim(l).len()]) for l in block_text(lines, at, upto) if std.text.trim(l).starts_with("- ")]
+}
+
+/// The line among the children of a block that names `name`. Children are the
+/// lines at the smallest indent in `from..upto`.
+priv fn child_named(lines: Vec<str>, from: u64, upto: u64, name: str, root: bool) -> Option<u64> {
+    let at: Option<u64> = .None
+    let level: Option<u64> = .None
+    for k in from..upto {
+        if cfg_blank(lines[k]) { continue }
+        let depth = indent_of(lines[k])
+        if level is .None { level = .Some(depth) }
+        if level is .Some(l) && depth != l { continue }
+        if cfg_pair(lines[k]) is .Some(p) {
+            if p.0 == name || (root && cfg_root(p.0) == name) { at = .Some(k) }
+        }
+    }
+    at
+}
+
+/// The line that holds `key`, and the end of the block it is in.
+priv fn find_key(lines: Vec<str>, key: CfgKey) -> Option<(u64, u64)> {
+    let n = lines.len()
+    if key.section.is_empty() {
+        let at = child_named(lines, 0, n, key.leaf, false)?
+        return .Some((at, n))
+    }
+    let section = child_named(lines, 0, n, key.section, false)?
+    let end = block_end(lines, section, n)
+    if key.root.is_empty() {
+        let at = child_named(lines, section + 1, end, key.leaf, false)?
+        return .Some((at, end))
+    }
+    let root = child_named(lines, section + 1, end, key.root, true)?
+    let within = block_end(lines, root, end)
+    let at = child_named(lines, root + 1, within, key.leaf, false)?
+    .Some((at, within))
+}
+
+/// `{rebuild: X, key: [a]}` written as lines of their own, so that one field
+/// can be edited like any other.
+priv fn open_up(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let level: str = ""
+    for line in lines {
+        let pair = cfg_pair(line)
+        if pair is .Some(p) && p.1.starts_with("{") && p.1.ends_with("}") && indent_of(line) > 0 {
+            let lead = line[0..indent_of(line)].clone()
+            out.push("$lead${std.text.trim(std.text.split(line, ":")[0])}:")
+            for item in flow_items(p.1) { out.push("$lead  $item") }
+        } else { out.push(line.clone()) }
+    }
+    out
+}
+
+/// What a file says a key is, or nothing if it does not set it.
+priv fn cfg_get(lines: Vec<str>, key: CfgKey) -> Option<Vec<str>> {
+    let open = open_up(lines)
+    let found = find_key(open, key)?
+    .Some(values_at(open, found.0, found.1, key))
+}
+
+priv fn cfg_written(value: str) -> str {
+    let plain = !value.is_empty() && std.text.trim(value) == value && !value.contains(": ") && !value.contains(" #")
+    for lead in ["\"", "'", "[", "{", "&", "*", "|", ">", "%", "@", "`", "- ", "#", "!", "?"] { if value.starts_with(lead) { plain = false } }
+    if plain { value.clone() } else { std.json.encode(value) }
+}
+
+/// The lines that set `key` to `values`, indented by `lead`.
+priv fn cfg_lines(key: CfgKey, values: Vec<str>, lead: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if key.leaf == "rules" {
+        out.push("${lead}rules: |")
+        for v in values { out.push("$lead  $v") }
+    } else if cfg_many(key) {
+        out.push("$lead${key.leaf}:")
+        for v in values { out.push("$lead  - ${cfg_written(v)}") }
+    } else {
+        out.push("$lead${key.leaf}: ${cfg_written(values[0])}")
+    }
+    out
+}
+
+priv fn splice(lines: Vec<str>, from: u64, upto: u64, put: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in 0..from { out.push(lines[k].clone()) }
+    for l in put { out.push(l.clone()) }
+    for k in upto..lines.len() { out.push(lines[k].clone()) }
+    out
+}
+
+/// The indent of the children of the block at `at`, or two deeper.
+priv fn child_lead(lines: Vec<str>, at: u64) -> str {
+    for k in at + 1..block_end(lines, at, lines.len()) {
+        if !cfg_blank(lines[k]) { return lines[k][0..indent_of(lines[k])].clone() }
+    }
+    "${lines[at][0..indent_of(lines[at])]}  "
+}
+
+priv fn cfg_set(given: Vec<str>, key: CfgKey, values: Vec<str>) -> Vec<str> {
+    let lines = open_up(given)
+    if find_key(lines, key) is .Some(found) {
+        let lead = lines[found.0][0..indent_of(lines[found.0])].clone()
+        return splice(lines, found.0, block_end(lines, found.0, found.1), cfg_lines(key, values, lead))
+    }
+    let n = lines.len()
+    if key.section.is_empty() { return splice(lines, n, n, cfg_lines(key, values, "")) }
+    let section: u64 = match child_named(lines, 0, n, key.section, false) {
+        .Some(at) => at,
+        .None => {
+            lines.push("${key.section}:")
+            n
+        },
+    }
+    let lead = child_lead(lines, section)
+    let end = block_end(lines, section, lines.len())
+    if key.root.is_empty() { return splice(lines, end, end, cfg_lines(key, values, lead)) }
+    let root: u64 = match child_named(lines, section + 1, end, key.root, true) {
+        .Some(at) => at,
+        .None => {
+            lines = splice(lines, end, end, ["$lead${cfg_written(key.root)}:"])
+            end
+        },
+    }
+    let within = block_end(lines, root, lines.len())
+    let inner = child_lead(lines, root)
+    splice(lines, within, within, cfg_lines(key, values, inner))
+}
+
+/// Takes `key` out, with the sections that leaves empty.
+priv fn cfg_unset(given: Vec<str>, key: CfgKey) -> Option<Vec<str>> {
+    let lines = open_up(given)
+    let found = find_key(lines, key)?
+    let out = splice(lines, found.0, block_end(lines, found.0, found.1), [])
+    if !key.section.is_empty() {
+        if !key.root.is_empty() {
+            if child_named(out, 0, out.len(), key.section, false) is .Some(section) {
+                if child_named(out, section + 1, block_end(out, section, out.len()), key.root, true) is .Some(root) {
+                    if block_end(out, root, out.len()) == root + 1 { out = splice(out, root, root + 1, []) }
+                }
+            }
+        }
+        if child_named(out, 0, out.len(), key.section, false) is .Some(section) {
+            if block_end(out, section, out.len()) == section + 1 { out = splice(out, section, section + 1, []) }
+        }
+    }
+    .Some(out)
+}
+
+/// Every setting a file holds, as `(key, value)`, a list one value a line.
+priv fn cfg_all(given: Vec<str>) -> Vec<(str, str)> fails { Refused } {
+    let lines = open_up(given)
+    let out: Vec<(str, str)> = []
+    let keys: Vec<str> = []
+    let section: str = ""
+    let root: str = ""
+    let level: u64 = 0
+    let inside: u64 = 0
+    for k in 0..lines.len() {
+        // What is inside a block scalar or a list is not a key.
+        if k < inside || cfg_blank(lines[k]) { continue }
+        let depth = indent_of(lines[k])
+        let pair: (str, str) = match cfg_pair(lines[k]) { .Some(p) => (p.0.clone(), p.1.clone()), .None => continue }
+        if depth == 0 {
+            section = ""
+            root = ""
+            if pair.0 == "env" || pair.0 == "cache" { section = pair.0.clone(); continue }
+            keys.push(pair.0.clone())
+        } else if section == "env" {
+            keys.push("env.${pair.0}")
+        } else if section == "cache" {
+            if root.is_empty() || depth <= level {
+                root = pair.0.clone()
+                level = depth
+                continue
+            }
+            keys.push("cache.$root.${pair.0}")
+        } else { continue }
+        inside = block_end(lines, k, lines.len())
+    }
+    for name in keys {
+        let key = cfg_key(name)?
+        for v in cfg_get(given, key) ?? [] { out.push((name.clone(), v.clone())) }
+    }
+    out
+}
+
+priv struct CfgFile {
+    pub path: str
+    pub lines: Vec<str>
+}
+
+priv fn cfg_read(path: str) -> CfgFile needs { Disk } fails { Refused } {
+    let lines: Vec<str> = []
+    if kind_of(path) is .Some(_) {
+        lines = [l.clone() for l in std.text.split(read(path)?, "\n")]
+        if !lines.is_empty() && lines[lines.len() - 1].is_empty() { let _ = try lines.pop() }
+    }
+    CfgFile { path: path.clone(), lines }
+}
+
+priv fn cfg_save(path: str, lines: Vec<str>) needs { Disk } fails { Refused } {
+    folder(std.path.parent(path) ?? ".")?
+    write(path, if lines.is_empty() { "" } else { "${std.text.join(lines, "\n")}\n" })?
+}
+
+/// The `.o2/ovnfs.yml` of the repository this folder is in, else of the folder.
+priv fn local_file(key: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let here = std.sys.Fs.resolve(".")?
+    let top = match ask(here, ["rev-parse", "--show-toplevel"])? { .Some(t) => std.text.trim(t), .None => here.clone() }
+    // Where `.checkout-rules` is, the rules are read from it and not from the other.
+    let own = std.path.join(top, ".checkout-rules")
+    if key == "rules" && kind_of(own) is .Some(_) { own } else { std.path.join(top, ".o2/ovnfs.yml") }
+}
+
+priv fn global_file(key: str) -> str needs { Disk } fails { Refused } {
+    let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
+    if !daemon_key(key) { return std.path.join(home, ".o2/ovnfs.yml") }
+    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    std.path.join(base, "checkouts/settings")
+}
+
+/// `.checkout-rules` is one rule a line, with no `rules:` above them.
+priv fn plain_rules(path: str) -> bool { path.ends_with("/.checkout-rules") }
+
+priv fn cfg_values_in(file: CfgFile, key: CfgKey) -> Option<Vec<str>> {
+    if plain_rules(file.path) {
+        let found = [std.text.trim(l) for l in file.lines if !cfg_blank(l) && !std.text.trim(l).starts_with("open:")]
+        return if found.is_empty() { .None } else { .Some(found) }
+    }
+    cfg_get(file.lines, key)
+}
+
+/// Refuses a value that would make the file one that does not load.
+priv fn cfg_check(name: str, values: Vec<str>) fails { Refused } {
+    let one = !values.is_empty() && values.len() == 1
+    if name == "rules" {
+        for v in values { check_rule(v)? }
+        return
+    }
+    let key = cfg_key(name)?
+    if !cfg_many(key) && !one { fail Refused { why: "$name takes one value", exit: 2 } }
+    if one_of(name, ["fsync", "atime", "allow_other", "nfs_nointr", "nfs_xattrs", "git_remotes", "git_hooks", "sticky_snapshots", "smb_write_cache"]) && values[0] != "true" && values[0] != "false" {
+        fail Refused { why: "$name is true or false", exit: 2 }
+    }
+    if one_of(name, ["memory", "write_memory", "blob_cache", "nfs_io_size"]) { let _ = size_of(values[0])? }
+    if (name == "stale_purge" || name == "idle_exit") && values[0] != "0" { let _ = duration(values[0])? }
+    if name == "proto" && !one_of(values[0], ["nfs", "fuse", "smb"]) { fail Refused { why: "proto is nfs, fuse or smb", exit: 2 } }
+    if name == "apply" && values[0] != "merge" && values[0] != "atomic" { fail Refused { why: "apply is merge or atomic", exit: 2 } }
+    if name == "rm_guard" && values[0] != "changes" && values[0] != "commits" { fail Refused { why: "rm_guard is changes or commits", exit: 2 } }
+    if name == "local" && values[0] != "virtual" && values[0] != "frozen" { fail Refused { why: "local is virtual or frozen", exit: 2 } }
+    if (name == "state" || name == "mount") && !values[0].starts_with("/") && !values[0].starts_with("~/") {
+        fail Refused { why: "$name needs a full path, or one starting with ~/", exit: 2 }
+    }
+}
+
+@derive(std.Json)
+priv struct CfgRow { file: str, key: str, value: str }
+
+pub struct ConfigAsked {
+    pub action: str
+    pub words: Vec<str>
+    pub local: bool
+    pub global: bool
+    pub show_origin: bool
+    pub append: bool
+}
+
+priv fn cfg_show(rows: Vec<CfgRow>, with_key: bool, origin: bool, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json { say(std.json.encode(rows))?; return }
+    for r in rows {
+        let body = if with_key { "${r.key}=${r.value}" } else { r.value.clone() }
+        say(if origin { "${r.file}\t$body" } else { body })?
+    }
+}
+
+/// `checkout config`. Gives the exit code `git config` would.
+pub fn config(a: ConfigAsked, json: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    if a.local && a.global { fail Refused { why: "--local or --global, not both", exit: 2 } }
+    let key_given = if a.words.is_empty() { "" } else { a.words[0].clone() }
+    match a.action {
+        "list" => {
+            let rows: Vec<CfgRow> = []
+            let files: Vec<str> = []
+            if !a.global { files.push(local_file("")?) }
+            if !a.local {
+                files.push(global_file("rules")?)
+                files.push(global_file("memory")?)
+            }
+            if !a.global { let own = local_file("rules")?; if plain_rules(own) { files.push(own) } }
+            for path in files {
+                let file = cfg_read(path)?
+                if plain_rules(path) {
+                    for v in cfg_values_in(file, cfg_key("rules")?) ?? [] { rows.push(CfgRow { file: path.clone(), key: "rules", value: v.clone() }) }
+                } else {
+                    for found in cfg_all(file.lines)? { rows.push(CfgRow { file: path.clone(), key: found.0.clone(), value: found.1.clone() }) }
+                }
+            }
+            cfg_show(rows, true, a.show_origin, json)?
+        },
+        "get" => {
+            if a.words.len() != 1 { fail Refused { why: "checkout config get KEY", exit: 2 } }
+            let key = cfg_key(key_given)?
+            let paths: Vec<str> = []
+            // A daemon's setting is the user's alone; rules add up over both
+            // files; the rest come from the first file that has them.
+            if !a.global && !daemon_key(key_given) { paths.push(local_file(key_given)?) }
+            if !a.local { paths.push(global_file(key_given)?) }
+            let rows: Vec<CfgRow> = []
+            for path in paths {
+                for v in cfg_values_in(cfg_read(path)?, key) ?? [] { rows.push(CfgRow { file: path.clone(), key: key_given.clone(), value: v.clone() }) }
+                if !rows.is_empty() && key_given != "rules" { break }
+            }
+            if rows.is_empty() { return UNSET_GET }
+            cfg_show(rows, false, a.show_origin, json)?
+        },
+        "set" | "unset" => {
+            if a.words.is_empty() { fail Refused { why: "checkout config ${a.action} KEY", exit: 2 } }
+            let key = cfg_key(key_given)?
+            let global = a.global || daemon_key(key_given)
+            if a.local && global { fail Refused { why: "$key_given is a setting of the server, kept in the user's file", exit: 2 } }
+            let path = if global { global_file(key_given)? } else { local_file(key_given)? }
+            let file = cfg_read(path)?
+            if a.action == "unset" {
+                if a.words.len() != 1 { fail Refused { why: "checkout config unset KEY", exit: 2 } }
+                if cfg_values_in(file, key) is .None { return UNSET_UNSET }
+                if plain_rules(path) { cfg_save(path, [l.clone() for l in file.lines if cfg_blank(l) || std.text.trim(l).starts_with("open:")])? }
+                else { cfg_save(path, cfg_unset(file.lines, key) ?? file.lines.clone())? }
+                return 0
+            }
+            let values = [a.words[k].clone() for k in 1..a.words.len()]
+            if values.is_empty() { fail Refused { why: "checkout config set $key_given VALUE", exit: 2 } }
+            cfg_check(key_given, values)?
+            if a.append && !cfg_many(key) { fail Refused { why: "$key_given takes one value, so there is nothing to append to", exit: 2 } }
+            if plain_rules(path) {
+                let kept = if a.append { file.lines.clone() } else { [l.clone() for l in file.lines if cfg_blank(l) || std.text.trim(l).starts_with("open:")] }
+                for v in values { kept.push(v.clone()) }
+                cfg_save(path, kept)?
+                return 0
+            }
+            let all: Vec<str> = if a.append { cfg_get(file.lines, key) ?? [] } else { [] }
+            for v in values { all.push(v.clone()) }
+            cfg_save(path, cfg_set(file.lines, key, all))?
+        },
+        "edit" => {
+            let path = if a.global { global_file("rules")? } else { local_file("")? }
+            folder(std.path.parent(path) ?? ".")?
+            let editor = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? "vi"
+            let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+            defer { let _ = try std.sys.Signals.close(move watch) }
+            // Through a shell: `EDITOR` may carry its own arguments.
+            let code = attend(["sh", "-c", "$editor \"$$0\"", path.clone()], ".", watch)?
+            if code != 0 { fail Refused { why: "$editor did not end well", exit: 1 } }
+            let file = cfg_read(path)?
+            for found in cfg_all(file.lines)? { if found.0 == "rules" { check_rule(found.1)? } }
+        },
+        _ => fail Refused { why: "checkout config get|set|unset|list|edit", exit: 2 },
+    }
+    0
+}

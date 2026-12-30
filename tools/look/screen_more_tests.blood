@@ -1,0 +1,11 @@
+namespace look
+
+test "display lists, zoom limits and pointer grab" {
+    assert screen_displays("HDMI-1\nDP-2\n") == ["HDMI-1", "DP-2"]
+    let view = screen_zoom(ScreenView {}, 50)
+    assert view.zoom == 150
+    assert screen_zoom(view, 1000).zoom == 400
+    assert screen_grab_key(ScreenView {}).grab
+    let (x, y) = screen_map(ScreenView {}, 10, 5, (80, 24), (800, 480))
+    assert x < 800 && y < 480
+}

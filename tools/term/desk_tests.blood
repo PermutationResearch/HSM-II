@@ -17,11 +17,11 @@ priv fn dt_model(open: bool) -> BtWinModel {
 
 test "the panel takes its room from the panes, and never more than half" {
     let m = dt_model(true)
-    assert bt_ws_bounds(dt_model(false)).w == 1200.0 - BT_DIVIDER_PT * 2.0
-    assert bt_ws_bounds(m).w == 1200.0 - BT_DESK_W_PT - BT_DIVIDER_PT * 2.0
+    assert bt_ws_bounds(dt_model(false)).w == 1200.0 - 8.0f32 * 2.0
+    assert bt_ws_bounds(m).w == 1200.0 - BT_DESK_W_PT - 8.0f32 * 2.0
     assert bt_over_desk(m, 1100.0, 300.0) && !bt_over_desk(m, 100.0, 300.0) && !bt_over_desk(m, 1100.0, 5.0)
     m.win_w = 500.0
-    assert bt_ws_bounds(m).w == 250.0 - BT_DIVIDER_PT * 2.0
+    assert bt_ws_bounds(m).w == 250.0 - 8.0f32 * 2.0
 }
 
 test "clicks and typing in the panel reach desk" {
@@ -49,7 +49,7 @@ test "clicks and typing in the panel reach desk" {
 }
 
 test "the words of a command stay apart" {
-    assert bt_command_line(["code-agent", "it's $$(touch x)"]) == "exec /bin/zsh -l -c '\"$$0\" \"$$@\"; exec /bin/zsh -l' 'code-agent' 'it'\\''s $$(touch x)'"
+    assert bt_command_line(["code-agent", "it's $$(touch x)"]) == "exec /bin/sh -c ${desk.quoted(BT_LOGIN)} ${desk.quoted("\"$$0\" \"$$@\"; exec \"$$HSM_LOGIN_SHELL\" -l")} 'code-agent' 'it'\\''s $$(touch x)'"
 }
 
 test "a panel nobody looks at stops reading, once it has read and what it reads has ended" {
@@ -60,4 +60,21 @@ test "a panel nobody looks at stops reading, once it has read and what it reads 
     assert bt_desk_rests(m, false) && !bt_desk_rests(m, true)
     m.is_focused = true
     assert !bt_desk_rests(m, false)
+}
+
+test "the browser takes half the window, in place of the panel, and leaves the panes their size" {
+    let m = dt_model(true)
+    let beside_panel = bt_ws_bounds(m)
+    m.desk_open = false
+    m.web_open = true
+    let panes = bt_ws_bounds(m)
+    let at = bt_web_spot(m)
+    assert panes.w < beside_panel.w && at.x > panes.x + panes.w
+    assert at.x + at.w <= m.win_w && at.y == panes.y && at.h == panes.h
+    // A click there is not for the panel.
+    assert !bt_over_desk(m, at.x + 5.0, at.y + 5.0)
+}
+
+test "a pane's program is started by a login shell, whatever the app's folder is called" {
+    assert bt_login_line(["/A b/look", "changes"]) == "exec /bin/sh -c ${desk.quoted(BT_LOGIN)} 'exec \"$$0\" \"$$@\"' '/A b/look' 'changes'"
 }

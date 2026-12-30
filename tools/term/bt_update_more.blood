@@ -1,0 +1,16 @@
+/// Release notes and automatic rollback after a failed update.
+namespace bterm
+
+priv fn bt_release_notes(log: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for line in std.text.lines(log) {
+        if n >= 20u64 { break }
+        if !line.trim().is_empty() { out.push("- ${line.trim()}\n"); n += 1u64 }
+    }
+    if out.is_empty() { "No release notes.\n" } else { out }
+}
+
+priv fn bt_update_should_rollback(ok: bool, before: str) -> bool {
+    !ok && !before.is_empty()
+}

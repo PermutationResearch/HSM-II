@@ -1,0 +1,58 @@
+/// CSS themes may set colours, fonts and chrome variables. A pane can follow
+/// its own omp profile without changing the window theme.
+namespace bterm
+
+priv fn bt_css_complete(source: str) -> bool {
+    let vars = bt_css_vars(source)
+    let bg = false
+    let fg = false
+    for (name, _) in vars {
+        if bt_css_name(name) == "background" { bg = true }
+        if bt_css_name(name) == "foreground" { fg = true }
+    }
+    bg && fg
+}
+
+priv fn bt_pane_theme_file(pane: str) -> str needs { std.sys.Env } {
+    std.path.join(bt_state_dir(), "pane-theme-$pane")
+}
+
+priv fn bt_pane_theme_set(pane: str, name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let made = try std.sys.Fs.make_dir_all(bt_state_dir())
+    if made is .Err(_) { return false }
+    let wrote = try std.sys.Fs.write(bt_pane_theme_file(pane), std.bytes.of_str("$name\n"))
+    wrote is .Ok(_)
+}
+
+priv fn bt_pane_theme_get(pane: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    std.text.trim(std.sys.Fs.read_text(bt_pane_theme_file(pane)) ?? "").clone()
+}
+
+/// Config changes invalidate pane colours. Check for edits to active
+/// overrides on the same timer as the window's omp theme.
+priv fn bt_apply_pane_themes(mut app: BtApp, poll: bool) needs { web.Web, std.sys.Env, std.sys.Fs } {
+    for wi in 0u64..app.wins.len() {
+        for pi in 0u64..app.wins[wi].model.panes.len() {
+            let pending = app.wins[wi].model.panes[pi].theme_pending
+            if !pending && (!poll || app.wins[wi].model.panes[pi].pane_theme.is_empty()) { continue }
+            let name = if pending {
+                let key = "${app.wins[wi].model.win_id}.${ly_pane_raw(app.wins[wi].model.panes[pi].id)}"
+                bt_pane_theme_get(key)
+            } else { app.wins[wi].model.panes[pi].pane_theme.clone() }
+            app.wins[wi].model.panes[pi].theme_pending = false
+            if name.is_empty() && app.wins[wi].model.panes[pi].pane_theme.is_empty() { continue }
+            let cfg = cfg_clone(app.cfg)
+            if !name.is_empty() {
+                cfg.theme = name.clone()
+                if name == "omp-auto" { cfg.theme_colors = bt_omp_theme(app.cfg_store.path, bt_omp_light()) }
+                else { bt_load_theme(mut cfg, app.cfg_store.path) }
+            }
+            if !pending && app.wins[wi].model.panes[pi].pane_sheet == cfg.theme_colors { continue }
+            app.wins[wi].model.panes[pi].pane_theme = name.clone()
+            app.wins[wi].model.panes[pi].pane_sheet = if name.is_empty() { "" } else { cfg.theme_colors.clone() }
+            let (theme, kind, _) = bt_resolve_active_theme(cfg, if name.is_empty() { app.theme_override } else { .None })
+            app.wins[wi].model.panes[pi].state.set_custom_theme(move theme, kind)
+            app.wins[wi].model.dirty = true
+        }
+    }
+}

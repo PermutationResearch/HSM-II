@@ -1,0 +1,242 @@
+namespace agent
+
+// Signing in with a plan or an account instead of a key. The vendor's own
+// program does it and keeps what it gets; none of it passes through here.
+
+priv fn omp_program() -> str needs { Machine } fails { Failed } {
+    if std.sys.Env.var_non_empty("OMP_BIN") is .Some(named) { return named }
+    if std.sys.which("omp", .AllowScripts) is .Some(found) { return found }
+    // A GUI launch can omit the user's local bin directory from PATH.
+    if std.sys.Env.var("HOME") is .Some(home) && home.starts_with("/") {
+        let local = std.path.join(home, ".local/bin/omp")
+        if (try std.sys.Fs.stat(local)) is .Ok(f) && f.kind is .File { return local }
+    }
+    fail Failed { why: "omp is not installed" }
+}
+
+/// How the program of `name` signs in and out, and tells who is signed in.
+priv fn sign_words(name: str, what: str) -> Option<Vec<str>> needs { Machine } fails { Failed } {
+    let out = what == "logout"
+    let status = what == "status"
+    if name == "claude" || name == "anthropic" {
+        let program = claude_program() ?? fail Failed { why: "Claude Code is not installed: https://claude.com/claude-code" }
+        return .Some([program, "auth", what.clone()])
+    }
+    if name == "codex" || name == "openai" || name == "openai-codex" {
+        let program = std.sys.which("codex", .AllowScripts) ?? fail Failed { why: "codex is not installed: https://developers.openai.com/codex" }
+        return .Some(if status { [program, "login", "status"] } else { [program, what.clone()] })
+    }
+    if name == "omp" || name.starts_with("omp:") {
+        if status { return .None }
+        if out { fail Failed { why: "omp signs out only from its own chat: start omp and type /logout" } }
+        if name == "omp" { return .Some([omp_program()?, "login"]) }
+        let provider = name[4..name.len()].clone()
+        if !skill_name(provider) { fail Failed { why: "say omp:PROVIDER, for example omp:anthropic" } }
+        return .Some([omp_program()?, "login", provider])
+    }
+    if name == "vertex" {
+        let program = std.sys.which("gcloud", .AllowScripts) ?? fail Failed { why: "gcloud is not installed" }
+        return .Some(if status { [program, "auth", "list"] } else if out { [program, "auth", "revoke"] } else { [program, "auth", "login"] })
+    }
+    if name == "bedrock" {
+        let program = std.sys.which("aws", .AllowScripts) ?? fail Failed { why: "aws is not installed" }
+        return .Some(if status { [program, "sts", "get-caller-identity"] } else { [program, "sso", what.clone()] })
+    }
+    .None
+}
+
+// Keep provider sessions separate from MCP sessions, including on the same URL.
+priv fn Provider.subscription_id(p: Provider) -> str {
+    let base = "provider:${p.name}:${p.url}"
+    if p.oauth_client.client_id.is_empty() { return base }
+    // A different issuer, client or scope needs its own consent.
+    "$base:${id_of("public-client", p.url, std.json.encode(p.oauth_client))}"
+}
+
+priv fn subscription_signed(p: Provider) -> bool needs { Machine } {
+    signed_in(p.subscription_id())
+}
+
+pub fn Provider.subscription(p: Provider, force: bool) -> str needs { Machine } fails { Failed } {
+    let key = renewed(p.subscription_id(), if force { std.i64.MAX } else { 60 })?
+    if key.is_empty() { fail Failed { why: "sign in first with agent login ${p.name}" } }
+    sound_key(key)?
+}
+
+/// A local readiness check. Never run a vendor CLI, request a token or
+/// reach a provider while somebody is filtering the list.
+struct LoginChoice { name: str, detail: str, available: bool = true, oauth: bool = false, active: bool = false }
+
+fn login_choices(what: str) -> Vec<LoginChoice> needs { Machine } fails { Failed } {
+    let choices: Vec<LoginChoice> = []
+    let providers = places()?
+    let disabled = scoped_list(own_part("disabledProviders")?)
+    let names: Vec<str> = ["claude", "codex", "openrouter", "vertex", "bedrock"]
+    if what == "login" { names.push("omp") }
+    for p in providers { if p.oauth && !names.contains(p.name) { names.push(p.name.clone()) } }
+    for name in names {
+        if switched_off(disabled, name) { continue }
+        let custom = false
+        for p in providers {
+            if !p.oauth || p.name != name { continue }
+            if !p.url.starts_with("https://") && !on_this_mac(p.url) {
+                choices.push(LoginChoice { name: name.clone(), detail: "OAuth needs HTTPS or loopback", available: false, oauth: true })
+                custom = true
+                break
+            }
+            let ready = subscription_signed(p)
+            let flow = if p.oauth_client.client_id.is_empty() { "OAuth discovery" } else { "OAuth public client" }
+            choices.push(LoginChoice { name: name.clone(), detail: "$flow · ${if ready { "session stored" } else { "browser sign-in" }}", active: ready, oauth: true })
+            custom = true
+            break
+        }
+        if custom { continue }
+        if name == "openrouter" {
+            choices.push(LoginChoice { name: name.clone(), detail: "OpenRouter · browser key" })
+            continue
+        }
+        let client: str = match name {
+            "claude" => "Anthropic · Claude Code",
+            "codex" => "OpenAI · Codex CLI",
+            "vertex" => "Google Cloud · gcloud",
+            "bedrock" => "AWS · SSO",
+            _ => "omp · choose a plan in omp",
+        }
+        let words = try sign_words(name, what)
+        let installed = false
+        if words is .Ok(.Some(w)) {
+            if (try std.sys.Fs.stat(w[0])) is .Ok(f) && f.kind is .File { installed = true }
+        }
+        let state = if installed { "installed" } else { "not installed" }
+        choices.push(LoginChoice { name: name.clone(), detail: "$client · $state", available: installed })
+    }
+    choices
+}
+
+priv fn sign_status(name: str, text: str, note: str) -> bool {
+    let data = std.json.Value.parse(text) ?? std.json.Value.Null
+    match name {
+        "claude" => dig(data, ["loggedIn"]).as_bool() ?? false,
+        "codex" => std.text.trim(text).starts_with("Logged in") || std.text.trim(note).starts_with("Logged in"),
+        "vertex" => !std.text.trim(text).is_empty() && !text.contains("No credentialed accounts") && !note.contains("No credentialed accounts"),
+        "bedrock" => !text_at(data, "Account").is_empty(),
+        _ => false,
+    }
+}
+
+priv const SIGNERS: str = "claude, codex, omp, omp:PROVIDER, openrouter, vertex or bedrock; for others, a provider's name and its key"
+
+/// `agent login` and `agent logout`.
+pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
+    if name.is_empty() {
+        if what == "logout" { fail Failed { why: "say of what: $SIGNERS" } }
+        if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) {
+            let choices = login_choices("login")?
+            let rows: Vec<str> = []
+            for choice in choices { rows.push("${plain(choice.name)}   ${choice.detail}") }
+            std.sys.Stdio.write_out("Sign in to a provider · number or name · Enter cancels\n")?
+            for k in 0..rows.len() { std.sys.Stdio.write_out("  ${k + 1}  ${rows[k]}\n")? }
+            std.sys.Stdio.write_out("› ")?
+            let input = std.bytes.Bytes.new()
+            let _ = std.sys.Stdio.read_in(mut input)?
+            let picked = std.text.trim(std.text.from_utf8_lossy(input.view_range(0, input.len())))
+            let n = std.num.parse_u64(picked) ?? 0
+            if n > 0 && n <= choices.len() { return vendor_sign("login", choices[n - 1].name)? }
+            if picked.is_empty() { return 0 }
+            let matching: Vec<str> = []
+            for k in 0..rows.len() {
+                if choices[k].name == picked { return vendor_sign("login", choices[k].name)? }
+                if std.text.lower(rows[k]).contains(std.text.lower(picked)) { matching.push(choices[k].name.clone()) }
+            }
+            if matching.len() > 1 { fail Failed { why: "more than one provider matches; enter its full name" } }
+            return vendor_sign("login", if matching.len() == 1 { matching[0].clone() } else { picked.clone() })?
+        }
+        for n in ["claude", "codex", "vertex", "bedrock"] {
+            let words = try sign_words(n, "status")
+            if words is .Ok(.Some(w)) {
+                let r = try hear_all(std.sys.argv_command(w), 20)
+                let on = r is .Ok(x) && x.code == 0 && sign_status(n, x.text, x.note)
+                std.sys.Stdio.write_out("${if on { "✓" } else { "·" }} $n${if on { "" } else { ": agent login $n" }}\n")?
+            } else { std.sys.Stdio.write_out("· $n: not installed\n")? }
+        }
+        for p in places()? {
+            if !p.oauth { continue }
+            let signed = subscription_signed(p)
+            std.sys.Stdio.write_out("${if signed { "✓" } else { "·" }} ${p.name} (OAuth)\n")?
+        }
+        let _ = manage_keys("list", "", "")?
+        return 0
+    }
+    if switched_off(scoped_list(own_part("disabledProviders")?), name) { fail Failed { why: "the provider $name is in disabledProviders" } }
+    for p in places()? {
+        if p.name != name || !p.oauth { continue }
+        if what == "logout" {
+            secret_drop(VAULT, p.subscription_id())?
+            std.sys.Stdio.write_out("signed out of $name\n")?
+        } else {
+            sign_in_here(p.url, p.subscription_id(), p.oauth_client)?
+            std.sys.Stdio.write_out("signed in to $name\n")?
+        }
+        return 0
+    }
+    if what == "login" && name == "openrouter" { openrouter_sign_in("")?; std.sys.Stdio.write_out("signed in to openrouter\n")?; return 0 }
+    let words = sign_words(name, what)? ?? return manage_keys(if what == "login" { "add" } else { "remove" }, name, "")?
+    terminal_command(words)?
+}
+
+/// Interactive vendor operations own the terminal and their credentials.
+priv fn terminal_command(words: Vec<str>) -> u8 needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.close()?.status { .Code { code } => code, _ => 1 }
+}
+
+/// Login leaves credentials with omp. Refresh only the public catalog,
+/// without replacing the user's Blood defaults or the current chat.
+priv fn refresh_omp_inventory() -> bool needs { Machine } {
+    let helper = std.sys.which("blood-import-omp", .AllowScripts) ?? return false
+    let program = omp_program() ?? return false
+    let cmd = std.sys.command("/usr/bin/env")
+    for arg in ["OMP_BIN=$program", helper, "--refresh"] { std.sys.arg(mut cmd, arg) }
+    let ran = talk(cmd, "") ?? return false
+    ran.code == 0
+}
+
+/// `/login` and `/logout`: the same, which gets the terminal for a while.
+pub fn Talk.sign(mut t: Talk, what: str, name: str, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if !v.screen { fail Failed { why: "that needs a terminal; from a shell: agent $what $name" } }
+    let target = name.clone()
+    if target.is_empty() {
+        let choices = login_choices(what)?
+        let rows = ["${c.name}   ${c.detail}" for c in choices]
+        let title = if what == "login" { "Sign in to a provider" } else { "Sign out of a provider" }
+        let picked = choose_one("$title · Type to filter · Esc cancels", rows, "", 0) ?? return
+        let choice = choices[picked.at]
+        if !choice.available { fail Failed { why: "${choice.detail}. Check the provider and retry /$what ${choice.name}." } }
+        target = choice.name.clone()
+    }
+    hand_over_until(shell_line([t.mind.me.clone(), what.clone()]), target, "", "", "", true)?
+    if what == "login" && t.kept.engine is .Omp && (target == "omp" || target.starts_with("omp:")) {
+        if refresh_omp_inventory() {
+            t.set.own = settings(t.kept.root, "")?.own
+            v.say("Updated omp accounts. Choose a model with /model.\n")?
+        } else {
+            v.say("Signed in, but the model list could not refresh. Run blood-import-omp --refresh.\n")?
+        }
+        return
+    }
+    if t.kept.engine is .Local && (try choose(t.kept.model, t.kept.url)) is .Ok(current) && current.place.oauth && current.place.name == target {
+        t.needs_login = !subscription_signed(current.place)
+        if !t.needs_login { v.say("Ready to chat with ${plain(t.kept.model)}.\n")? }
+        return
+    }
+    if what == "login" && t.needs_login {
+        let engine: str = match target {
+            "claude" | "anthropic" => "claude",
+            "codex" | "openai" | "openai-codex" => "codex",
+            _ => if target == "omp" || target.starts_with("omp:") { "omp" } else { "" },
+        }
+        if !engine.is_empty() {
+            v.say("For this subscription, start a chat with `agent chat --engine $engine`.\n")?
+        } else { v.say("Select a model with /model ${plain(target)}/NAME.\n")? }
+    }
+}

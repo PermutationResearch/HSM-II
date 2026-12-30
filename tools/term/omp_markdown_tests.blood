@@ -1,0 +1,75 @@
+namespace bterm
+
+test "omp Markdown keeps complete emphasis and code spans across UTF-8 wraps" {
+    let (txt, spans) = bt_md_inline("**Bold** *italic* `foo_bar **raw**`", ui.FACE_REGULAR)
+    assert txt == "Bold italic foo_bar **raw**" && spans.len() == 5
+    assert spans[0].face == ui.FACE_SEMIBOLD && spans[2].face == BT_THOUGHT_FACE
+    assert spans[4].face == ui.FACE_MONO && spans[4].end == txt.len()
+    let (open, unstyled) = bt_md_inline("foo_bar_baz `猫", ui.FACE_REGULAR)
+    assert open == "foo_bar_baz `猫" && unstyled.len() == 1
+    let rows: Vec<BtOmpRow> = []
+    bt_md_line(mut rows, "**猫猫猫猫猫猫**", "running", 5u64)
+    let joined = ""
+    for row in rows {
+        assert row.thought is .Some(line) && line.runs.len() == 1 && line.runs[0].face == ui.FACE_SEMIBOLD
+        joined.push(row.text)
+    }
+    assert rows.len() > 1 && joined == "猫猫猫猫猫猫"
+}
+
+test "omp Markdown preserves nested task lists, quotes and fenced sample text" {
+    let rows: Vec<BtOmpRow> = []
+    let event = BtOmpEvent { kind: "reply", text: "#### Plan\n- [x] Done\n  + [ ] Next\n> **Note**\n```sh\n# not a heading\n| raw |\n| --- |\n```" }
+    let events: Vec<BtOmpEvent> = [event]
+    bt_event_rows(mut rows, events, 48u64, BtOmpFolds {})
+    assert rows.len() == 8 && rows[0].text == "Plan"
+    assert rows[1].text == "Done" && rows[1].gutter == "☑"
+    assert rows[2].text == "Next" && rows[2].gutter == "  ☐"
+    assert bt_md_indent("task", rows[1].gutter) == 48.0 && bt_md_indent("task", rows[2].gutter) == 78.0
+    assert rows[0].height == 38.0 && rows[1].height == 26.0 && rows[3].height == 32.0
+    assert rows[3].event is .Some(quote) && quote.kind == "quote" && rows[3].text == "Note"
+    assert rows[4].text == "sh" && rows[5].text == "# not a heading"
+    assert rows[6].text == "| raw |" && rows[7].text == "| --- |" && rows[7].source == 1
+}
+
+test "omp Markdown tables hold the partial streaming row and align wide glyphs" {
+    let rows: Vec<BtOmpRow> = []
+    let event = BtOmpEvent { kind: "reply", state: "running", text: "| Key | State |\n| :--- | ---: |\n| 猫 | GO |\n| Test | More |" }
+    bt_markdown_rows(mut rows, event, 36u64)
+    assert rows.len() == 2 && rows[0].text == "Key   State" && rows[1].lines[0] == "猫 "
+    assert rows[0].height == 33.0 && rows[1].gutter == "lr" && rows[1].lines[1].trim() == "GO"
+    assert rows[0].event is .Some(header) && header.kind == "table-head"
+    event.state = "done"
+    rows.clear()
+    bt_markdown_rows(mut rows, event, 36u64)
+    assert rows.len() == 3 && rows[2].text.trim() == "Test   More"
+    assert std.text.str_width(rows[0].text) == std.text.str_width(rows[1].text)
+    assert std.text.str_width(rows[1].text) == std.text.str_width(rows[2].text)
+    rows.clear()
+    bt_markdown_rows(mut rows, event, 8u64)
+    for row in rows { assert std.text.str_width(row.text) <= 8 }
+    assert rows[0].first && !rows[0].last && !rows[1].first
+    assert bt_md_cells("| `a|b` | x |").len() == 2
+}
+
+test "omp Markdown clicks only complete web link labels on visible rows" {
+    let home = BtOmp { model: "test" }
+    let .Some(box) = bt_omp_layout(home, 900.0, 520.0) else { assert false; return }
+    box.top = 338.0
+    let chat = BtOmpChat { editor: home, box, busy: true }
+    bt_md_line(mut chat.rows, "[docs](https://example.org/a(b)) here", "running", 60u64)
+    chat.end = 1
+    assert chat.rows[0].text == "docs here"
+    assert bt_markdown_link_at(chat, 30.0, 20.0, 900.0) == .Some("https://example.org/a(b)")
+    assert bt_markdown_link_at(chat, 68.0, 20.0, 900.0) is .None
+    assert bt_markdown_link_at(chat, 30.0, 45.0, 900.0) is .None
+    chat.rows.clear()
+    bt_md_line(mut chat.rows, "  - [docs](https://example.org/)", "running", 60u64)
+    assert bt_md_indent("bullet", chat.rows[0].gutter) == 64.0
+    assert bt_markdown_link_at(chat, 30.0, 20.0, 900.0) is .None
+    assert bt_markdown_link_at(chat, 94.0, 20.0, 900.0) == .Some("https://example.org/")
+    for raw in ["[open](https://example.org", "[file](file:///local)", "[url](https://a b)", "[path](./notes)"] {
+        let (text, runs) = bt_md_inline(raw, ui.FACE_REGULAR)
+        assert text == raw && runs.len() == 1 && runs[0].href.is_empty()
+    }
+}

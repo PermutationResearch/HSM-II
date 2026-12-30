@@ -1,0 +1,42 @@
+namespace microvm
+
+priv fn the(text: str) -> Ref { ref_of(text) ?? Ref { host: "", path: "", tag: "" } }
+
+test "names of images" {
+    let a = the("node:22")
+    assert(a.host == "registry-1.docker.io" && a.path == "library/node" && a.tag == "22")
+    let b = the("ghcr.io/x/y")
+    assert(b.host == "ghcr.io" && b.path == "x/y" && b.tag == "latest")
+    let c = the("localhost:5000/x:1@sha256:ab")
+    assert(c.host == "localhost:5000" && c.path == "x" && c.tag == "sha256:ab")
+    for bad in ["", "a b", "a/../b", "x$$(id)", "a\"b"] { assert(ref_of(bad) is .None) }
+    assert(name_from("node:22") == "node-22" && good_name(name_from("registry.example.com/a/very/long/path/to/an/image:1.2.3")))
+}
+
+test "words of a recipe" {
+    let v: Vec<str> = ["A=one", "B=two words", "E="]
+    assert(words_in("x $$A $${B}z '$$A' \"$$B\" \\$$A", v) == ["x", "one", "two wordsz", "$$A", "two words", "$$A"])
+    assert(words_in("$${N:-else $$A} $${A:+then} $${E:-e} $${N:+no}.", v) == ["else one", "then", "e", "."])
+    assert(words_in("a=\"\" ''", v) == ["a=", ""])
+}
+
+test "lines of a recipe" {
+    let l = lines_of("# note\nfrom x\nRUN a \\\n  # aside\n  b\nRUN <<'END'\none\n  two\nEND\nCMD [\"x\"]\n")?
+    assert(l.len() == 4 && l[0].word == "FROM" && l[1].rest == "a b" && l[2].body == "one\n  two" && l[3].at == 10)
+    let open = try lines_of("RUN <<END\nx\n")
+    assert(open is .Err(_))
+}
+
+test "patterns, and what is left out" {
+    assert(fits("*.txt", "a.txt") && !fits("*.txt", "b/a.txt") && fits("**/*.txt", "b/a.txt") && fits("**/x", "x") && fits("a/**", "a/b/c") && !fits("a?", "a"))
+    let w = Without { top: "/t", patterns: ["**/node_modules", "/build", "docs", "!docs/keep.md"] }
+    assert(left_out(w, "/t/a/node_modules/x") && left_out(w, "/t/build") && left_out(w, "/t/docs/a") && !left_out(w, "/t/docs/keep.md") && !left_out(w, "/t/a/build") && !left_out(w, "/t"))
+}
+
+test "names from a machine, shared folders and places" {
+    for bad in ["x", "/../x", "/a/..", "//a", "/a/", "/."] { assert(!plain_name(bad)) }
+    assert(plain_name("") && plain_name("/a/b c"))
+    assert(share_of("/a:b:/c:rw") is .Some(s) && s.folder == "/a:b" && s.at == "/c" && s.rw)
+    for bad in ["/a", "/a:b", ":/b", "/a:/../b"] { assert(share_of(bad) is .None) }
+    assert(in_machine("one:/x") is .Some(_) && in_machine("./one:/x") is .None && in_machine("one:x") is .None)
+}

@@ -1,0 +1,19 @@
+namespace bterm
+
+test "desktop and Windows registration name folders, files and links" {
+    let desk = bt_desktop_entry("/usr/bin/bterm")
+    assert desk.contains("inode/directory") && desk.contains("x-scheme-handler/bterm")
+    assert bt_windows_register_cmd("C:\\bterm.exe").contains("BloodTerminal")
+}
+
+test "Explorer launches the exact WSL program without parsing the selection in a shell" {
+    let .Ok(keys) = bt_windows_keys("/home/a b/bterm", "Debian Dev", false) else { assert false; return }
+    assert keys.len() == 12u64
+    assert keys[1].2.contains("--distribution \"Debian Dev\" --exec \"/home/a b/bterm\" ctl windows-open folder \"%1\"")
+    assert keys[3].2.ends_with("folder \"%V\"")
+    assert keys[5].2.ends_with("file \"%1\"")
+    assert keys[11].2.ends_with("link \"%1\"")
+    assert bt_windows_keys("/bin/bterm", "WSL", true) is .Ok(all) && all.len() == 15u64
+    assert bt_windows_keys("/bin/bterm", "bad\"name", false) is .Err(_)
+    assert bt_windows_keys("/path/%1", "WSL", false) is .Err(_)
+}

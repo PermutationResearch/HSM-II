@@ -6,10 +6,19 @@ pub struct Refused {
     pub exit: u8 = 2
 }
 
-pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Mac }
+pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.tasks.Tasks, Mac, Passing, std.os.Libc, std.sys.Poll }
 
 pub shareable extern service Mac {
     priv fn clonefile(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "clonefile"
+    fn lchmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "lchmod"
+    fn lutimes(path: std.ffi.CStr, times: [u8]) -> i32 fails { std.os.Errno } = "lutimes"
+    fn rmdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "rmdir"
+    fn mkfifo(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "mkfifo"
+    fn mknod(path: std.ffi.CStr, mode: u32, device: u64) -> i32 fails { std.os.Errno } = "mknod"
+    fn kill(pid: i32, signal: i32) -> i32 fails { std.os.Errno } = "kill"
+    fn getuid() -> u32 = "getuid"
+    fn getgid() -> u32 = "getgid"
+    fn getpid() -> i32 = "getpid"
 }
 
 /// A Git store and the folder it describes.
@@ -22,7 +31,7 @@ pub struct Repo {
 
 /// Runs git and gives back its exit code and output, or lets it print straight
 /// to ours with `show`. `stdin` is a file.
-priv fn call(args: Vec<str>, index: str, stdin: str, show: bool) -> (i32, str, str) needs { Disk } fails { Refused } {
+pub fn call(args: Vec<str>, index: str, stdin: str, show: bool) -> (i32, str, str) needs { Disk } fails { Refused } {
     // A caller inside a hook has these set, and they would point git elsewhere.
     let start = "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_COMMON_DIR; [ -z \"$$1\" ] || export GIT_INDEX_FILE=\"$$1\"; shift; exec git \"$$@\" <\"$$0\""
     let cmd = std.sys.command("/bin/sh")
@@ -133,9 +142,20 @@ pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { Disk } {
     if s is .Ok(found) { .Some(found.kind) } else { .None }
 }
 
-/// Copies a file, link or whole folder without copying its data. The two
-/// share storage until one of them is written.
-pub fn clone(from: str, to: str) needs { Mac } fails { Refused } {
+/// Copies a file, link or whole folder. On macOS the two share storage until
+/// one of them is written.
+pub fn clone(from: str, to: str) needs { Disk } fails { Refused } {
+    if std.os.linux() { copy(from, to)? } else { share(from, to)? }
+}
+
+/// Copies many files at once, each from the first path to the second.
+pub fn clone_all(pairs: Vec<(str, str)>) needs { Disk } fails { Refused } {
+    if std.os.linux() { for p in pairs { copy(p.0, p.1)? }; return }
+    let trouble = std.tasks.par_map_dynamic(pairs.view_of(), 64, { p: (str, str) => try share(p.0, p.1) })
+    for t in move trouble { t? }
+}
+
+priv fn share(from: str, to: str) needs { Mac } fails { Refused } {
     // 1: copy a link itself, not what it points to.
     try { provide { std.mem.Arena } { let _ = Mac.clonefile(std.ffi.CStr.from_str(from)?, std.ffi.CStr.from_str(to)?, 1)? } } catch {
         std.Malformed { .. } => fail Refused { why: "$from is not a usable name" },
@@ -143,10 +163,36 @@ pub fn clone(from: str, to: str) needs { Mac } fails { Refused } {
     }
 }
 
+/// Linux disks seldom share storage between files, so this copies the data.
+/// Times are kept: git goes by them to know what it need not read again.
+priv fn copy(from: str, to: str) needs { Disk } fails { Refused } {
+    try {
+        let seen = std.sys.Fs.lstat(from)?
+        match seen.kind {
+            .Symlink => std.sys.Fs.symlink(std.sys.Fs.read_link(from)?, to)?,
+            .File => {
+                let _ = std.sys.Fs.copy_file(from, to)?
+                std.sys.Fs.set_times(to, .At(seen.modified), .At(seen.modified))?
+            },
+            _ => {
+                let cmd = std.sys.command("/bin/cp")
+                for a in ["-a", "-T", "--", from.clone(), to.clone()] { std.sys.arg(mut cmd, a) }
+                cmd.stderr = .Capture
+                let done = std.sys.Process.run_status(cmd)?
+                if !(done.status is .Code(code) && code == 0) { fail Refused { why: "cannot copy $from: ${std.text.trim(done.stderr)}" } }
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot copy $from: ${kind.message()}" },
+        e => fail e,
+    }
+}
+
 /// Moves the checkout at `path` out of sight and leaves deleting it, which
 /// takes seconds, to a process that outlives us. That one also takes what an
 /// earlier one did not finish.
 pub fn discard(work: str, path: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    zfs_release(path)?
     if kind_of(path) is .None { return }
     std.sys.Fs.rename(path, std.path.join(work, "$REMOVED${std.sys.Clock.wall().ns}"))?
     let cmd = std.sys.command("/bin/sh")

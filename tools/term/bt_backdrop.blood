@@ -1,0 +1,295 @@
+/// A picture behind the panes: one file, or the pictures of a folder in turn.
+/// A GIF moves. A video plays without its sound, and stops while no window can
+/// be seen.
+namespace bterm
+
+@derive(std.Json)
+priv struct BtFrame { rgba: Vec<u8> = [], w: u32 = 0u32, h: u32 = 0u32, delay_ms: u64 = 0u64 }
+
+priv struct BtShown { win: u64, generation: u64, image: ui.ImageId }
+
+priv struct BtBackdrop {
+    /// The setting the rest was read for.
+    source: str = "",
+    files: Vec<str> = [],
+    at: u64 = 0u64,
+    frames: Vec<BtFrame> = [],
+    frame: u64 = 0u64,
+    next_file_ns: u64 = 0u64,
+    next_frame_ns: u64 = 0u64,
+    /// Counts the pictures shown, so that each window knows when to upload.
+    generation: u64 = 0u64,
+    shown: Vec<BtShown> = [],
+    /// The video being played: the file whose presence keeps `ffmpeg` running.
+    video: str = "",
+    paused: bool = false,
+    /// No window can be seen.
+    hidden: bool = false,
+    stamp: i64 = 0i64,
+    seen_ns: u64 = 0u64,
+}
+
+/// `$1` the video, `$2` the flag file, `$3` the terminal's own process.
+/// `ffmpeg` writes the picture of the moment over the same file, at its own pace.
+priv const BT_VIDEO: str = r##"ffmpeg -v error -nostdin -stream_loop -1 -i "$1" -an -vf "realtime,fps=8,scale='min(960,iw)':-2" -f image2 -update 1 -atomic_writing 1 -y "$2.bmp" &
+p=$!
+held=
+while [ -e "$2" ] && kill -0 "$3" 2>/dev/null && kill -0 $p 2>/dev/null; do
+  if [ -e "$2.pause" ]; then [ -n "$held" ] || { kill -STOP $p; held=1; }
+  elif [ -n "$held" ]; then kill -CONT $p; held=; fi
+  sleep 0.2
+done
+kill -CONT $p 2>/dev/null
+kill $p 2>/dev/null
+wait $p 2>/dev/null
+rm -f "$2" "$2.bmp" "$2.pause""##
+
+priv const BT_PICTURE_BYTES: u64 = 33_554_432u64
+priv const BT_PICTURE_PIXELS: u64 = 16_777_216u64
+/// Frames of a moving picture stay in memory, so there is a limit to them.
+priv const BT_FRAMES_BYTES: u64 = 134_217_728u64
+
+priv fn bt_is_picture(name: str) -> bool {
+    let low: str = std.text.lower(name)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".gif") || low.ends_with(".webp") || low.ends_with(".bmp") || bt_is_video(name)
+}
+
+/// The pictures that `source` names: itself, or those of the folder by name.
+priv fn bt_pictures_at(source: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let full: str = if source.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "", source[2u64..source.len()].clone()) } else { source.clone() }
+    let out: Vec<str> = []
+    let got = try std.sys.Fs.list(full)
+    match got {
+        .Ok(entries) => {
+            for f in entries { if bt_is_picture(f.name) && !f.name.starts_with(".") { out.push(std.path.join(full, f.name)) } }
+            out.sort_by { a, b => std.Ord.cmp(a, b) }
+        },
+        .Err(_) => out.push(full),
+    }
+    out
+}
+
+priv fn bt_is_video(name: str) -> bool {
+    let low: str = std.text.lower(name)
+    low.ends_with(".mp4") || low.ends_with(".mov") || low.ends_with(".webm") || low.ends_with(".mkv") || low.ends_with(".m4v")
+}
+
+priv fn bt_video_start(mut b: BtBackdrop, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let dir: str = bt_state_dir()
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let flag: str = std.path.join(dir, "video-${std.sys.Process.pid()}-${b.generation}")
+    let _ = try std.sys.Fs.write(flag, std.bytes.of_str(""))
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    cmd.args = ["-c", BT_VIDEO, "video", path.clone(), flag.clone(), "${std.sys.Process.pid()}"]
+    let started: bool = false
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => started = true,
+            .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still),
+        }
+    } catch { _ => {} }
+    if started { b.video = flag.clone(); b.stamp = 0i64; b.paused = false }
+}
+
+priv fn bt_video_stop(mut b: BtBackdrop) needs { std.sys.Fs } {
+    if b.video.is_empty() { return }
+    let _ = try std.sys.Fs.remove(b.video)
+    b.video = ""
+}
+
+/// Takes the video's picture of the moment, if it is a new one.
+priv fn bt_video_step(mut b: BtBackdrop, hidden: bool) -> bool needs { std.sys.Fs } {
+    if b.video.is_empty() { return false }
+    if hidden != b.paused {
+        b.paused = hidden
+        if hidden { let _ = try std.sys.Fs.write("${b.video}.pause", std.bytes.of_str("")) }
+        else { let _ = try std.sys.Fs.remove("${b.video}.pause") }
+    }
+    if hidden { return false }
+    let at: str = "${b.video}.bmp"
+    let got = try std.sys.Fs.stat(at)
+    let .Ok(about) = got else { return false }
+    if about.modified.ns == b.stamp { return false }
+    let frames: Vec<BtFrame> = bt_picture_frames(at)
+    if frames.is_empty() { return false }
+    b.stamp = about.modified.ns
+    b.frames = move frames
+    b.frame = 0u64
+    b.generation += 1u64
+    true
+}
+
+priv fn bt_pixels(data: [u8]) -> Option<BtFrame> {
+    let got = try image.decode(data, image.Caps { max_pixels: BT_PICTURE_PIXELS, max_chunks: image.DEFAULT_MAX_CHUNKS })
+    let .Ok(img) = got else { return .None }
+    if img.w == 0u32 || img.h == 0u32 || img.pixels.len() != img.w.to_u64() * img.h.to_u64() * 4u64 { return .None }
+    .Some(BtFrame { rgba: img.pixels.clone(), w: img.w, h: img.h })
+}
+
+/// Where the blocks of a GIF starting at `at` end: each says its length, and an
+/// empty one is the last.
+priv fn bt_gif_skip(data: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i < data.len() && data[i] != 0u8 { i += data[i].to_u64() + 1u64 }
+    i + 1u64
+}
+
+priv fn bt_le16(data: [u8], at: u64) -> u64 { data[at].to_u64() + 256u64 * data[at + 1u64].to_u64() }
+
+priv fn bt_add(mut to: Vec<u8>, from: [u8]) { for b in from { to.push(b) } }
+
+/// The frames of a GIF. Each is made into a GIF of its own for the decoder, and
+/// laid over what the frames before it left, as the format says.
+priv fn bt_gif_frames(data: [u8]) -> Vec<BtFrame> {
+    let out: Vec<BtFrame> = []
+    if data.len() < 13u64 { return out }
+    let (w, h): (u64, u64) = (bt_le16(data, 6u64), bt_le16(data, 8u64))
+    if w == 0u64 || h == 0u64 || w * h > BT_PICTURE_PIXELS { return out }
+    let head: u64 = 13u64 + if (data[10u64] & 0x80u8) != 0u8 { 3u64 << ((data[10u64] & 7u8).to_u64() + 1u64) } else { 0u64 }
+    if head >= data.len() { return out }
+    let canvas: Vec<u8> = Vec.filled(w * h * 4u64, 0u8)
+    let at: u64 = head
+    // The frame's own settings: its delay, what clears it, and its clear colour.
+    let (control, delay, disposal): (u64, u64, u8) = (0u64, 100u64, 0u8)
+    let held: u64 = 0u64
+    while at + 1u64 < data.len() && held + canvas.len() <= BT_FRAMES_BYTES {
+        if data[at] == 0x21u8 {
+            let end: u64 = bt_gif_skip(data, at + 2u64)
+            if data[at + 1u64] == 0xf9u8 && at + 8u64 <= data.len() {
+                control = at
+                delay = bt_le16(data, at + 4u64) * 10u64
+                disposal = (data[at + 3u64] >> 2u8) & 7u8
+            }
+            at = end
+            continue
+        }
+        if data[at] != 0x2cu8 || at + 10u64 >= data.len() { break }
+        let (x, y): (u64, u64) = (bt_le16(data, at + 1u64), bt_le16(data, at + 3u64))
+        let (fw, fh): (u64, u64) = (bt_le16(data, at + 5u64), bt_le16(data, at + 7u64))
+        let table: u64 = if (data[at + 9u64] & 0x80u8) != 0u8 { 3u64 << ((data[at + 9u64] & 7u8).to_u64() + 1u64) } else { 0u64 }
+        let end: u64 = bt_gif_skip(data, at + 11u64 + table)
+        if end > data.len() { break }
+        let one: Vec<u8> = []
+        bt_add(mut one, data[0u64..head])
+        if control > 0u64 { bt_add(mut one, data[control..bt_gif_skip(data, control + 2u64)]) }
+        bt_add(mut one, data[at..end])
+        one.push(0x3bu8)
+        let .Some(part) = bt_pixels(one.view_of()) else { break }
+        let before: Vec<u8> = if disposal == 3u8 { canvas.clone() } else { [] }
+        for row in y..std.num.min(y + fh, std.num.min(h, part.h.to_u64())) {
+            for col in x..std.num.min(x + fw, std.num.min(w, part.w.to_u64())) {
+                let from: u64 = (row * part.w.to_u64() + col) * 4u64
+                if part.rgba[from + 3u64] == 0u8 { continue }
+                let to: u64 = (row * w + col) * 4u64
+                for k in 0u64..4u64 { canvas[to + k] = part.rgba[from + k] }
+            }
+        }
+        // Browsers show a delay under two hundredths as a tenth of a second.
+        out.push(BtFrame { rgba: canvas.clone(), w: w.to_u32(), h: h.to_u32(), delay_ms: if delay < 20u64 { 100u64 } else { delay } })
+        held += canvas.len()
+        if disposal == 2u8 {
+            for row in y..std.num.min(y + fh, h) { for col in x..std.num.min(x + fw, w) { for k in 0u64..4u64 { canvas[(row * w + col) * 4u64 + k] = 0u8 } } }
+        } else if disposal == 3u8 { canvas = before }
+        at = end
+        control = 0u64
+        delay = 100u64
+        disposal = 0u8
+    }
+    out
+}
+
+priv fn bt_picture_frames(path: str) -> Vec<BtFrame> needs { std.sys.Fs } {
+    let got = try std.sys.Fs.stat(path)
+    let .Ok(about) = got else { return [] }
+    if about.len > BT_PICTURE_BYTES { return [] }
+    let read = try std.sys.Fs.read(path)
+    let .Ok(data) = read else { return [] }
+    let bytes: [u8] = data.view_of()
+    if bytes.len() > 6u64 && bytes[0u64] == 71u8 && bytes[1u64] == 73u8 { return bt_gif_frames(bytes) }
+    match bt_pixels(bytes) { .Some(f) => [f.clone()], .None => [] }
+}
+
+/// Moves to the next picture or frame when its time has come. True when what is
+/// behind the panes changed.
+priv fn bt_backdrop_step(mut b: BtBackdrop, source: str, slideshow_s: f32, hidden: bool, now_ns: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let turn_ns: u64 = (std.num.max(slideshow_s, 1.0f32) * 1000.0f32).to_u64() * 1_000_000u64
+    let load: bool = false
+    if source != b.source {
+        b.source = source.clone()
+        b.files = if source.is_empty() { [] } else { bt_pictures_at(source) }
+        b.at = 0u64
+        load = true
+    } else if b.files.len() > 1u64 && now_ns >= b.next_file_ns && !hidden {
+        b.at = (b.at + 1u64) % b.files.len()
+        load = true
+    }
+    if load {
+        bt_video_stop(mut b)
+        let video: bool = !b.files.is_empty() && bt_is_video(b.files[b.at])
+        if video { bt_video_start(mut b, b.files[b.at].clone()) }
+        b.frames = if b.files.is_empty() || video { [] } else { bt_picture_frames(b.files[b.at]) }
+        b.frame = 0u64
+        b.next_file_ns = now_ns.saturating_add(turn_ns)
+        b.next_frame_ns = if b.frames.len() > 1u64 { now_ns.saturating_add(b.frames[0u64].delay_ms * 1_000_000u64) } else { 0u64 }
+        b.generation += 1u64
+        return true
+    }
+    if bt_video_step(mut b, hidden) { return true }
+    if b.frames.len() > 1u64 && now_ns >= b.next_frame_ns && !hidden {
+        b.frame = (b.frame + 1u64) % b.frames.len()
+        b.next_frame_ns = now_ns.saturating_add(b.frames[b.frame].delay_ms * 1_000_000u64)
+        b.generation += 1u64
+        return true
+    }
+    false
+}
+
+/// Gives a window the picture it does not have yet.
+priv fn bt_backdrop_put(mut app: BtApp, wi: u64) needs { ui.WindowHost } {
+    let win: u64 = app.wins[wi].model.win_id
+    let old: ui.ImageId = ui.ImageId.none()
+    let at: u64 = app.extra.backdrop.shown.len()
+    for i in 0u64..app.extra.backdrop.shown.len() {
+        if app.extra.backdrop.shown[i].win == win {
+            if app.extra.backdrop.shown[i].generation == app.extra.backdrop.generation { return }
+            old = app.extra.backdrop.shown[i].image
+            at = i
+        }
+    }
+    let now: ui.ImageId = if app.extra.backdrop.frames.is_empty() {
+        if !old.is_none() { app.wins[wi].sh.release_image(old) }
+        ui.ImageId.none()
+    } else {
+        let f: u64 = app.extra.backdrop.frame
+        let (w, h): (u32, u32) = (app.extra.backdrop.frames[f].w, app.extra.backdrop.frames[f].h)
+        app.wins[wi].model.backdrop_w = w.to_f32()
+        app.wins[wi].model.backdrop_h = h.to_f32()
+        app.wins[wi].sh.replace_image(old, app.extra.backdrop.frames[f].rgba.view_of(), w.to_u64(), h.to_u64())
+    }
+    let entry: BtShown = BtShown { win, generation: app.extra.backdrop.generation, image: now }
+    if at == app.extra.backdrop.shown.len() { app.extra.backdrop.shown.push(entry) } else { app.extra.backdrop.shown[at] = entry }
+    app.wins[wi].model.backdrop = now
+    app.wins[wi].model.dirty = true
+}
+
+priv fn bt_backdrop_tick(mut app: BtApp, now_ns: u64) needs { web.Web, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if app.wins.is_empty() { return }
+    let source: str = app.wins[0u64].model.cfg.background_image.clone()
+    let turn: f32 = app.wins[0u64].model.cfg.background_slideshow
+    // Asked a few times a second, and only while something moves.
+    if (!app.extra.backdrop.video.is_empty() || app.extra.backdrop.frames.len() > 1u64) && now_ns >= app.extra.backdrop.seen_ns {
+        app.extra.backdrop.seen_ns = now_ns.saturating_add(400_000_000u64)
+        app.extra.backdrop.hidden = web.system().contains("\nhidden")
+    }
+    let _ = bt_backdrop_step(mut app.extra.backdrop, source, turn, app.extra.backdrop.hidden, now_ns)
+    for wi in 0u64..app.wins.len() { bt_backdrop_put(mut app, wi) }
+}
+
+/// `ctl backdrop`: what is behind the panes.
+priv fn bt_backdrop_said(b: BtBackdrop) -> str {
+    if b.source.is_empty() { return "no background picture\n" }
+    if b.frames.is_empty() { return "${b.source}: not a picture that can be shown\n" }
+    let playing: str = if b.video.is_empty() { "" } else { "  video ${b.generation}${if b.paused { " paused" } else { "" }}" }
+    "${b.files[b.at]}  ${b.frames[b.frame].w}x${b.frames[b.frame].h}  frame ${b.frame + 1u64} of ${b.frames.len()}  picture ${b.at + 1u64} of ${b.files.len()}$playing\n"
+}

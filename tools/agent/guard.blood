@@ -37,7 +37,7 @@ priv fn hook(phase: str, payload: str, dir: str) -> Option<Verdict> needs { Mach
 }
 
 /// Runs `cmd` with `input`; its errors are in `note`.
-priv fn talk(cmd: std.sys.Command, input: str) -> Ran needs { Machine } fails { std.sys.IoError } {
+pub fn talk(cmd: std.sys.Command, input: str) -> Ran needs { Machine } fails { std.sys.IoError } {
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     let sent = try child.write_all(input)
     if sent is .Err(e) && !(e.kind is .BrokenPipe) { child.abort(); fail e }

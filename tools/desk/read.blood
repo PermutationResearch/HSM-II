@@ -10,6 +10,7 @@ pub struct Site {
     pub node: str
     pub beads: str
     pub console: str
+    pub bterm: str = ""
     /// Empty when Tern is not installed.
     pub tern: str
     pub index: str
@@ -32,11 +33,15 @@ pub fn site() -> Site needs { Desk } {
     let home = std.sys.Env.var("HOME") ?? ""
     let bin = std.path.join(home, ".local/bin")
     let port = std.num.parse_u64(setting("HSM_COMPANY_CONSOLE_PORT", "3050")) ?? 3050
+    let app = "Applications/Blood Terminal.app/Contents/MacOS/bterm"
     Site {
         repo: setting("HSM_COMPANY_OS_REPO", std.path.join(home, "hyper-stigmergic-morphogenesisII")),
         node: setting("HSM_COMPANY_OS_NODE", first_of(["/opt/homebrew/bin/node", "/usr/local/bin/node"], "node")),
         beads: setting("HSM_COMPANY_OS_BR", first_of([std.path.join(bin, "flywheel"), std.path.join(bin, "br")], "flywheel")),
         console: "http://127.0.0.1:$port",
+        bterm: if std.sys.Env.var_non_empty("HSM_TERN_BIN") is .Some(_) { "" } else {
+            setting("HSM_BTERM", first_of([std.path.join(home, app), "/$app", std.path.join(bin, "bterm")], ""))
+        },
         tern: setting("HSM_TERN_BIN", first_of(["/Applications/Tern.app/Contents/MacOS/tern", std.path.join(bin, "tern")], "")),
         index: setting("CODE_INDEX_BIN", std.path.join(bin, "code-index")),
         agent: setting("CODE_AGENT_BIN", std.path.join(bin, "code-agent")),

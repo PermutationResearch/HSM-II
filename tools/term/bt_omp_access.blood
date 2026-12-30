@@ -1,0 +1,93 @@
+namespace bterm
+
+/// Pane pointer presses are handled on host Down, before scene dispatch.
+/// The accessibility host instead delivers Activate to the declared button.
+/// Resolve the current rectangle only for this second route, so both paths
+/// use the same scrolled rows, split bounds and native action exactly once.
+@derive(Copy, Eq)
+priv enum BtOmpLayer { Content, Fold, Picker, Effort, Review }
+
+priv fn bt_omp_button(mut v: ui.View<BtMsg>, layer: BtOmpLayer) {
+    let id = v.scope_id()
+    v.on_click(.OmpPress(id, layer))
+}
+
+priv fn bt_omp_layer_active(layer: BtOmpLayer, picker: bool, review: bool) -> bool {
+    if picker { return layer is .Picker || layer is .Effort }
+    if review { return layer is .Review }
+    layer is .Content || layer is .Fold
+}
+
+priv fn bt_omp_activate(mut app: BtApp, win_id: u64, id: ui.Id, layer: BtOmpLayer, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log, look.Disk } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    if !(app.wins[wi].model.overlay is .None) { return }
+    let hit = app.wins[wi].scene.rect_of(id) ?? return
+    if hit.w <= 0.0 || hit.h <= 0.0 { return }
+    // A tool title may itself be a file link. Activate the disclosure end.
+    let x = hit.x + if layer is .Fold && hit.w > 44.0 { hit.w - 24.0 } else { hit.w * 0.5 }
+    let y = hit.y + hit.h * 0.5
+    let bounds = bt_ws_bounds(app.wins[wi].model)
+    let layout = ly_compute_rects(app.wins[wi].model.ws, bounds, bt_gap(app.wins[wi].model.cfg))
+    let at = bt_hit_pane(layout.panes.view_of(), x, y) ?? return
+    let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) ?? return
+    let live = bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) ?? return
+    let review = !app.wins[wi].model.panes[pi].omp_review.pages.is_empty()
+    if !bt_omp_layer_active(layer, live is .Picker(_), review) { return }
+    if layer is .Effort {
+        // Ctrl+T cycles the same six values as the brain button. A press has
+        // no mouse-up, so never start an effort drag from accessibility.
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("\x14")
+        bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
+        return
+    }
+    let _ = bt_bar_press(mut app, win_id, at, x, y, mux, now_ns)
+}
+
+priv fn bt_omp_model_key(chord: BtChord) -> bool {
+    chord.ctrl && chord.shift && !chord.alt && !chord.super_key && chord.key == 109i32
+}
+
+/// Option+P on a Mac can produce π. Offer a non-text shortcut too, after
+/// user key bindings, without changing any terminal outside the omp editor.
+priv fn bt_omp_model_shortcut(mut app: BtApp, wi: u64, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+    let pane = ly_active_pane(app.wins[wi].model.ws) ?? return false
+    let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) ?? return false
+    let rect = bt_pane_rect_for(app.wins[wi].model, pane)
+    let surface = bt_omp_surface(app.wins[wi].model, pi, rect.w, rect.h) ?? return false
+    let ready = match surface {
+        .Home { home, .. } => home.items.is_empty(),
+        .Chat(chat) => !chat.busy && chat.editor.items.is_empty(),
+        .Picker(_) => false,
+    }
+    if ready {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("\x1bp")
+        bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
+    }
+    true
+}
+
+priv fn bt_omp_show_review(mut app: BtApp, wi: u64, pi: u64, surface: BtOmpSurface, changes: bool, width: f32) needs { look.Disk } {
+    let dir = match surface {
+        .Home { home, .. } => home.root.clone(),
+        .Chat(chat) => chat.editor.root.clone(),
+        .Picker(_) => return,
+    }
+    if dir.is_empty() { dir = app.wins[wi].model.panes[pi].cwd.clone() }
+    if app.wins[wi].model.panes[pi].is_remote { dir = "" }
+    app.wins[wi].model.panes[pi].omp_review = bt_review_open(dir, if changes { 0u64 } else { 2u64 }, width)
+    app.wins[wi].model.dirty = true
+}
+
+/// Reuse the Files and Git actions from the keymap and command palette.
+/// Ordinary shells still open Look in their regular adjacent pane.
+priv fn bt_omp_review_shortcut(mut app: BtApp, win_id: u64, changes: bool) -> bool needs { look.Disk } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return false
+    let pane = ly_active_pane(app.wins[wi].model.ws) ?? return false
+    let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) ?? return false
+    let rect = bt_pane_rect_for(app.wins[wi].model, pane)
+    let surface = bt_omp_surface(app.wins[wi].model, pi, rect.w, rect.h) ?? return false
+    bt_omp_show_review(mut app, wi, pi, surface, changes, rect.w)
+    true
+}

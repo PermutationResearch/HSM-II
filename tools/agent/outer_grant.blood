@@ -1,0 +1,60 @@
+namespace agent
+
+// What another maker's program is given leave for where nobody is there to ask,
+// as in `run`: what `run` lets our own agent do without asking. It reads and
+// changes the copy it works in and runs commands in the cage; all else is no.
+
+/// Whether a cage can be set up here at all. Without one nothing is granted.
+/// `AGENT_CAGE_BROKEN` says there is none, which can only make us stricter.
+pub fn Shop.cage_stands(s: Shop) -> bool needs { Machine } {
+    if !(std.sys.Env.var("AGENT_CAGE_BROKEN") ?? "").is_empty() { return false }
+    let ran = try s.run(["/usr/bin/true"], 20)
+    match ran { .Ok(r) => r.code == 0, .Err(_) => false }
+}
+
+/// Where a path really leads: links of what is there already are followed, and
+/// `..` of what is not is taken out by its name.
+priv fn real_place(root: str, path: str) -> str needs { std.sys.Fs } {
+    let at = std.path.normalize(if path.starts_with("/") { path.clone() } else { std.path.join(root, path) })
+    let rest: str = ""
+    while true {
+        let found = std.sys.Fs.resolve(at) ?? ""
+        if !found.is_empty() { return "$found$rest" }
+        let up = std.path.parent(at) ?? break
+        if up == at { break }
+        rest = "/${std.path.file_name(at) ?? ""}$rest"
+        at = up
+    }
+    "$at$rest"
+}
+
+/// `call` is what the program asks leave for, as the protocol has it. `approve`
+/// is `run --approve`: never (the rules above), changes (only reading) or
+/// always (nothing, as there is nobody to ask). A command that throws work away
+/// is refused, as our own shell tool refuses it.
+pub fn outer_grants(call: std.json.Value, root: str, approve: str) -> bool needs { std.sys.Fs } {
+    let kind = text_at(call, "kind")
+    let reads = kind == "read" || kind == "search" || kind == "think"
+    let changes = kind == "edit" || kind == "delete" || kind == "move" || kind == "execute"
+    // A kind we do not know may be anything, such as a fetch.
+    if !reads && !changes || approve == "always" || approve == "changes" && !reads { return false }
+    let input = dig(call, ["rawInput"])
+    if kind == "execute" && destroys_work(text_at(input, "command")) { return false }
+    let paths: Vec<str> = []
+    for l in parts_of(dig(call, ["locations"])) { paths.push(text_at(l, "path")) }
+    for name in ["path", "paths", "file_path", "filePath", "abs_path", "target", "destination", "source", "from", "to", "cwd", "workdir"] {
+        let v = dig(input, [name.clone()])
+        if v.as_str() is .Some(p) { paths.push(p) }
+        for x in parts_of(v) { if x.as_str() is .Some(p) { paths.push(p) } }
+    }
+    let real = std.sys.Fs.resolve(root) ?? root.clone()
+    let named: u64 = 0
+    for p in paths {
+        if p.is_empty() { continue }
+        named += 1
+        let at = real_place(real, p)
+        if at != real && !at.starts_with("$real/") { return false }
+    }
+    // A read or a change that says nowhere cannot be held to the copy.
+    named > 0 || kind == "search" || kind == "think" || kind == "execute"
+}

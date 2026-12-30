@@ -1,0 +1,40 @@
+namespace bterm
+
+test "a resize recomputes the folded middle and keeps both ends" {
+    assert bt_fold_reflow(10, 40, 5) == .Some((15, 35))
+    assert bt_fold_reflow(10, 16, 5) is .None
+}
+
+test "picture rows stay outside the fold" {
+    let (from, to) = bt_fold_skips_picture(12, 30, [12, 30])
+    assert from == 13 && to == 29
+    assert bt_fold_join_wrap("abcdefghij", "kl", 10)
+    assert !bt_fold_join_wrap("short", "kl", 10)
+}
+
+test "folds protect only occupied Kitty rows and draw virtual children in projected rows" {
+    let term = vt.Terminal.new(16u64, 20u64)
+    term.feed_str("\x1b[2;3H\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,c=1,r=1,C=1,q=2;AQID/w==\x1b\\")
+    term.feed_str("\x1b_Ga=p,i=1,p=2,P=1,Q=1,H=1,V=2,c=1,r=2,q=2\x1b\\")
+    term.feed_str("\x1b_Ga=p,i=1,p=3,U=1,c=1,r=1,q=2\x1b\\")
+    term.feed_str("\x1b_Ga=p,i=1,p=4,P=1,Q=3,H=1,V=3,c=1,r=1,q=2\x1b\\")
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("\x1b[9;3H\x1b[38;5;1m\x1b[58;5;3m")
+    let _ = buf.push_scalar(0x10eeeeu32)
+    buf.push_str("\x1b[0m")
+    term.feed(buf.view_of())
+    assert term.kitty_placement_count() == 4u64
+    assert ui.terminal.kitty_fold_rows(term, 5, 7).is_empty()
+    let direct = ui.terminal.kitty_fold_rows(term, 0, 4)
+    assert direct.len() == 3u64 && direct[0] == 1u64 && direct[1] == 3u64 && direct[2] == 4u64
+    let child = ui.terminal.kitty_fold_rows(term, 10, 15)
+    assert child.len() == 1u64 && child[0] == 11u64
+    let rows = ui.terminal.kitty_fold_rows(term, 5, 15)
+    assert rows.len() == 2u64 && rows[0] == 8u64 && rows[1] == 11u64
+    let snap = ui.terminal.MediaSnapshot.empty()
+    let metrics = ui.terminal.CellMetrics.default_mono()
+    ui.terminal.resolve_kitty_snapshot(term, false, 0, [8, 11, 12], 0, 0, 3, 20, metrics, mut snap)
+    assert snap.has_virtual_placeholder(0, 2)
+    assert snap.draws.len() == 2u64
+    assert snap.draws[0].y_pt == 0.0 && snap.draws[1].y_pt == metrics.cell_h
+}

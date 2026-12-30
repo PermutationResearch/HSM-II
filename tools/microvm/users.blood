@@ -1,0 +1,318 @@
+/// People who sign in with an email and a password, as `e2b auth login` does:
+/// they get a token that stands for them for an hour, and another with which to
+/// get the next one. A token opens the teams its user is a member of.
+namespace microvm
+
+@derive(std.Json)
+pub struct User {
+    pub id: str = ""
+    pub email: str = ""
+    pub salt: str = ""
+    pub hash: str = ""
+    /// Team ids, the default first; empty is the operator's team.
+    pub teams: Vec<str> = []
+}
+
+/// A token for getting new ones. Only its hash is kept.
+@derive(std.Json)
+priv struct Again {
+    hash: str
+    user: str
+    expires: i64
+    used: bool = false
+    /// Which request spent it: of two that present one token at once, the
+    /// first to write is the one it renews.
+    by: str = ""
+}
+
+@derive(std.Json)
+priv struct Claims { sub: str = "", email: str = "", iss: str = "", aud: str = "", iat: i64 = 0i64, exp: i64 = 0i64 }
+
+priv const ACCESS_SECONDS: i64 = 3600
+priv const AGAIN_SECONDS: i64 = 2_592_000
+priv const CLIENT: str = "microvm-cli"
+
+priv fn users_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "users.json") }
+priv fn again_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "refresh.json") }
+
+pub fn users() -> Vec<User> needs { std.sys.Fs, std.sys.Env } {
+    let read: Option<str> = try std.sys.Fs.read_text(users_file())
+    users_in(read ?? "")
+}
+
+priv fn users_in(text: str) -> Vec<User> {
+    let made = try std.json.decode<Vec<User>>(if text.is_empty() { "[]" } else { text.clone() })
+    match made { .Ok(u) => u.clone(), .Err(_) => [] }
+}
+
+priv fn note_users(held: Shared, all: Vec<User>) needs { Stay } fails { Refused, std.sys.IoError } {
+    put_shared(held, std.json.encode(all))?
+}
+
+priv fn password_hash(password: str, salt: str) -> str fails { Refused } {
+    let made = try std.crypto.argon2id(std.bytes.of_str(password), std.bytes.of_str(salt), 19_456u32, 2u32, 1u32, 32u64)
+    let .Ok(bytes) = made else { fail Refused { why: "the password cannot be prepared" } }
+    std.text.to_hex(bytes.clone())
+}
+
+pub fn add_user(email: str, password: str, team: Option<str>) -> User needs { Stay } fails { Refused, std.sys.IoError } {
+    let mail = std.text.lower(email)
+    if !std.text.contains(mail, "@") || mail.len() > 254u64 { fail Refused { why: "an email address is needed" } }
+    if password.len() < 8u64 { fail Refused { why: "a password has 8 characters or more" } }
+    let held = hold_shared("users.json")?
+    defer { release_shared(held) }
+    let all = users_in(held.text)
+    for u in all { if u.email == mail { fail Refused { why: "there is a user $mail already" } } }
+    let salt = random_hex(16)
+    let of: Vec<str> = []
+    if team is .Some(t) { of.push(t.clone()) }
+    let made = User { id: random_hex(8), email: mail.clone(), salt: salt.clone(), hash: password_hash(password, salt)?, teams: of }
+    all.push(made.clone())
+    note_users(held, all)?
+    made
+}
+
+/// Adds a user to a team, or with `first` makes that the team used by default.
+pub fn add_member(email: str, team: str, first: bool) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("users.json")?
+    defer { release_shared(held) }
+    let all = users_in(held.text)
+    let found = false
+    for i in 0..all.len() {
+        if all[i].email != std.text.lower(email) { continue }
+        found = true
+        let teams: Vec<str> = []
+        if first { teams.push(team.clone()) }
+        for t in all[i].teams { if t != team { teams.push(t.clone()) } }
+        if !first { teams.push(team.clone()) }
+        all[i].teams = teams
+    }
+    if !found { fail Refused { why: "there is no user $email" } }
+    note_users(held, all)?
+}
+
+pub fn remove_user(email: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("users.json")?
+    defer { release_shared(held) }
+    let kept: Vec<User> = []
+    let found = false
+    for u in users_in(held.text) { if u.email == std.text.lower(email) { found = true } else { kept.push(u.clone()) } }
+    if !found { fail Refused { why: "there is no user $email" } }
+    note_users(held, kept)?
+}
+
+priv fn part(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+
+priv fn mac_of(key: str, text: str) -> str {
+    let h = std.crypto.hmac_sha256(std.bytes.of_str(key), std.bytes.of_str("access:$text"))
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(h)
+    part(bytes.view_of())
+}
+
+priv fn access_token(key: str, u: User) -> str needs { std.sys.Clock } {
+    let claims = std.json.encode(Claims { sub: u.id.clone(), email: u.email.clone(), iss: "microvm", aud: "access", iat: now_s(), exp: now_s() + ACCESS_SECONDS })
+    let text = "${part(std.bytes.of_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"))}.${part(std.bytes.of_str(claims))}"
+    "$text.${mac_of(key, text)}"
+}
+
+/// The user that an access token stands for, if it is ours and in time.
+pub fn user_of_token(key: str, token: str) -> Option<User> needs { Stay } {
+    let p = std.text.split(token, ".")
+    if p.len() != 3u64 || !same(p[2], mac_of(key, "${p[0]}.${p[1]}")) { return .None }
+    let made = try std.enc.base64_decode_vec(std.bytes.of_str(p[1]), .UrlNoPad)
+    let .Ok(bytes) = made else { return .None }
+    let claims = try std.json.decode<Claims>(std.text.from_utf8_lossy(bytes.view_of()))
+    let .Ok(c) = claims else { return .None }
+    if c.aud != "access" || c.exp < now_s() { return .None }
+    for u in users() { if u.id == c.sub { return .Some(u.clone()) } }
+    .None
+}
+
+/// The team a signed-in user asks for, by `X-Team-ID` or by default.
+pub fn team_of_token(key: str, token: str, asked: str) -> Option<str> needs { Stay } {
+    let u = user_of_token(key, token) ?? return .None
+    let team = if asked.is_empty() { u.teams.get(0u64) ?? return .None } else if asked == "local" { "" } else { asked.clone() }
+    if !u.teams.contains(team) || !team_ids().contains(team) { return .None }
+    .Some(team)
+}
+
+/// Where a sign-in may send its answer: a program on this computer.
+pub fn local_callback(next: str) -> bool {
+    for b in std.bytes.of_str(next) { if b <= 32u8 || b >= 127u8 { return false } }
+    if !next.starts_with("http://") { return false }
+    let rest = next[7u64..next.len()].clone()
+    let end = rest.len()
+    for mark in ["/", "?", "#"] { end = std.num.min(end, std.text.find(rest, mark) ?? rest.len()) }
+    let at = rest[0u64..end].clone()
+    for host in ["localhost", "127.0.0.1", "[::1]"] {
+        if at == host { return true }
+        let .Ok(port) = try std.text.strip_prefix(at, "$host:") else { continue }
+        if (std.num.parse_u64(port) ?? 0u64) > 0u64 { return true }
+    }
+    false
+}
+
+priv fn form_of(text: str) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    for pair in std.text.split(text, "&") {
+        let p = std.text.split_once(pair, "=") ?? std.text.Pair { before: pair.clone(), after: "" }
+        out.insert(unescaped(p.before), unescaped(p.after))
+    }
+    out
+}
+
+priv fn in_html(text: str) -> str {
+    let out = std.text.replace(text, "&", "&amp;")
+    for (from, to) in [("<", "&lt;"), (">", "&gt;"), ("\"", "&quot;")] { out = std.text.replace(out, from, to) }
+    out
+}
+
+const SIGN_IN: str = "Sign in to the E2B CLI"
+
+priv fn html_page(status: u16, title: str, body: str) -> Reply {
+    Reply { status, kind: "text/html; charset=utf-8", body: "<!doctype html><meta charset=\"utf-8\"><title>$title</title><link rel=\"stylesheet\" href=\"/page.css\"><h1>$title</h1>$body" }
+}
+
+/// The form, which keeps the email that was typed when it did not do.
+priv fn login_form(status: u16, next: str, email: str, said: str) -> Reply {
+    html_page(status, SIGN_IN, "<p>${in_html(said)}</p><form method=\"post\" action=\"/docs/api/cli\"><input type=\"hidden\" name=\"next\" value=\"${in_html(next)}\"><p><label>Email <input name=\"email\" type=\"email\" autocomplete=\"username\" value=\"${in_html(email)}\" required></label></p><p><label>Password <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label></p><button>Sign in</button></form>")
+}
+
+priv fn form_body(mut c: Conn) -> std.Map<str, str> needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+    let body = body_all(mut c, 16_384u64)?
+    form_of(std.text.from_utf8_lossy(body.view_of()))
+}
+
+/// Changes the kept tokens while no other request does.
+priv fn with_again(change: |Vec<Again>| -> Vec<Again>) needs { Stay } fails { Refused, std.sys.IoError } {
+    let lock = machine_lock(main_home())?
+    defer { let _ = try std.sys.Fs.close(move lock) }
+    let held = hold_shared("refresh.json")?
+    defer { release_shared(held) }
+    let made = try std.json.decode<Vec<Again>>(if held.text.is_empty() { "[]" } else { held.text.clone() })
+    let all = match made { .Ok(a) => a.clone(), .Err(_) => [] }
+    let kept: Vec<Again> = []
+    for a in change(all) { if a.expires > now_s() { kept.push(a.clone()) } }
+    put_shared(held, std.json.encode(kept))?
+}
+
+priv fn kept_again() -> Vec<Again> needs { Stay } {
+    let read: Option<str> = try std.sys.Fs.read_text(again_file())
+    let made = try std.json.decode<Vec<Again>>(read ?? "[]")
+    match made { .Ok(a) => a.clone(), .Err(_) => [] }
+}
+
+priv fn new_again(user: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let value = random_hex(32)
+    let entry = Again { hash: hash_of_key(value), user: user.clone(), expires: now_s() + AGAIN_SECONDS }
+    with_again({ all => { let out = all.clone(); out.push(entry.clone()); out } })?
+    value
+}
+
+/// For a query: all but letters, digits and `-._~` as %XX.
+priv fn encoded(text: str) -> str {
+    let out: Vec<u8> = []
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    for b in std.bytes.of_str(text) {
+        if std.text.is_ascii_alnum(b) || b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8 { out.push(b) } else {
+            out.push_bytes([37u8, digits[(b >> 4u8).to_u64()], digits[(b & 15u8).to_u64()]])
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// `/docs/api/cli`: the form that a program sends the user's browser to.
+priv fn login_route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if r.method == "GET" {
+        if r.param("state") == "success" { return html_page(200u16, "Signed in", "<p>The CLI is now signed in as ${in_html(unescaped(r.param("email")))}. You can close this window.</p>") }
+        let error = unescaped(r.param("error"))
+        if !error.is_empty() { return html_page(200u16, "Sign-in failed", "<p>${in_html(error)}</p>") }
+        let next = unescaped(r.param("next"))
+        if !local_callback(next) { return html_page(400u16, "Invalid request", "<p>Start the sign-in from the CLI with <code>e2b auth login</code>.</p>") }
+        return login_form(200u16, next, "", "")
+    }
+    if r.method != "POST" { fail missing("there is no such address") }
+    let form = form_body(mut c)?
+    let next = form.get("next") ?? ""
+    if !local_callback(next) { return html_page(400u16, "Invalid request", "<p>Invalid CLI callback.</p>") }
+    let mail = std.text.lower(form.get("email") ?? "")
+    let password = form.get("password") ?? ""
+    let found: Option<User> = .None
+    for u in users() { if u.email == mail { found = .Some(u.clone()) } }
+    // The same work and the same words whether the email is known or not.
+    let salt = match found { .Some(u) => u.salt.clone(), .None => "0000000000000000" }
+    let hash = password_hash(password, salt)?
+    let right = match found { .Some(u) => same(u.hash, hash), .None => false }
+    let refused = "Invalid email or password."
+    if !right { return login_form(401u16, next, mail, refused) }
+    let u = found ?? return login_form(401u16, next, mail, refused)
+    let again = new_again(u.id)?
+    let base = public_base(s, r)
+    let mark = if std.text.contains(next, "?") { "&" } else { "?" }
+    let to = "$next${mark}email=${encoded(u.email)}&accessToken=${encoded(access_token(s.key, u))}&refreshToken=$again&tokenEndpoint=${encoded("$base/auth/token")}&revokeEndpoint=${encoded("$base/auth/revoke")}&clientId=$CLIENT"
+    Reply { status: 302u16, kind: "text/plain", headers: ["Location: $to"] }
+}
+
+@derive(std.Json)
+priv struct Tokens { access_token: str, token_type: str = "Bearer", expires_in: i64, refresh_token: str }
+
+@derive(std.Json)
+priv struct OauthTrouble { error: str, error_description: str }
+
+priv fn oauth_trouble(error: str, why: str) -> Reply { json_reply(400u16, OauthTrouble { error: error.clone(), error_description: why.clone() }) }
+
+/// `/auth/token` and `/auth/revoke`.
+priv fn auth_route(s: Server, mut c: Conn, r: Request, what: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if r.method != "POST" { fail missing("there is no such address") }
+    let form = form_body(mut c)?
+    if what == "revoke" {
+        let given = form.get("token") ?? ""
+        if !given.is_empty() {
+            let hash = hash_of_key(given)
+            with_again({ all => {
+                let out = all.clone()
+                for i in 0..out.len() { if out[i].hash == hash { out[i].used = true } }
+                out
+            } })?
+        }
+        return empty_reply(200u16)
+    }
+    if what != "token" { fail missing("there is no such address") }
+    if (form.get("grant_type") ?? "") != "refresh_token" { return oauth_trouble("unsupported_grant_type", "only refresh_token is supported") }
+    let given = form.get("refresh_token") ?? ""
+    if given.is_empty() { return oauth_trouble("invalid_request", "refresh_token is required") }
+    let hash = hash_of_key(given)
+    let mine = random_hex(8)
+    with_again({ all => {
+        let out = all.clone()
+        for i in 0..out.len() { if out[i].hash == hash && !out[i].used { out[i].used = true; out[i].by = mine.clone() } }
+        out
+    } })?
+    let found: Option<Again> = .None
+    for a in kept_again() { if a.hash == hash && a.expires > now_s() { found = .Some(a.clone()) } }
+    let old = found ?? return oauth_trouble("invalid_grant", "refresh token is invalid or expired")
+    // One that another request spent was copied: no sign-in of theirs is good now.
+    if old.by != mine { end_sign_ins(old.user)?; return oauth_trouble("invalid_grant", "refresh token is invalid or expired") }
+    for u in users() {
+        if u.id != old.user { continue }
+        let again = new_again(u.id)?
+        return json_reply(200u16, Tokens { access_token: access_token(s.key, u), expires_in: ACCESS_SECONDS, refresh_token: again })
+    }
+    oauth_trouble("invalid_grant", "user no longer exists")
+}
+
+priv fn end_sign_ins(user: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    with_again({ all => {
+        let out: Vec<Again> = []
+        for a in all { if a.user != user { out.push(a.clone()) } }
+        out
+    } })?
+}
+
+test "where a sign-in may answer" {
+    for good in ["http://localhost:4567", "http://127.0.0.1:4567/cb", "http://[::1]/x?y=1", "http://localhost"] { assert(local_callback(good)) }
+    for bad in ["https://localhost:4567", "http://evil.example:4567", "http://localhost@evil.example", "http://localhost.evil.example", "http://localhost:1@evil.example", "http://localhost:80\r\nX: 1", "localhost:4567"] {
+        assert(!local_callback(bad))
+    }
+}

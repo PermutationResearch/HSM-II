@@ -175,7 +175,6 @@ wasmtime = { version = "48.0.9", default-features = false, features = ["cranelif
 
 # Federation HTTP server
 axum = { version = "0.7", features = ["ws", "multipart"] }
-tower = { version = "0.4", features = ["limit"] }
 tower-http = { version = "0.5", features = ["catch-panic", "cors", "trace", "fs"] }
 tokio-tungstenite = "0.23"
 url = "2"
@@ -315,7 +314,8 @@ research-tools = []
 
 [dev-dependencies]
 axum = { version = "0.7", features = ["json"] }
-tokio-test = "0.4"
+# Only the HTTP tests import ServiceExt. Keep the runtime feature graph the
+# same for the smoke fixture and the default binaries that follow it in CI.
 tower = { version = "0.4", features = ["util"] }
 wat = "1"
 

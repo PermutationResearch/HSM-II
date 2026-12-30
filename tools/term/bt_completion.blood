@@ -1,0 +1,219 @@
+/// Shells send candidate words, never key events. The terminal owns the popup,
+/// so browsing the choices neither edits the command line nor adds scrollback.
+namespace bterm
+
+priv struct BtCompletion {
+    pane: u64 = 0,
+    prefix: str = "",
+    items: Vec<str> = [],
+    selected: u64 = 0,
+}
+
+priv fn bt_completion_list(pane: u64, words: [str]) -> BtCompletion {
+    if words.is_empty() { return BtCompletion {} }
+    let menu = BtCompletion { pane, prefix: words[0u64].clone() }
+    for i in 1u64..words.len() {
+        let word = words[i]
+        if word.len() <= menu.prefix.len() || !word.starts_with(menu.prefix) { continue }
+        let keep = true
+        for b in std.bytes.of_str(word) {
+            if b < 32u8 || b == 127u8 { keep = false; break }
+        }
+        for previous in menu.items { if previous == word { keep = false; break } }
+        if keep { menu.items.push(word.clone()) }
+        if menu.items.len() == 128u64 { break }
+    }
+    menu
+}
+
+priv fn bt_offer_completions(mut m: BtWinModel, pane: PaneId, words: [str]) -> Result<str, str> {
+    if ly_active_pane(m.ws) != .Some(pane) || m.desk_focused || !(m.overlay is .None) {
+        return bt_refuse("the shell does not have the keyboard")
+    }
+    m.completion = bt_completion_list(ly_pane_raw(pane), words)
+    m.dirty = true
+    bt_done("")
+}
+
+priv fn bt_completions_text(m: BtWinModel) -> str {
+    let out: str = ""
+    if ly_active_pane(m.ws) is .Some(p) && ly_pane_raw(p) == m.completion.pane {
+        for i in 0u64..m.completion.items.len() {
+            out.push(if i == m.completion.selected { "> " } else { "  " })
+            out.push(m.completion.items[i])
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// Keep ordinary path fragments readable. Quote punctuation and spaces as
+/// literal shell input, including a file name containing a dollar or a quote.
+priv fn bt_completion_suffix(menu: BtCompletion) -> str {
+    let word = menu.items[menu.selected]
+    let suffix = word[menu.prefix.len()..word.len()]
+    for b in std.bytes.of_str(suffix) {
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+            || b == '/' || b == '_' || b == '-' || b == '.') { return desk.quoted(suffix) }
+    }
+    suffix.clone()
+}
+
+priv fn bt_completion_event(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+    if ev.kind != ui.engine.EV_KEY && ev.kind != ui.engine.EV_TEXT && ev.kind != ui.engine.EV_COMMIT && ev.kind != ui.engine.EV_DOWN { return false }
+    let menu = std.mem.replace(mut app.wins[wi].model.completion, BtCompletion {})
+    app.wins[wi].model.dirty = true
+    let .Some(pid) = ly_active_pane(app.wins[wi].model.ws) else { return false }
+    if menu.pane != ly_pane_raw(pid) || app.wins[wi].model.desk_focused || !(app.wins[wi].model.overlay is .None) { return false }
+    let .Some(chord) = bt_chord_of(ev, app.platform) else { return false }
+    if chord.alt || chord.ctrl || chord.super_key { return false }
+    if chord.key == ui.engine.HOST_KEY_ESCAPE { return true }
+    if chord.key == ui.engine.HOST_KEY_ENTER {
+        let _ = bt_type_into(mut app, wi, pid, bt_completion_suffix(menu), mux)
+        return true
+    }
+    let tab = chord.key == ui.engine.HOST_KEY_TAB
+    if !tab && chord.key != ui.engine.HOST_KEY_UP && chord.key != ui.engine.HOST_KEY_DOWN { return false }
+    let n = menu.items.len()
+    let step = if chord.key == ui.engine.HOST_KEY_UP || (tab && chord.shift) { n - 1u64 } else { 1u64 }
+    menu.selected = (menu.selected + step) % n
+    app.wins[wi].model.completion = move menu
+    true
+}
+
+priv fn bt_draw_completion(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    if m.completion.items.is_empty() || m.desk_focused { return }
+    let .Some(pid) = ly_active_pane(m.ws) else { return }
+    if ly_pane_raw(pid) != m.completion.pane { return }
+    let .Some(pi) = bt_find_pane_idx(m.panes.view_of(), pid) else { return }
+    let body = bt_body(m, LyPaneRect { pane: pid, rect: bt_pane_rect_for(m, pid) })
+    let cursor = m.panes[pi].state.term.cursor()
+    let metrics = m.panes[pi].state.metrics
+    let x = body.x + metrics.pad_x + cursor.col.to_f32() * metrics.cell_w
+    let y = body.y + metrics.pad_y + cursor.row.to_f32() * metrics.cell_h
+    let width = std.f32.min(320.0, std.f32.max(1.0, m.win_w - 12.0))
+    let count = std.num.min(8u64, m.completion.items.len())
+    let start = std.num.min(m.completion.selected.saturating_sub(3u64), m.completion.items.len() - count)
+    let height = count.to_f32() * 24.0 + 8.0
+    let left = std.f32.max(0.0, std.f32.min(x, m.win_w - width - 6.0))
+    let below = y + metrics.cell_h + 3.0
+    let top = if below + height <= m.win_h { below } else { std.f32.max(0.0, y - height - 3.0) }
+    v.col("shell_completions", ui.Box { pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("shadow", ch_shadow_box(mut v, pal, width, .Hug, 10.0)) { mut v =>
+            v.col("items", ui.Box { style: ch_sheet_style(mut v, pal, 10.0), pad: ui.Insets.all(4.0) }) { mut v =>
+                v.describe(0u8, "Shell completions")
+                for i in start..start + count {
+                    let selected = i == m.completion.selected
+                    let style = v.style(ui.Style { bg: .Some(ch_accent(pal, if selected { 0.24 } else { 0.0 })), corners: .Squircle, radius: 6.0 })
+                    v.row_ix(i, ui.Box { style, w: .Fill, h: .Fixed { pt: 24.0 }, pad: ui.Insets.xy(8.0, 0.0), align: .Center }) { mut v =>
+                        v.text_box("word", m.completion.items[i].clone(), .Fill, .Hug, ch_text_style(mut v, ch_fg(pal, 1.0), 13.0, ui.FACE_MEDIUM))
+                        if selected { v.text("accept", "↵", ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bind only in integrated kept shells. Other applications, including their
+/// full-screen editors, get the real Tab because no host shortcut owns it.
+priv const BT_COMPLETE_BASH: str = r##"
+if [[ -n "$TERN_PANE" && -s "${__bt_prompt_file%/*}/completion" && ${BASH_VERSINFO[0]} -ge 4 ]]; then
+  __bt_complete() {
+    local COMP_LINE=$READLINE_LINE COMP_POINT=$READLINE_POINT COMP_CWORD COMP_TYPE=9 COMP_KEY=9
+    local -a COMP_WORDS COMPREPLY matches
+    local left=${READLINE_LINE:0:READLINE_POINT} word first spec fn list item action=file
+    word=${left##*[[:space:]]}
+    read -ra COMP_WORDS <<< "$left"
+    [[ -n "$word" ]] || COMP_WORDS+=("")
+    COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+    first=${COMP_WORDS[0]}
+    spec=$(complete -p -- "$first" 2>/dev/null)
+    if (( COMP_CWORD == 0 )); then
+      action=command
+    elif [[ $spec == *' -F '* ]]; then
+      fn=${spec#* -F }; fn=${fn%% *}
+      if declare -F -- "$fn" >/dev/null; then
+        "$fn" "$first" "$word" "${COMP_WORDS[COMP_CWORD-1]}" 2>/dev/null
+      fi
+    elif [[ $spec == *' -W '* ]]; then
+      list=${spec#* -W }; list=${list% *}; list=${list#\'}; list=${list%\'}
+      read -ra COMPREPLY <<< "$list"
+    elif [[ $first == cd ]]; then
+      action=directory
+    fi
+    if (( ${#COMPREPLY[@]} )); then
+      for item in "${COMPREPLY[@]}"; do
+        [[ $item == "$word"* ]] && matches+=("$item")
+        (( ${#matches[@]} >= 128 )) && break
+      done
+    else
+      while IFS= read -r item; do
+        [[ $action != command && -d $item && $item != */ ]] && item+=/
+        matches+=("$item")
+        (( ${#matches[@]} >= 128 )) && break
+      done < <(compgen -A "$action" -- "$word")
+    fi
+    "$HSM_BTERM" ctl offer-completions "$TERN_PANE" -- "$word" "${matches[@]}"
+  }
+  bind -x '"\C-i":__bt_complete'
+fi
+"##
+
+priv const BT_COMPLETE_ZSH: str = r##"
+if [[ -n "$TERN_PANE" && -s "${__bt_prompt_file%/*}/completion" ]]; then
+  __bt_complete() {
+    emulate -L zsh
+    local word=$PREFIX
+    local -a matches
+    if (( $+functions[_main_complete] && ! $+functions[compadd] )); then
+      # Ask zsh to filter its own completers' arguments without inserting them.
+      compadd() {
+        local -a found
+        builtin compadd -O found "$@"
+        matches+=("${found[@]}")
+      }
+      {
+        _main_complete 2>/dev/null
+      } always {
+        unfunction compadd
+      }
+    fi
+    if (( ! $#matches )); then
+      if (( CURRENT == 1 )) && [[ $word != */* ]]; then
+        matches=("${(@k)commands}" "${(@k)functions}" "${(@k)builtins}")
+        matches=("${(@M)matches:#${(b)word}*}")
+      else
+        matches=("$word"*(N))
+      fi
+    fi
+    builtin compadd -Q -S '' -- "$word"
+    compstate[insert]=''
+    compstate[list]=''
+    "$HSM_BTERM" ctl offer-completions "$TERN_PANE" -- "$word" "${matches[@]:0:128}"
+  }
+  zle -C __bt_complete complete-word __bt_complete
+  bindkey '^I' __bt_complete
+fi
+"##
+
+priv const BT_COMPLETE_FISH: str = r##"
+if test -n "$TERN_PANE" -a -s (path dirname "$__bt_prompt_file")/completion
+  function __bt_complete
+    set -l word (commandline -ct)
+    set -l matches
+    for pair in (complete -C (commandline -cp))
+      set -a matches (string split -m 1 -f 1 \t -- "$pair")
+      if test (count $matches) -ge 128
+        break
+      end
+    end
+    "$HSM_BTERM" ctl offer-completions "$TERN_PANE" -- "$word" $matches
+    commandline -f repaint
+  end
+  function __bt_bind_complete --on-event fish_prompt
+    bind \t __bt_complete
+    functions -e __bt_bind_complete
+  end
+end
+"##

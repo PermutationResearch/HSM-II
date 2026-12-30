@@ -1,0 +1,42 @@
+// `models` and `usage` with the person's extensions loaded, so that a provider
+// one of them registers is listed too.
+
+namespace agent
+
+/// Starts the extensions, or only those named with `--no-extensions`.
+priv fn listing_load(desk: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let given: Vec<str> = [e.clone() for e in std.text.lines(std.sys.Env.var("AGENT_LIST_EXT") ?? "")]
+    if (std.sys.Env.var("AGENT_LIST_ONLY") ?? "") == "1" {
+        if given.is_empty() { return }
+        Addons.note("no_extensions", "on")
+    }
+    std.sys.Fs.make_dir_all(desk)?
+    let _ = ext_load(desk, std.sys.Fs.resolve(".")?, given, [], false)?
+}
+
+pub fn models_listed(first: str, pattern: str, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !one_of(["", "chat", "all"], std.sys.Env.var("AGENT_LIST_KIND") ?? "") { fail Failed { why: "the servers we ask do not say what kind a model is; --kind is chat or all" } }
+    let desk = "${desk_of("listing-${Posix.pid()}")}"
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    defer { let _ = try std.sys.Fs.remove_tree(desk) }
+    provide { Addons.Held(host) } {
+        listing_load(desk)?
+        let code = start_models(first, pattern, json)?
+        Addons.stop()
+        code
+    }
+}
+
+pub fn usage_listed(first: str, provider: str, redact: bool, history: bool, days: u64, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let desk = "${desk_of("listing-${Posix.pid()}")}"
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    defer { let _ = try std.sys.Fs.remove_tree(desk) }
+    provide { Addons.Held(host) } {
+        listing_load(desk)?
+        let code = usage_cli(first, provider, redact, history, days, json)?
+        Addons.stop()
+        code
+    }
+}
