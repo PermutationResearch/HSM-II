@@ -46,19 +46,20 @@ invoice or a monthly cost baseline.
 - Tests run once. Missing selected credentials, failed installs/builds, skipped
   or empty supported test runs, and missing prerequisites fail validation.
   The final gate rejects failed, cancelled, skipped or absent dependencies.
-- All suites have 30 seconds to prepare dependencies and 60 seconds
+- Ordinary suites have 30 seconds to prepare dependencies and 60 seconds
   for all setup, including service initialization. The job start timestamp
   comes from GitHub. Missing timing metadata fails the job. Test commands
   have 60 seconds on PRs and 150 seconds on main and the merge queue. Total
   running time must stay below 150 seconds within a four-minute job.
-- The required Rust workspace job has the same limits. It compiles the
+- The required Rust workspace job has a 300-minute deadline and five minutes
+  for setup, because it builds the whole workspace cold. It compiles the
   locked workspace with `--no-run`, then invokes
   `bash scripts/cargo-reliable.sh test --workspace --locked -- --include-ignored`.
-  The build command has a 150-second limit within the total running budget.
   The job summary reports each phase and the `timings-rust-workspace` artifact
   retains command timings.
   A timeout or any failed build, fixture or test still fails the full gate.
-- The required live Console job has the same four-minute deadline. It runs the entire
+- The required live Console job has a 30-minute deadline, with 20 minutes for
+  tests, because a local CPU model answers its live turns. It runs the entire
   Console package once with the signed worker, verified backend, Chromium
   and real local Ollama. Its job summary and `timings-live-console` artifact
   report each phase against those limits. The full gate still
