@@ -1,0 +1,4 @@
+.blood/
+__pycache__/
+/rewind
+*.log

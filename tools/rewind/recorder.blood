@@ -1,0 +1,285 @@
+namespace rewind
+
+/// The C that is compiled into a recorded program.
+pub const RECORDER: str = r#"// The part of `rewind` that runs inside the recorded program. `ir.blood` adds
+// calls to rw_enter, rw_line and rw_leave; these write what happened to the
+// file named by REWIND_LOG. It is merged into every rewritten object, so
+// all of it is weak and the linker keeps one copy.
+//
+// The log is a shared mapping, so what was written survives any crash. It
+// starts with "REWIND01" and the length used so far; `log.blood` lists the records.
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#else
+#include <sys/uio.h>
+#endif
+
+#define KEEP __attribute__((weak, visibility("hidden")))
+#define STEP 0x1000000u // The file grows by this much.
+
+// Written by ir.blood as constants; the shapes must agree.
+struct ty;
+struct link { uint32_t at, kind; const struct ty *to; }; // kind 0: a str; 1: ptr and len
+struct ty { uint32_t size, links; const struct link *link; };
+struct fn {
+  uint32_t id, vars, sites, text_len; // id is given at the first call
+  const char *text;
+  const struct ty *const *types;
+  const uint8_t *seen; // [sites][vars]: 1 if the variable is in scope there, 2 if so and vars has where its address is
+};
+struct frame { // lives on the recorded function's stack
+  uint64_t id;
+  struct fn *fn;
+  void *const *vars;
+  // For each variable, how many values had been freed when the function last
+  // used it. The function itself writes these.
+  uint64_t *uses;
+  struct blob *last;
+  uint32_t line;
+};
+struct blob { uint32_t len, cap; uint8_t *at; uint64_t gone; }; // gone: 1 + the use after which it was freed
+
+KEEP pthread_mutex_t rw_lock = PTHREAD_MUTEX_INITIALIZER;
+KEEP pthread_once_t rw_once = PTHREAD_ONCE_INIT;
+KEEP uint8_t *rw_log;
+KEEP uint64_t rw_max, rw_size, rw_frames;
+KEEP uint32_t rw_fns, rw_threads;
+KEEP int rw_fd;
+KEEP struct blob rw_new;
+KEEP _Atomic uint64_t rw_seq; // values freed so far
+// When an address was last freed. Two addresses may share a place; then the
+// older one is forgotten and its value shows as it is in memory.
+#define PLACES (1u << 18)
+KEEP struct { _Atomic uint64_t at, seq; } rw_gone[PLACES];
+KEEP __thread int rw_busy;
+KEEP __thread uint32_t rw_thread;
+KEEP __thread struct frame *rw_top;
+
+// Reads memory that may be gone: a moved or freed value keeps its old pointer.
+KEEP int rw_read(const void *from, void *to, size_t n) {
+#ifdef __APPLE__
+  mach_vm_size_t got = 0;
+  return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)from, n, (mach_vm_address_t)to, &got) == KERN_SUCCESS && got == n;
+#else
+  struct iovec a = {to, n}, b = {(void *)from, n};
+  return process_vm_readv(getpid(), &a, 1, &b, 1, 0) == (ssize_t)n;
+#endif
+}
+
+KEEP uint32_t rw_place(uint64_t p) { return (uint32_t)((p >> 4) * 0x9E3779B97F4A7C15u >> 46); }
+
+// Called by Blood's own free functions. Without a capacity nothing is freed.
+KEEP void rw_freed(uint64_t p, int64_t cap) {
+  if (cap <= 0 || !p) return;
+  uint32_t k = rw_place(p);
+  rw_gone[k].at = p;
+  rw_gone[k].seq = ++rw_seq;
+}
+
+// Has anything this value holds been freed after its last use?
+KEEP int rw_is_gone(const struct ty *t, const uint8_t *own, uint64_t use) {
+  for (uint32_t k = 0; k < t->links; k++) {
+    uint64_t p;
+    memcpy(&p, own + t->link[k].at, 8);
+    uint32_t at = rw_place(p);
+    if (rw_gone[at].at == p && rw_gone[at].seq > use) return 1;
+  }
+  return 0;
+}
+
+KEEP void rw_child(void) { rw_log = 0; rw_busy = 1; }
+
+KEEP void rw_start(void) {
+  const char *path = getenv("REWIND_LOG"), *max = getenv("REWIND_MAX");
+  if (!path) return;
+  rw_max = max ? strtoull(max, 0, 10) : 256u << 20;
+  int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  // A program it starts must not write over this log.
+  unsetenv("REWIND_LOG");
+  if (fd < 0 || ftruncate(fd, STEP)) return;
+  void *at = mmap(0, rw_max, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (at == MAP_FAILED) return;
+  rw_fd = fd;
+  rw_size = STEP;
+  pthread_atfork(0, 0, rw_child);
+  memcpy(at, "REWIND01", 8);
+  *(uint64_t *)((char *)at + 8) = 16;
+  rw_log = at;
+}
+
+// One record: its kind, four numbers and some bytes, a multiple of 8 long.
+KEEP void rw_put(uint8_t kind, uint64_t frame, uint32_t a, uint32_t b, const void *data, uint32_t len) {
+  if (!rw_log) return;
+  uint64_t at = *(uint64_t *)(rw_log + 8), end = at + 24 + ((len + 7u) & ~7u);
+  int full = end + 24 > rw_max;
+  if (full) kind = 'X', len = 0, end = at + 24;
+  if (end > rw_size) {
+    uint64_t size = rw_size + STEP < end ? end : rw_size + STEP;
+    if (size > rw_max) size = rw_max;
+    if (ftruncate(rw_fd, size)) { rw_log = 0; return; }
+    rw_size = size;
+  }
+  uint8_t *p = rw_log + at;
+  uint32_t head[2] = {kind, len};
+  memcpy(p, head, 8);
+  memcpy(p + 8, &frame, 8);
+  memcpy(p + 16, &a, 4);
+  memcpy(p + 20, &b, 4);
+  if (len) memcpy(p + 24, data, len);
+  *(volatile uint64_t *)(rw_log + 8) = end;
+  if (full) rw_log = 0;
+}
+
+KEEP uint8_t *rw_room(uint32_t n) {
+  if (rw_new.len + n > rw_new.cap) {
+    uint32_t cap = (rw_new.len + n) * 2;
+    uint8_t *more = realloc(rw_new.at, cap);
+    if (!more) return 0;
+    rw_new.at = more;
+    rw_new.cap = cap;
+  }
+  rw_new.len += n;
+  return rw_new.at + rw_new.len - n;
+}
+
+// Adds a value: its own bytes, then for each link how many items follow and
+// each of those the same way. Only the first items of a long list are kept.
+KEEP void rw_value(const struct ty *t, const uint8_t *own, int deep) {
+  for (uint32_t k = 0; k < t->links; k++) {
+    const struct link *l = &t->link[k];
+    uint64_t w[3] = {0, 0, 0};
+    memcpy(w, own + l->at, l->kind ? 16 : 24);
+    uint32_t n = 0, at = rw_new.len, size = l->to->size, most = l->kind ? 16 : 120;
+    if (!rw_room(4)) return;
+    // A capacity below "borrowed" marks a short text kept in the value itself.
+    int inside = !l->kind && (int64_t)w[2] < (int64_t)0xB000000000000000u;
+    if (!inside && w[0] > 4095 && w[1] && w[1] < (1ull << 40) && size && deep < 4 && rw_new.len < 8192) {
+      n = w[1] < most ? w[1] : most;
+      uint8_t *to = rw_room(n * size);
+      if (!to) return;
+      if (!rw_read((void *)w[0], to, (size_t)n * size)) { rw_new.len = at + 4; n = 0; }
+    }
+    memcpy(rw_new.at + at, &n, 4);
+    if (l->to->links && size <= 512)
+      for (uint32_t i = 0; i < n; i++) {
+        uint8_t item[512]; // rw_new moves as it grows
+        memcpy(item, rw_new.at + at + 4 + i * size, size);
+        rw_value(l->to, item, deep + 1);
+      }
+  }
+}
+
+KEEP void rw_changes(struct frame *f, uint32_t site) {
+  const uint8_t *seen = f->fn->seen + (size_t)site * f->fn->vars;
+  for (uint32_t v = 0; v < f->fn->vars; v++) {
+    if (!seen[v]) continue;
+    const struct ty *t = f->fn->types[v];
+    rw_new.len = 0;
+    uint8_t *own = rw_room(t->size ? t->size : 1);
+    const char *from = f->vars[v];
+    if (!own || (seen[v] == 2 && !rw_read(from, &from, 8))) continue;
+    // What lies beside our own frame is this function's and needs no asking.
+    int64_t away = from - (char *)f;
+    if (away > -2048 && away < 2048 && t->size < 1024) memcpy(own, from, t->size);
+    else if (t->size && !rw_read(from, own, t->size)) continue;
+    rw_new.len = t->size;
+    struct blob *old = &f->last[v];
+    // Freed or moved away: the pointer is still there, what it meant is not.
+    // Whoever changes a value for us leaves other bytes behind.
+    if (t->links) {
+      uint64_t use = f->uses[v];
+      if (old->gone == use + 1) continue;
+      if (rw_is_gone(t, own, use) && (!old->at || !memcmp(old->at, own, t->size))) {
+        if (old->at) rw_put('D', f->id, v, 0, 0, 0);
+        old->gone = use + 1;
+        continue;
+      }
+      // Used again after it was freed: it has a new value, maybe with the same bytes.
+      if (old->gone) old->gone = 0, old->len = UINT32_MAX;
+    }
+    if (t->links && t->size <= 512) {
+      uint8_t copy[512];
+      memcpy(copy, own, t->size);
+      rw_value(t, copy, 0);
+    }
+    if (old->at && old->len == rw_new.len && !memcmp(old->at, rw_new.at, old->len)) continue;
+    if (old->cap < rw_new.len || !old->at) {
+      free(old->at);
+      old->cap = rw_new.len + 16;
+      old->at = malloc(old->cap);
+      if (!old->at) { old->cap = 0; continue; }
+    }
+    memcpy(old->at, rw_new.at, rw_new.len);
+    old->len = rw_new.len;
+    rw_put('C', f->id, v, 0, rw_new.at, rw_new.len);
+  }
+}
+
+KEEP void rw_enter(struct frame *f, struct fn *fn, void *const *vars, uint64_t *uses) {
+  memset(f, 0, sizeof *f);
+  for (uint32_t v = 0; v < fn->vars; v++) uses[v] = rw_seq;
+  if (rw_busy) return;
+  rw_busy = 1;
+  pthread_once(&rw_once, rw_start);
+  if (rw_log) {
+    pthread_mutex_lock(&rw_lock);
+    if (!rw_thread) rw_thread = ++rw_threads;
+    if (!fn->id) {
+      uint32_t id = ++rw_fns;
+      rw_put('F', 0, id, 0, fn->text, fn->text_len);
+      fn->id = id;
+    }
+    f->fn = fn;
+    f->vars = vars;
+    f->uses = uses;
+    f->last = fn->vars ? calloc(fn->vars, sizeof *f->last) : 0;
+    // The caller is further up the same stack. Anything else is another
+    // task's frame, or one that a failure left without telling us.
+    struct frame *up = rw_top;
+    uint64_t caller = (char *)up > (char *)f && (char *)up - (char *)f < (8 << 20) ? up->id : 0;
+    if (f->last || !fn->vars) {
+      f->id = ++rw_frames;
+      rw_put('N', f->id, fn->id, rw_thread, &caller, 8);
+      rw_top = f;
+    }
+    pthread_mutex_unlock(&rw_lock);
+  }
+  rw_busy = 0;
+}
+
+KEEP void rw_line(struct frame *f, uint32_t site, uint32_t line) {
+  if (!f->id || rw_busy || !rw_log) return;
+  rw_busy = 1;
+  pthread_mutex_lock(&rw_lock);
+  rw_changes(f, site);
+  // Several pieces of one line are one step.
+  if (rw_top != f || f->line != line) rw_put('L', f->id, site, rw_thread, 0, 0);
+  f->line = line;
+  rw_top = f;
+  pthread_mutex_unlock(&rw_lock);
+  rw_busy = 0;
+}
+
+KEEP void rw_leave(struct frame *f, uint32_t site) {
+  if (!f->id || rw_busy) return;
+  rw_busy = 1;
+  pthread_mutex_lock(&rw_lock);
+  if (rw_log) {
+    rw_changes(f, site);
+    rw_put('R', f->id, 0, rw_thread, 0, 0);
+  }
+  for (uint32_t v = 0; v < f->fn->vars; v++) free(f->last[v].at);
+  free(f->last);
+  f->id = 0;
+  pthread_mutex_unlock(&rw_lock);
+  rw_busy = 0;
+}
+"#

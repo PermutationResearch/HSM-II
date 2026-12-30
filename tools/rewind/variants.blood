@@ -1,0 +1,104 @@
+namespace rewind
+
+// The names of an enum's variants. LLVM's records have them only for enums
+// without values, and Blood before 0.0.26 leaves them out there too, so they
+// are read from the source beside the functions that were recorded.
+
+/// The variants of each enum declared in a source text; one that holds a value
+/// ends in `(…)`. An enum we cannot read for certain gets an empty list.
+pub fn variants_in(source: str, mut found: Map<str, Vec<str>>) {
+    let text: str = ""
+    for l in std.text.lines(source) {
+        let t = std.text.trim(l)
+        if t.starts_with("//") || t.starts_with("@") { continue }
+        text.push(match (try std.text.split_once(l, "//")) { .Ok(c) => c.before.clone(), .Err(_) => l.clone() })
+        text.push("\n")
+    }
+    let at: u64 = 0
+    loop {
+        let k = text[at..].find("enum ") ?? break
+        let from = at + k + 5
+        let starts = at + k == 0 || text.byte(at + k - 1) == ' ' || text.byte(at + k - 1) == '\n'
+        at = from
+        let end = word_end(text, from)
+        // One with type parameters has another name in every use.
+        if !starts || end == from || !std.text.trim_start(text[end..]).starts_with("{") { continue }
+        let name = text[from..end].clone()
+        let list = variants(text, end + (text[end..].find("{") ?? 0) + 1)
+        // Two enums of one name: we cannot tell which is meant.
+        let known = found.contains(name)
+        found.insert(name, if known { [] } else { list })
+    }
+}
+
+priv fn word_end(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && (std.text.is_ascii_alnum(text.byte(end)) || text.byte(end) == '_') { end += 1 }
+    end
+}
+
+/// Reads up to the `}` that ends the enum whose body begins at `from`.
+priv fn variants(text: str, from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let deep: u64 = 0
+    let at = from
+    while at < text.len() {
+        let c = text.byte(at)
+        if deep == 0 && c == '}' { return out }
+        // A variant with a number of its own is not counted from 0.
+        if deep == 0 && c == '=' { return [] }
+        if c == '(' || c == '{' || c == '<' || c == '[' {
+            if deep == 0 && !out.is_empty() { let last = out.len() - 1; out[last] = "${out[last]}(…)" }
+            deep += 1
+        }
+        if (c == ')' || c == '}' || c == '>' || c == ']') && deep > 0 { deep -= 1 }
+        let end = word_end(text, at)
+        if deep == 0 && end > at { out.push(text[at..end].clone()); at = end; continue }
+        at += 1
+    }
+    []
+}
+
+/// Gives the enums of a recording their names, as far as the sources are there.
+pub fn Log.name_variants(mut l: Log) needs { std.sys.Fs } {
+    let found: Map<str, Vec<str>> = Map.new()
+    let seen: Set<str> = Set.new()
+    for f in l.funcs {
+        let dir = (std.text.rsplit_once(f.file, "/") ?? continue).before.clone()
+        if !dir.starts_with("/") || seen.contains(dir) { continue }
+        seen.insert(dir.clone())
+        for e in std.sys.Fs.list(dir) ?? [] {
+            if !e.name.ends_with(".blood") { continue }
+            variants_in(std.sys.Fs.read_text("$dir/${e.name}") ?? continue, mut found)
+        }
+    }
+    for k in 0..l.funcs.len() {
+        for id in [id for (id, _) in l.funcs[k].types.of.entries()] {
+            let ty = l.funcs[k].types.of.get_cloned(id) ?? continue
+            if !(ty.kind is .Choice) { continue }
+            ty.names = found.get_cloned(ty.name) ?? []
+            l.funcs[k].types.of.insert(id, ty)
+        }
+    }
+}
+
+test "variants are read from source" {
+    let found: Map<str, Vec<str>> = Map.new()
+    variants_in("""
+        pub enum Mood { Calm, Loud }
+        /// enum Not { This }
+        priv enum Shape {
+            /// round
+            Circle(f64),
+            @help(text: "a")
+            Box { w: u64, h: Map<str, u64> }, // two
+            None,
+        }
+        enum Coded { A = 5, B }
+        enum Either<T> { Left(T), Right }
+        """, mut found)
+    assert found.get_cloned("Mood") == .Some(["Calm", "Loud"])
+    assert found.get_cloned("Shape") == .Some(["Circle(…)", "Box(…)", "None"])
+    assert found.get_cloned("Coded") == .Some([])
+    assert found.len() == 3
+}

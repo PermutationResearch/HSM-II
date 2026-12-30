@@ -1,0 +1,192 @@
+namespace rewind
+
+// Moving through a recording. Every command is a change of `at`, the step we
+// stand on: the line that is about to run. Nothing runs again.
+
+pub struct Player { pub log: Log, pub at: u64 = 0, pub said: str = "", priv sources: Map<str, Vec<str>> = Map.new() }
+
+priv fn Player.frame(p: Player) -> u64 { p.log.steps[p.at].frame }
+priv fn Player.last(p: Player) -> u64 { p.log.steps.len() - 1 }
+
+/// The last step that `frame` took before `step`, or none.
+priv fn Player.before(p: Player, frame: u64, step: u64) -> Option<u64> {
+    let n = below(p.log.frames[frame].steps, step)
+    if n == 0 { .None } else { .Some(p.log.frames[frame].steps[n - 1]) }
+}
+/// The first step that `frame` takes after `step`, or none.
+priv fn Player.after(p: Player, frame: u64, step: u64) -> Option<u64> {
+    let n = below(p.log.frames[frame].steps, step + 1)
+    if n == p.log.frames[frame].steps.len() { .None } else { .Some(p.log.frames[frame].steps[n]) }
+}
+
+/// The next step in this call or, when it has ended, in whoever called it.
+priv fn Player.onward(p: Player, from: u64) -> Option<u64> {
+    let f = from
+    for _ in 0..10000u64 {
+        if f == 0 { return .None }
+        if p.after(f, p.at) is .Some(s) { return .Some(s) }
+        f = p.log.frames[f].caller
+    }
+    .None
+}
+
+/// Where this call was made.
+priv fn Player.call_of(p: Player, frame: u64) -> Option<u64> {
+    let f = p.log.frames[frame]
+    if f.caller == 0 { .None } else { p.before(f.caller, f.born) }
+}
+
+priv fn Player.go(mut p: Player, to: Option<u64>, otherwise: str) {
+    match to { .Some(s) => p.at = s, .None => p.said = otherwise.clone() }
+}
+
+/// Does one command. False: there is no such command.
+pub fn Player.act(mut p: Player, line: str) -> bool {
+    p.said = ""
+    let words = std.text.split_whitespace(line)
+    if words.is_empty() { return true }
+    let more = if words.len() > 1 { words[1].clone() } else { "" }
+    let here = p.frame()
+    match words[0] {
+        "step" => if p.at < p.last() { p.at += 1 } else { p.said = p.ending() },
+        "back" => if p.at > 0 { p.at -= 1 } else { p.said = "this is where it began" },
+        "next" => { let to = p.onward(here); let end = p.ending(); p.go(to, end) },
+        "prev" => { let to = p.before(here, p.at); if to is .None { to = p.call_of(here) }; p.go(to, "this is where it began") },
+        "out" => { let to = p.onward(p.log.frames[here].caller); p.go(to, "nothing recorded called this") },
+        "caller" => { let to = p.call_of(here); p.go(to, "nothing recorded called this") },
+        "start" => p.at = 0,
+        "end" => p.at = p.last(),
+        "goto" => { let n = number(more); if n == 0 || n > p.log.steps.len() { p.said = "steps go from 1 to ${p.log.steps.len()}" } else { p.at = n - 1 } },
+        "line" => p.seek(more, true),
+        "line-" => p.seek(more, false),
+        "call" => p.find_call(more),
+        "who" => p.who(more),
+        "history" => p.history(more),
+        "show" => { let v = p.variable(more); if v is .Some(k) { p.said = "$more = ${p.value(here, k, p.at) ?? "not set yet"}" } },
+        _ => { p.said = "no such command: ${words[0]}"; return false },
+    }
+    true
+}
+
+pub fn Player.ending(p: Player) -> str {
+    if p.log.full { "the recording was full here; the program went on (--max sets the size)" }
+    else if p.log.frames[p.frame()].returned { "this is where it ended" }
+    else { "this is the last line that ran: the program stopped here" }
+}
+
+/// `40` is a line of the file we are in; `lib.blood:40` of another one.
+priv fn Player.seek(mut p: Player, place: str, forward: bool) {
+    let cut = std.text.split(place, ":")
+    let wanted = number(cut[cut.len() - 1])
+    let file = if cut.len() > 1 { "/${cut[0]}" } else { p.log.funcs[p.log.func(p.at)].file.clone() }
+    let s = p.at
+    while if forward { s < p.last() } else { s > 0 } {
+        if forward { s += 1 } else { s -= 1 }
+        if p.log.line(s) == wanted && p.log.funcs[p.log.func(s)].file.ends_with(file) { p.at = s; return }
+    }
+    p.said = "line $place does not run ${if forward { "after" } else { "before" }} this"
+}
+
+priv fn Player.find_call(mut p: Player, name: str) {
+    for s in p.at + 1..p.log.steps.len() {
+        let f = p.log.steps[s].frame
+        if p.log.frames[f].steps[0] == s && p.log.funcs[p.log.frames[f].func].name.contains(name) { p.at = s; return }
+    }
+    p.said = "no call of $name after this"
+}
+
+/// The variable of that name; the innermost, if there are several.
+priv fn Player.variable(mut p: Player, name: str) -> Option<u64> {
+    let f = p.log.funcs[p.log.func(p.at)]
+    let seen = p.log.steps[p.at].site
+    let found: Option<u64> = .None
+    for v in 0..f.vars.len() { if f.vars[v].name == name && seen < f.sites.len() && f.sites[seen].seen.byte(v) == '1' { found = .Some(v) } }
+    if found is .None { p.said = "no variable $name here" }
+    found
+}
+
+priv fn Player.value(p: Player, frame: u64, v: u64, step: u64) -> Option<str> {
+    let list = p.log.frames[frame].changes[v]
+    let k = last_at(list, step)
+    if k == list.len() { return .None }
+    .Some(p.valued(frame, v, list[k]))
+}
+
+priv fn Player.valued(p: Player, frame: u64, v: u64, c: Change) -> str {
+    let f = p.log.funcs[p.log.frames[frame].func]
+    if c.gone { return "(freed or moved)" }
+    show_value(f.types, f.vars[v].ty, p.log.bytes[c.at..c.at + c.len])
+}
+
+/// Goes to the line that gave a variable the value it has now.
+priv fn Player.who(mut p: Player, name: str) {
+    let .Some(v) = p.variable(name) else { return }
+    let here = p.frame()
+    let list = p.log.frames[here].changes[v].clone()
+    let k = last_at(list, p.at)
+    if k == list.len() { p.said = "$name has no value yet"; return }
+    let value = p.valued(here, v, list[k])
+    match p.before(here, list[k].step) {
+        .Some(s) => { p.at = s; p.said = "this line made $name $value" },
+        .None => { let to = p.call_of(here); p.go(to, "$name came in as $value"); if p.said.is_empty() { p.said = "$name came in as $value from this call" } },
+    }
+}
+
+priv fn Player.history(mut p: Player, name: str) {
+    let .Some(v) = p.variable(name) else { return }
+    let here = p.frame()
+    let out: str = ""
+    for c in p.log.frames[here].changes[v] {
+        let by = match p.before(here, c.step) { .Some(s) => "step ${s + 1}, line ${p.log.line(s)}", .None => "the call" }
+        out.push("${if out.is_empty() { "" } else { "\n" }}$name = ${p.valued(here, v, c)}  by $by")
+    }
+    p.said = out
+}
+
+/// The variables in scope with their values; `true` marks one that just changed.
+pub fn Player.variables(p: Player) -> Vec<(str, str, bool)> {
+    let out: Vec<(str, str, bool)> = []
+    let here = p.frame()
+    let f = p.log.funcs[p.log.func(p.at)]
+    let site = p.log.steps[p.at].site
+    if site >= f.sites.len() { return out }
+    for v in 0..f.vars.len() {
+        if f.sites[site].seen.byte(v) != '1' { continue }
+        let list = p.log.frames[here].changes[v]
+        let k = last_at(list, p.at)
+        if k == list.len() { continue }
+        out.push((f.vars[v].name.clone(), p.valued(here, v, list[k]), list[k].step == p.at))
+    }
+    out
+}
+
+/// The calls we are inside of, innermost first: a function and a line.
+pub fn Player.stack(p: Player) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let step = p.at
+    loop {
+        let f = p.log.steps[step].frame
+        let func = p.log.funcs[p.log.frames[f].func]
+        out.push((func.name.clone(), "${std.path.file_name(func.file) ?? func.file}:${p.log.line(step)}"))
+        let .Some(up) = p.call_of(f) else { break }
+        step = up
+        if out.len() > 200 { break }
+    }
+    out
+}
+
+pub fn Player.source(mut p: Player) -> Vec<str> needs { std.sys.Fs } {
+    let file = p.log.funcs[p.log.func(p.at)].file.clone()
+    if p.sources.get_cloned(file) is .Some(s) { return s }
+    let text: Option<str> = try std.sys.Fs.read_text(file)
+    let lines = [plain(std.text.replace(l, "\t", "    ")) for l in std.text.lines(text ?? "")]
+    p.sources.insert(file, lines.clone())
+    lines
+}
+
+/// Control characters would move the cursor; they are left out.
+pub fn plain(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text) { if b >= ' ' && b != 127 { out.push_byte(b) } }
+    std.text.from_utf8_lossy(out.view_of())
+}

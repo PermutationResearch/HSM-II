@@ -1,0 +1,125 @@
+namespace rewind
+
+priv const HELP: str = "→ step  ← back  ↓ next  ↑ prev  o out  c caller  g start  G end  w who set  h history  : command  q quit"
+
+/// Nanoseconds: more than a lifetime.
+priv const FOREVER: u64 = 18446744073709551615u64
+
+priv fn painted(code: str, text: str, colour: bool) -> str { if colour { "\u{1b}[${code}m$text\u{1b}[0m" } else { text.clone() } }
+
+/// The first `cols` letters.
+priv fn cut(text: str, cols: u64) -> str {
+    let n: u64 = 0
+    if std.text.char_count(text) <= cols { return text.clone() }
+    for i in 0..text.len() {
+        if !std.text.is_char_boundary(text, i) { continue }
+        if n + 1 == cols { return "${text[0..i]}…" }
+        n += 1
+    }
+    text.clone()
+}
+
+/// The step we stand on as at most `rows` lines: where it is, the source around
+/// it, the variables, and who called.
+pub fn Player.draw(mut p: Player, rows: u64, cols: u64, colour: bool) -> Vec<str> needs { std.sys.Fs } {
+    let stack = p.stack()
+    let source = p.source()
+    let vars = p.variables()
+    let line = p.log.line(p.at)
+    let out: Vec<str> = []
+    let head = "step ${p.at + 1} of ${p.log.steps.len()}  ${stack[0].1}  ${stack[0].0}"
+    out.push(painted("7", cut(head, cols), colour))
+    let calls = std.num.min(stack.len() - 1, std.num.max(rows / 6, 1))
+    let shown = std.num.min(vars.len(), std.num.max(rows / 3, 3))
+    let used = 4 + calls + shown
+    let around = if rows > used + 3 { std.num.min((rows - used - 1) / 2, 12) } else { 1 }
+    let first = if line > around { line - around } else { 1 }
+    for n in first..line + around + 1 {
+        if n > source.len() { break }
+        let mark = if n == line { ">" } else { " " }
+        let text = cut("$mark ${std.text.concat("     "[0..5 - std.num.min(std.text.decimal_len(n), 5)], "$n")}  ${source[n - 1]}", cols)
+        out.push(if n == line { painted("1;33", text, colour) } else { text })
+    }
+    if source.is_empty() { out.push("> line $line (the source file is not there)") }
+    out.push("")
+    for k in 0..shown {
+        let (name, value, new) = (vars[k].0.clone(), vars[k].1.clone(), vars[k].2)
+        let text = cut("${if new { "*" } else { " " }} $name = ${plain(value)}", cols)
+        out.push(if new { painted("32", text, colour) } else { text })
+    }
+    if shown < vars.len() { out.push("  and ${vars.len() - shown} more") }
+    for k in 1..calls + 1 { out.push(painted("2", cut("  from ${stack[k].0}  ${stack[k].1}", cols), colour)) }
+    if calls + 1 < stack.len() { out.push(painted("2", "  and ${stack.len() - 1 - calls} calls further out", colour)) }
+    out
+}
+
+/// How long the first key is: an arrow is three bytes, others are one letter.
+priv fn key_len(keys: str) -> u64 {
+    if keys.len() >= 3 && (keys.starts_with("\u{1b}[") || keys.starts_with("\u{1b}O")) { return 3 }
+    let n: u64 = 1
+    while n < keys.len() && !std.text.is_char_boundary(keys, n) { n += 1 }
+    n
+}
+
+/// Runs the player on this terminal until `q`.
+pub fn Player.play(mut p: Player) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError } {
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    defer {
+        let _ = try std.sys.Stdio.write_out("\u{1b}[?25h\u{1b}[?1049l")
+        let _ = try std.sys.Tty.restore(tty, before)
+    }
+    std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[?25l")?
+    // What is being typed after `:`, `w` or `h`; the command it completes.
+    let typing = false
+    let typed: str = ""
+    // Keys that came in but are not looked at yet: several can come at once.
+    let waiting: str = ""
+    loop {
+        let (rows, cols): (u64, u64) = match (try std.sys.Tty.winsize(tty)) {
+            .Ok(s) if s.rows > 0 && s.cols > 0 => (s.rows.to_u64(), s.cols.to_u64()),
+            _ => (24, 80),
+        }
+        let said = [plain(l) for l in std.text.lines(p.said)]
+        let room = if said.len() > 1 { rows - std.num.min(said.len(), rows / 2) - 1 } else { rows - 2 }
+        let page = "\u{1b}[H"
+        let left = rows
+        for l in p.draw(room, cols, true) { if left > 2 { page.push("$l\u{1b}[K\r\n"); left -= 1 } }
+        for l in said { if left > 1 { page.push("${cut(l, cols)}\u{1b}[K\r\n"); left -= 1 } }
+        page.push(if typing { ":$typed\u{1b}[K" } else { "\u{1b}[2m${cut(HELP, cols)}\u{1b}[0m\u{1b}[K" })
+        page.push("\u{1b}[J")
+        std.sys.Stdio.write_out(page)?
+        if waiting.is_empty() {
+            let got = std.bytes.Bytes.new()
+            if std.sys.read_fd_within(0i32, "the terminal", mut got, FOREVER, true)? == 0 { return }
+            waiting = std.text.from_utf8_lossy(got.view_of())
+        }
+        let n = key_len(waiting)
+        let key = waiting[0..n].clone()
+        waiting = waiting[n..].clone()
+        if typing {
+            if key == "\r" || key == "\n" { typing = false; let _ = p.act(typed) }
+            else if key == "\u{1b}" || key == "\u{3}" { typing = false }
+            else if key == "\u{7f}" { let n = std.text.floor_char_boundary(typed, if typed.len() > 0 { typed.len() - 1 } else { 0 }); typed = typed[0..n].clone() }
+            else { typed.push(plain(key)) }
+            continue
+        }
+        let command = match key {
+            "\u{1b}[C" | "\u{1b}OC" | " " | "l" => "step",
+            "\u{1b}[D" | "\u{1b}OD" | "b" => "back",
+            "\u{1b}[B" | "\u{1b}OB" | "j" | "n" => "next",
+            "\u{1b}[A" | "\u{1b}OA" | "k" | "p" => "prev",
+            "o" => "out",
+            "c" => "caller",
+            "g" => "start",
+            "G" => "end",
+            _ => "",
+        }
+        if key == "q" || key == "\u{3}" { return }
+        if key == ":" { typing = true; typed = "" }
+        if key == "w" { typing = true; typed = "who " }
+        if key == "h" { typing = true; typed = "history " }
+        if !command.is_empty() { let _ = p.act(command) }
+    }
+}

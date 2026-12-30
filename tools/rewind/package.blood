@@ -1,0 +1,8 @@
+/// Records a Blood program line by line and steps through it in both directions. See README.md.
+Package {
+    name: "rewind"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    entry: "rewind.main"
+    ffi: Ffi { symbols: [] }
+}
