@@ -10,22 +10,31 @@ export function location(id, home) {
 function endpoint(origin) {
   const url = new URL(origin);
   const local = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
-  if (url.origin !== origin || !(url.protocol === "https:" || (local && url.protocol === "http:"))) {
+  if (
+    url.origin !== origin ||
+    !(url.protocol === "https:" || (local && url.protocol === "http:"))
+  ) {
     throw Error("Invalid origin");
   }
   return url;
 }
 
 function checkTarget(session, conversation) {
-  if (typeof session !== "string" || !session.trim() || typeof conversation !== "string" ||
-      !/^[1-9][0-9]{0,19}$/.test(conversation)) throw Error("Invalid session or conversation");
+  if (
+    typeof session !== "string" ||
+    !session.trim() ||
+    typeof conversation !== "string" ||
+    !/^[1-9][0-9]{0,19}$/.test(conversation)
+  )
+    throw Error("Invalid session or conversation");
 }
 
 export async function profile(id, home = homedir()) {
   const file = await open(location(id, home), "r");
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.uid !== process.getuid() || stat.mode & 0o077) throw Error("Private file required");
+    if (!stat.isFile() || stat.uid !== process.getuid() || stat.mode & 0o077)
+      throw Error("Private file required");
     const { origin, token, session, conversation } = JSON.parse(await file.readFile("utf8"));
     checkTarget(session, conversation);
     const url = endpoint(origin);
@@ -45,7 +54,13 @@ export async function pair(id, session, conversation, link, home = homedir()) {
   checkTarget(session, conversation);
   const url = new URL(link);
   const origin = endpoint(url.origin).origin;
-  if (url.username || url.password || url.search || url.pathname !== "/_pi-roam/sign-in/link/" || !url.hash) {
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.pathname !== "/_pi-roam/sign-in/link/" ||
+    !url.hash
+  ) {
     throw Error("Expected a device link");
   }
   const secret = url.hash.slice(1);
@@ -54,7 +69,9 @@ export async function pair(id, session, conversation, link, home = homedir()) {
   const file = await open(path, "wx", 0o600);
   try {
     const answer = await fetch(url, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
       headers: { "content-type": "application/json", "user-agent": "Blood Terminal Roam", origin },
       body: JSON.stringify({ token: secret }),
     });

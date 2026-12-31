@@ -12,8 +12,14 @@ export async function pane(t, profile, deviceLink) {
   const keep = join(dirname(bin), "keep");
   const bundled = process.env.BLOOD_ROAM_APP_TEST === "1";
   const env = {
-    HOME: root, SHELL: "/bin/sh", PS1: "$ ", PATH: bundled ? "/usr/bin:/bin:/usr/sbin:/sbin" : dirname(process.execPath) + ":" + process.env.PATH,
-    HSM_TERM_DIR: join(root, "term"), HSM_KEEP_DIR: join(root, "keep"),
+    HOME: root,
+    SHELL: "/bin/sh",
+    PS1: "$ ",
+    PATH: bundled
+      ? "/usr/bin:/bin:/usr/sbin:/sbin"
+      : dirname(process.execPath) + ":" + process.env.PATH,
+    HSM_TERM_DIR: join(root, "term"),
+    HSM_KEEP_DIR: join(root, "keep"),
     // Neither the pairing helper nor the live pane should inherit Node hooks
     // or pick up a different adapter from the launching shell.
     ...(bundled && {
@@ -26,8 +32,11 @@ export async function pane(t, profile, deviceLink) {
   const config = join(root, ".config", "blood-roam");
   if (bundled) {
     // Pair using the app itself. Keep the temporary device link off argv.
-    const child = spawn(join(dirname(bin), "look"),
-      ["roam-pair", "review", profile.session, profile.conversation], { cwd: root, env });
+    const child = spawn(
+      join(dirname(bin), "look"),
+      ["roam-pair", "review", profile.session, profile.conversation],
+      { cwd: root, env },
+    );
     const output = child.stdout.toArray();
     const result = once(child, "close");
     child.stdin.end(await deviceLink());
@@ -42,7 +51,9 @@ export async function pane(t, profile, deviceLink) {
   const preview = bin === join(import.meta.dirname, "build", "bterm");
   const app = preview
     ? spawn(join(import.meta.dirname, "preview.sh"), ["open", "review"], {
-        cwd: root, env: { ...env, BLOOD_ROAM_HEADLESS: "1", HSM_ROAM_STATE: root }, stdio: "ignore",
+        cwd: root,
+        env: { ...env, BLOOD_ROAM_HEADLESS: "1", HSM_ROAM_STATE: root },
+        stdio: "ignore",
       })
     : spawn(bin, ["--headless"], { cwd: root, env, stdio: "ignore" });
   const ctl = (...args) => spawnSync(bin, ["ctl", ...args], opts).stdout?.trim();
@@ -65,7 +76,18 @@ export async function pane(t, profile, deviceLink) {
       if (view?.includes(expected)) return view;
       await wait(70);
     }
-    assert.fail("Expected " + expected + " in pane " + id + ", got " + view + " / " + ctl("ls") + " / " + ctl("text", id));
+    assert.fail(
+      "Expected " +
+        expected +
+        " in pane " +
+        id +
+        ", got " +
+        view +
+        " / " +
+        ctl("ls") +
+        " / " +
+        ctl("text", id),
+    );
   }
   if (!preview) await shows("1.1", "$");
   const open = () => ctl("open", "bterm://chat/roam/review");
@@ -79,9 +101,9 @@ export async function pane(t, profile, deviceLink) {
   await shows(id, "No messages yet");
   assert.equal(ctl("copy-link"), "bterm://chat/roam/review");
   return {
-    handoff: text => assert.equal(ctl("to-agent", text), id),
+    handoff: (text) => assert.equal(ctl("to-agent", text), id),
     type: (text, ...args) => ctl("type", id, text, ...args),
-    shows: expected => shows(id, expected),
+    shows: (expected) => shows(id, expected),
     async reopen() {
       // Keep a shell open when detaching the last chat would quit the app.
       if (preview) ctl("new-tab");

@@ -2476,8 +2476,8 @@ gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 
 ### Sealed keys, telemetry and vault notes
 
-| Setting                       | What it does                                                                                                                                                                               |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.                                  |
-| `telemetry.otlpExportEnabled` | Accepted for compatibility. This build omits the exporter, including when the setting is true. |
-| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                                                            |
+| Setting                       | What it does                                                                                                                                              |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run. |
+| `telemetry.otlpExportEnabled` | Accepted for compatibility. This build omits the exporter, including when the setting is true.                                                            |
+| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                           |

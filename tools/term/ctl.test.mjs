@@ -2329,8 +2329,11 @@ process.stdin.on("data", (d) => {
   );
   mkdirSync(path.join(m.root, ".config/look"), { recursive: true });
   // Look passes ACP commands to sh. The bundled Node path contains spaces.
-  const quote = word => "'" + word.replaceAll("'", "'\\''") + "'";
-  writeFileSync(path.join(m.root, ".config/look/agents"), `claude = ${quote(process.execPath)} ${quote(file)}\n`);
+  const quote = (word) => "'" + word.replaceAll("'", "'\\''") + "'";
+  writeFileSync(
+    path.join(m.root, ".config/look/agents"),
+    `claude = ${quote(process.execPath)} ${quote(file)}\n`,
+  );
 }
 
 test("copy-link reads only the focused chat and validates its session ID", { skip }, async (t) => {
@@ -3634,7 +3637,9 @@ test("managed omp starts without an automatic download", { skip }, async (t) => 
   writeFileSync(path.join(base, "version"), "v0.0.1\n");
   const bin = path.join(m.root, "bin");
   mkdirSync(bin);
-  writeFileSync(path.join(bin, "curl"), '#!/bin/sh\ntouch "$HOME/requested"\nexit 1\n', { mode: 0o700 });
+  writeFileSync(path.join(bin, "curl"), '#!/bin/sh\ntouch "$HOME/requested"\nexit 1\n', {
+    mode: 0o700,
+  });
   m.env.PATH = bin + ":" + m.env.PATH;
   await m.start();
   assert.equal(m.ok("omp", "status"), "v0.0.1");

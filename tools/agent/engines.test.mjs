@@ -66,11 +66,14 @@ async function with_engine(t, name, body) {
   return l;
 }
 
-test("native Roam keeps the Codex thread, approvals and managed proxy", {
-  skip: process.env.BLOOD_AGENT_ROAM_TEST !== "1" || process.env.TEST_MANAGED_BLOOD !== "1",
-}, async (t) => {
-  // Send CONNECT headers to the local guard only. No TLS or model traffic.
-  const probe = `import os,socket,urllib.parse
+test(
+  "native Roam keeps the Codex thread, approvals and managed proxy",
+  {
+    skip: process.env.BLOOD_AGENT_ROAM_TEST !== "1" || process.env.TEST_MANAGED_BLOOD !== "1",
+  },
+  async (t) => {
+    // Send CONNECT headers to the local guard only. No TLS or model traffic.
+    const probe = `import os,socket,urllib.parse
 proxy=urllib.parse.urlparse(os.environ["HTTPS_PROXY"])
 assert proxy.hostname=="127.0.0.1"
 assert os.environ["OTEL_SDK_DISABLED"]=="true"
@@ -79,23 +82,36 @@ for host in ("ab.chatgpt.com","qa.omp.sh","catalog.stencil.so"):
         link.sendall(("CONNECT "+host+":443 HTTP/1.1\\r\\n\\r\\n").encode())
         assert link.makefile("rb").readline().startswith(b"HTTP/1.1 403 ")
 `;
-  const l = await with_engine(t, "codex", CODEX.replace("import json,os,sys", probe+"import json,os,sys"));
-  const r = await l.pipe("first question\n/roam\nsecond question\n/roam history\n/roam off\n",
-    "--engine", "codex", "--model", "codex-fixture");
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Agent  It says hello\./);
-  assert.doesNotMatch(r.out, /disconnected|NOT OURS/i);
-  const calls = l.told();
-  const threads = calls.filter(x => x.method?.startsWith("thread/"));
-  assert.deepEqual(threads.map(x => x.method), ["thread/start", "thread/resume"]);
-  assert.equal(threads[1].params.threadId, "t-9");
-  assert.equal(threads[1].params.model, "codex-fixture");
-  assert.equal(threads[1].params.sandbox, "read-only");
-  const turns = calls.filter(x => x.method === "turn/start");
-  assert.equal(turns.length, 2);
-  assert.doesNotMatch(JSON.stringify(turns), /\/roam|Pi Roam/);
-  assert.equal(calls.filter(x => x.id === 77 && x.error?.code === -32601).length, 2);
-});
+    const l = await with_engine(
+      t,
+      "codex",
+      CODEX.replace("import json,os,sys", probe + "import json,os,sys"),
+    );
+    const r = await l.pipe(
+      "first question\n/roam\nsecond question\n/roam history\n/roam off\n",
+      "--engine",
+      "codex",
+      "--model",
+      "codex-fixture",
+    );
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /Agent  It says hello\./);
+    assert.doesNotMatch(r.out, /disconnected|NOT OURS/i);
+    const calls = l.told();
+    const threads = calls.filter((x) => x.method?.startsWith("thread/"));
+    assert.deepEqual(
+      threads.map((x) => x.method),
+      ["thread/start", "thread/resume"],
+    );
+    assert.equal(threads[1].params.threadId, "t-9");
+    assert.equal(threads[1].params.model, "codex-fixture");
+    assert.equal(threads[1].params.sandbox, "read-only");
+    const turns = calls.filter((x) => x.method === "turn/start");
+    assert.equal(turns.length, 2);
+    assert.doesNotMatch(JSON.stringify(turns), /\/roam|Pi Roam/);
+    assert.equal(calls.filter((x) => x.id === 77 && x.error?.code === -32601).length, 2);
+  },
+);
 
 test("Codex answers word by word, with only our tools", async (t) => {
   const l = await with_engine(t, "codex", CODEX);

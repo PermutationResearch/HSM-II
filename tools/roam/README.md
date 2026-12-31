@@ -64,18 +64,18 @@ Only the profile name appears in `bterm://chat/roam/review`. Both `look chat roa
 
 ## Working in Pi
 
-| Keys | Action |
-| --- | --- |
-| Tab, F2, Enter | Choose Agent or People, choose follow-up or steer, then send. A People message stays in chat. Typed @names are plain text. |
-| ↑ ↓, Page Up / Down | Scroll the current view. |
-| Ctrl-P, Ctrl-O | See people here or page through history. Ctrl-O again fetches an older page. |
-| Ctrl-B | List the main conversation and subagents. Enter a conversation number to switch. The link still opens the configured conversation. |
-| Ctrl-F | Enter an absolute path to upload a file to the conversation machine. Pi keeps the file even if Ctrl-X removes the mention from your draft. Add a message and press Enter to share. |
-| Ctrl-G | Review a request. Answer questions with Enter or decline with Ctrl-N. Only an eligible person reviewing an elevation can grant Admin in the displayed workspace for 15 minutes with Ctrl-Y. Use Pi for other grants. |
-| Ctrl-C, Ctrl-W, Ctrl-U | Stop an active run if permitted, withdraw your latest queued message, or recover a stopped text message into the editor. Recover messages with mentions or over 16 KB in Pi. |
-| Ctrl-R, Ctrl-D | Retry an unconfirmed message with its original request ID, or discard the local pending record. Discard cannot undo a message already delivered. |
-| Ctrl-T | List machines and shared terminals. Enter a terminal number to attach, `new 1` to open on machine 1, or `close 1` to close terminal 1 if idle. With Use permission, Enter sends a line and Ctrl-C interrupts. Read allows watching. |
-| Esc, Ctrl-Q | Return to chat or detach the pane. Detaching leaves Pi's session and terminals running. Reopen after disconnect. Viewers can also press q. |
+| Keys                   | Action                                                                                                                                                                                                                              |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tab, F2, Enter         | Choose Agent or People, choose follow-up or steer, then send. A People message stays in chat. Typed @names are plain text.                                                                                                          |
+| ↑ ↓, Page Up / Down    | Scroll the current view.                                                                                                                                                                                                            |
+| Ctrl-P, Ctrl-O         | See people here or page through history. Ctrl-O again fetches an older page.                                                                                                                                                        |
+| Ctrl-B                 | List the main conversation and subagents. Enter a conversation number to switch. The link still opens the configured conversation.                                                                                                  |
+| Ctrl-F                 | Enter an absolute path to upload a file to the conversation machine. Pi keeps the file even if Ctrl-X removes the mention from your draft. Add a message and press Enter to share.                                                  |
+| Ctrl-G                 | Review a request. Answer questions with Enter or decline with Ctrl-N. Only an eligible person reviewing an elevation can grant Admin in the displayed workspace for 15 minutes with Ctrl-Y. Use Pi for other grants.                |
+| Ctrl-C, Ctrl-W, Ctrl-U | Stop an active run if permitted, withdraw your latest queued message, or recover a stopped text message into the editor. Recover messages with mentions or over 16 KB in Pi.                                                        |
+| Ctrl-R, Ctrl-D         | Retry an unconfirmed message with its original request ID, or discard the local pending record. Discard cannot undo a message already delivered.                                                                                    |
+| Ctrl-T                 | List machines and shared terminals. Enter a terminal number to attach, `new 1` to open on machine 1, or `close 1` to close terminal 1 if idle. With Use permission, Enter sends a line and Ctrl-C interrupts. Read allows watching. |
+| Esc, Ctrl-Q            | Return to chat or detach the pane. Detaching leaves Pi's session and terminals running. Reopen after disconnect. Viewers can also press q.                                                                                          |
 
 Start with an empty draft to open another view. `bterm ctl to-agent` and Send to Agent use Blood's bracketed paste path. Review the draft and press Enter to send. The pane reports run state with OSC 7501. The editor handles keys locally with TSP listening disabled. Other terminals get a plain alternate-screen view.
 

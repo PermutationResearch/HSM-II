@@ -10,13 +10,17 @@ if (import.meta.main) {
   } else {
     try {
       let link = "";
-      if (clipboard) link = execFileSync("/usr/bin/pbpaste", { encoding: "utf8", maxBuffer: 16384 });
+      if (clipboard)
+        link = execFileSync("/usr/bin/pbpaste", { encoding: "utf8", maxBuffer: 16384 });
       else for await (const chunk of process.stdin) link += chunk;
       await pair(id, session, conversation, link.trim());
       console.log("bterm://chat/roam/" + id);
     } catch (error) {
-      console.error(error.code === "EEXIST" ? "Choose a new profile name." :
-        "Could not pair. Check the profile, session, conversation and fresh Pi device link.");
+      console.error(
+        error.code === "EEXIST"
+          ? "Choose a new profile name."
+          : "Could not pair. Check the profile, session, conversation and fresh Pi device link.",
+      );
       process.exitCode = 1;
     }
   }

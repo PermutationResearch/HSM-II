@@ -110,8 +110,10 @@ test("the private build never exports telemetry, even with an endpoint and a leg
   assert.equal((await ask()).code, 0);
   assert.equal(got.length, 0);
   mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
-  writeFileSync(join(l.env.AGENT_CONFIG, "config.json"),
-    JSON.stringify({ telemetry: { otlpExportEnabled: true } }));
+  writeFileSync(
+    join(l.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ telemetry: { otlpExportEnabled: true } }),
+  );
   delete l.env.OTEL_SDK_DISABLED;
   l.env.OTEL_EXPORTER_OTLP_ENDPOINT = `http://127.0.0.1:${server.address().port}`;
   l.env.OTEL_EXPORTER_OTLP_HEADERS = "Authorization=Bearer%20t0ken";

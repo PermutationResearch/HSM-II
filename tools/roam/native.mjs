@@ -44,7 +44,7 @@ async function main(chat, paired, marker) {
   process.once("SIGINT", stop);
   process.stdin.once("end", stop);
   let pi, provider, pending, dispatch, frame;
-  const waitFor = async condition => {
+  const waitFor = async (condition) => {
     for (let n = 0; n < 400; n++) {
       signal.throwIfAborted();
       if (condition()) return;
@@ -61,57 +61,83 @@ async function main(chat, paired, marker) {
       target = await profile(paired);
     } else {
       await mkdir(root, { recursive: true, mode: 0o700 });
-      provider = await loopbackProvider(messages => {
-        // Pi prepends sender metadata and any intervening people chat.
-        // Only the final person-authored text identifies the submitted turn.
-        const last = messages.at(-1);
-        const part = Array.isArray(last?.content) ? last.content.at(-1) : undefined;
-        const text = part?.type === "text" ? part.text : last?.content;
-        if (!pending || pending.served || last?.role !== "user" || text !== pending.text)
-          throw Error("No matching turn");
-        pending.served = true;
-        return pending.answer;
-      }, warning => { if (warning) stop(); });
+      provider = await loopbackProvider(
+        (messages) => {
+          // Pi prepends sender metadata and any intervening people chat.
+          // Only the final person-authored text identifies the submitted turn.
+          const last = messages.at(-1);
+          const part = Array.isArray(last?.content) ? last.content.at(-1) : undefined;
+          const text = part?.type === "text" ? part.text : last?.content;
+          if (!pending || pending.served || last?.role !== "user" || text !== pending.text)
+            throw Error("No matching turn");
+          pending.served = true;
+          return pending.answer;
+        },
+        (warning) => {
+          if (warning) stop();
+        },
+      );
       pi = await server(root, provider.models, signal, () => {}, marker);
       pi.exited.then(stop);
       target = await targetFor(root, pi.link, chat, signal);
     }
-    follow(target, next => { frame = next; }, signal, {
-      controls(send) { dispatch = send; return () => { dispatch = undefined; }; },
-    }).then(stop, stop);
+    follow(
+      target,
+      (next) => {
+        frame = next;
+      },
+      signal,
+      {
+        controls(send) {
+          dispatch = send;
+          return () => {
+            dispatch = undefined;
+          };
+        },
+      },
+    ).then(stop, stop);
     await waitFor(() => dispatch && frame);
   }
   function status() {
-    return paired ? "Pi Roam paired · " + paired + " · " + frame.here +
-      " here · Blood turns stay private" : "Pi Roam on · local · " + chat;
+    return paired
+      ? "Pi Roam paired · " + paired + " · " + frame.here + " here · Blood turns stay private"
+      : "Pi Roam on · local · " + chat;
   }
-  async function handle({op, text, answer}) {
+  async function handle({ op, text, answer }) {
     if (op === "open" && !frame) {
       await open();
-      return status() + (paired ? "\n" + frame.lines.join("\n") :
-        "\nNew text turns sync locally. Your model, tools and approvals stay in Blood.");
+      return (
+        status() +
+        (paired
+          ? "\n" + frame.lines.join("\n")
+          : "\nNew text turns sync locally. Your model, tools and approvals stay in Blood.")
+      );
     }
     signal.throwIfAborted();
     if (op === "status") return status();
     if (op === "history") return frame.lines.join("\n");
     if (!frame.send) return "Pi Roam is read-only.";
     if (op === "say") {
-      if (!await dispatch({op:"submit", to:"people", text})) throw Error("Not sent");
+      if (!(await dispatch({ op: "submit", to: "people", text }))) throw Error("Not sent");
       return "Sent to Pi people.";
     }
     if (op !== "turn" || paired || !text || !answer) throw Error("Invalid turn");
-    pending = {text, answer, served:false};
-    if (!await dispatch({op:"submit", to:"agent", text})) throw Error("Not sent");
+    pending = { text, answer, served: false };
+    if (!(await dispatch({ op: "submit", to: "agent", text }))) throw Error("Not sent");
     const suffix = answer.replace(/\r\n/g, "\n").slice(-8000);
-    await waitFor(() => pending.served && frame.state === "idle" &&
-      frame.lines.join("\n").endsWith(suffix));
+    await waitFor(
+      () => pending.served && frame.state === "idle" && frame.lines.join("\n").endsWith(suffix),
+    );
     pending = undefined;
     return "Saved";
   }
   let closing = false;
   try {
     for await (const request of requests(process.stdin)) {
-      if (request.op === "close") { closing = true; break; }
+      if (request.op === "close") {
+        closing = true;
+        break;
+      }
       reply(await handle(request));
     }
   } finally {
@@ -123,6 +149,10 @@ async function main(chat, paired, marker) {
 }
 
 if (import.meta.main) {
-  try { await main(...process.argv.slice(2)); }
-  catch { reply("Disconnected", "error"); process.exitCode = 1; }
+  try {
+    await main(...process.argv.slice(2));
+  } catch {
+    reply("Disconnected", "error");
+    process.exitCode = 1;
+  }
 }

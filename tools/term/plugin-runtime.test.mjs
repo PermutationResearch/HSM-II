@@ -321,10 +321,15 @@ test(
   },
 );
 
-test("a native pane consumes acknowledgements and dispatches only its own button", { skip }, async (t) => {
-  const event = (msg) => "\x1b_tsp;e;" + JSON.stringify(msg) + "\x1b\\";
-  const click = { sf: "plugin", id: "button1", act: "1", ev: "action" };
-  const text = await run(t, `
+test(
+  "a native pane consumes acknowledgements and dispatches only its own button",
+  { skip },
+  async (t) => {
+    const event = (msg) => "\x1b_tsp;e;" + JSON.stringify(msg) + "\x1b\\";
+    const click = { sf: "plugin", id: "button1", act: "1", ev: "action" };
+    const text = await run(
+      t,
+      `
     return {
       mount=function(ui)
         ui.el("run","","button")
@@ -336,12 +341,24 @@ test("a native pane consumes acknowledgements and dispatches only its own button
         ui.text("run","Done")
       end,
     }
-  `, {
-    args: ["ui-block", "hello", "main.luau", "[]"],
-    mount: true,
-    input: event({ ev: "ack", sf: "plugin", s: 1 }) + event({ ...click, sf: "other" }) + event(click),
-  });
-  const frames = [...text.matchAll(/\x1b_tsp;f;([^\x1b]+)\x1b\\/g)].map((m) => JSON.parse(m[1]));
-  assert.deepEqual(frames.map((f) => [f.s, f.ops[0][2].c[0].p.text]), [[1,"1  Run"],[2,"1  Done"]]);
-  assert.match(text, /tsp;x;/);
-});
+  `,
+      {
+        args: ["ui-block", "hello", "main.luau", "[]"],
+        mount: true,
+        input:
+          event({ ev: "ack", sf: "plugin", s: 1 }) +
+          event({ ...click, sf: "other" }) +
+          event(click),
+      },
+    );
+    const frames = [...text.matchAll(/\x1b_tsp;f;([^\x1b]+)\x1b\\/g)].map((m) => JSON.parse(m[1]));
+    assert.deepEqual(
+      frames.map((f) => [f.s, f.ops[0][2].c[0].p.text]),
+      [
+        [1, "1  Run"],
+        [2, "1  Done"],
+      ],
+    );
+    assert.match(text, /tsp;x;/);
+  },
+);

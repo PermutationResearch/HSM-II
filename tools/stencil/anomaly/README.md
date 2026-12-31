@@ -2,15 +2,15 @@
 
 Installed on 30 December 2026. Open a **new** Blood Chat tab or start `blood-agent chat` or `code-agent chat` in Blood Terminal. Existing processes can keep the earlier executable until they exit.
 
-| Command in the composer | Result |
-| --- | --- |
-| `/roam` | Start a local Pi session for this saved chat. Subsequent completed plain-text turns and final replies are mirrored. Blood keeps its model, tools and approval rules. |
-| `/roam status`, `/roam history`, `/roam off` | Inspect or disconnect the session. The Blood conversation continues. |
-| `/roam join PROFILE`, `/roam say TEXT` | Connect to a paired profile. The paired view is read-only until you explicitly send a message, subject to its permissions. |
-| `/site`, `/site project` | Show the session overview or the current project report. |
-| `/site last`, `/site chat` | Render the latest answer or the saved conversation. Run again to refresh the preview. |
-| `/site knowledge /guide/sample` | Read a route already selected in the current project's local SlashML Knowledge snapshot. Substitute your route. |
-| `/site clear` | Remove this chat's HTML snapshot. Close any pane still showing it. |
+| Command in the composer                      | Result                                                                                                                                                               |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/roam`                                      | Start a local Pi session for this saved chat. Subsequent completed plain-text turns and final replies are mirrored. Blood keeps its model, tools and approval rules. |
+| `/roam status`, `/roam history`, `/roam off` | Inspect or disconnect the session. The Blood conversation continues.                                                                                                 |
+| `/roam join PROFILE`, `/roam say TEXT`       | Connect to a paired profile. The paired view is read-only until you explicitly send a message, subject to its permissions.                                           |
+| `/site`, `/site project`                     | Show the session overview or the current project report.                                                                                                             |
+| `/site last`, `/site chat`                   | Render the latest answer or the saved conversation. Run again to refresh the preview.                                                                                |
+| `/site knowledge /guide/sample`              | Read a route already selected in the current project's local SlashML Knowledge snapshot. Substitute your route.                                                      |
+| `/site clear`                                | Remove this chat's HTML snapshot. Close any pane still showing it.                                                                                                   |
 
 ## What stays local
 
@@ -50,12 +50,12 @@ blood build agent.main --offline --dev -o "$work/merged-agent"
 
 The installed executable is a local development build. The archive passed all 867 checksum checks. Gitleaks flagged a hexadecimal alphabet in `knowledge.blood`, a map type in `memo.blood`, and a fixed replay-test value in `verify_tests.blood`. Manual review found no credential in those matches.
 
-| SHA-256 | Item |
-| --- | --- |
+| SHA-256                                                            | Item                                                       |
+| ------------------------------------------------------------------ | ---------------------------------------------------------- |
 | `e40228d0244ec9f002b7c235350b726ddce033b68874f3fb1576389a6eb4347a` | Both installed originals and both managed execution images |
-| `e5227828fa32510856f3ab14a05e2d75fa1dcdfdfeda72ba8590e8b777259ec6` | Source ZIP |
-| `ace7021bdc638b5db83ca63cf071e2782b48dad3be04a757400fe00c91b9fe39` | Previous blood-agent |
-| `5ebd6d9fb4c97292ecc22edf59b38052c77fb6b8ca3303fe228f6586ae01bab8` | Previous code-agent |
+| `e5227828fa32510856f3ab14a05e2d75fa1dcdfdfeda72ba8590e8b777259ec6` | Source ZIP                                                 |
+| `ace7021bdc638b5db83ca63cf071e2782b48dad3be04a757400fe00c91b9fe39` | Previous blood-agent                                       |
+| `5ebd6d9fb4c97292ecc22edf59b38052c77fb6b8ca3303fe228f6586ae01bab8` | Previous code-agent                                        |
 
 For a reviewed future build on the same APFS volume, `install.py CANDIDATE SHA256 OLD_BLOOD_SHA256 OLD_CODE_SHA256` takes the guard's update lock, checks the existing hashes and candidate signature, backs up the pair and refreshes both launch images through the wrappers. Invoke it with Python 3. It rolls back replacement failures. A future independent update can still replace either image. Rerun verification after updates.
 

@@ -351,42 +351,59 @@ fetch(callback);
   });
 }
 
-test("device subscriptions poll locally, preserve consent on refusal and sign out", { timeout: 20000 }, async (t) => {
-  const g = await held(t, []);
-  let polls = 0;
-  const server = createServer(async (req, res) => {
-    const reply = (obj) => res.end(JSON.stringify(obj));
-    if (req.url === "/.well-known/oauth-authorization-server")
-      return reply({ issuer, device_authorization_endpoint: issuer + "/link", token_endpoint: issuer + "/token" });
-    const form = new URLSearchParams((await req.setEncoding("utf8").toArray()).join(""));
-    assert.equal(form.get("client_id"), "public");
-    if (req.url === "/link") {
-      assert.equal(form.get("scope"), "plan read");
-      return reply({ device_code: "device&secret", user_code: "ABCD", verification_uri: issuer, interval: 1, expires_in: 30 });
-    }
-    assert.equal(req.url, "/token");
-    assert.equal(form.get("device_code"), "device&secret");
-    assert.equal(form.get("grant_type"), "urn:ietf:params:oauth:grant-type:device_code");
-    polls++;
-    if (polls === 1) return reply({ error: "authorization_pending" });
-    if (polls === 2) return reply({ access_token: "local-only", expires_in: 900 });
-    reply({ error: "access_denied", error_description: "device&secret" });
-  }).listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => server.close());
-  const issuer = "http://127.0.0.1:" + server.address().port;
-  const oauth = { issuer, client_id: "public", scope: "plan read", flow: "device" };
-  writeFileSync(join(g.env.AGENT_CONFIG, "config.json"), JSON.stringify({ providers: { plan: { url: issuer + "/v1", oauth } } }));
-  const login = await run(BIN, ["login", "plan"], { env: g.env });
-  assert.match(login.stderr, /ABCD/);
-  assert.doesNotMatch(login.stderr + login.stdout, /device&secret|local-only/);
-  await assert.rejects(g.agent("login", "plan"), (e) => {
-    assert.match(e.stderr, /refused/);
-    assert.doesNotMatch(e.stderr, /device&secret/);
-    return true;
-  });
-  assert.equal(await g.agent("token", "plan"), "local-only\n");
-  await g.agent("logout", "plan");
-  await assert.rejects(g.agent("token", "plan"), /sign in first/);
-  assert.equal(polls, 3);
-});
+test(
+  "device subscriptions poll locally, preserve consent on refusal and sign out",
+  { timeout: 20000 },
+  async (t) => {
+    const g = await held(t, []);
+    let polls = 0;
+    const server = createServer(async (req, res) => {
+      const reply = (obj) => res.end(JSON.stringify(obj));
+      if (req.url === "/.well-known/oauth-authorization-server")
+        return reply({
+          issuer,
+          device_authorization_endpoint: issuer + "/link",
+          token_endpoint: issuer + "/token",
+        });
+      const form = new URLSearchParams((await req.setEncoding("utf8").toArray()).join(""));
+      assert.equal(form.get("client_id"), "public");
+      if (req.url === "/link") {
+        assert.equal(form.get("scope"), "plan read");
+        return reply({
+          device_code: "device&secret",
+          user_code: "ABCD",
+          verification_uri: issuer,
+          interval: 1,
+          expires_in: 30,
+        });
+      }
+      assert.equal(req.url, "/token");
+      assert.equal(form.get("device_code"), "device&secret");
+      assert.equal(form.get("grant_type"), "urn:ietf:params:oauth:grant-type:device_code");
+      polls++;
+      if (polls === 1) return reply({ error: "authorization_pending" });
+      if (polls === 2) return reply({ access_token: "local-only", expires_in: 900 });
+      reply({ error: "access_denied", error_description: "device&secret" });
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const issuer = "http://127.0.0.1:" + server.address().port;
+    const oauth = { issuer, client_id: "public", scope: "plan read", flow: "device" };
+    writeFileSync(
+      join(g.env.AGENT_CONFIG, "config.json"),
+      JSON.stringify({ providers: { plan: { url: issuer + "/v1", oauth } } }),
+    );
+    const login = await run(BIN, ["login", "plan"], { env: g.env });
+    assert.match(login.stderr, /ABCD/);
+    assert.doesNotMatch(login.stderr + login.stdout, /device&secret|local-only/);
+    await assert.rejects(g.agent("login", "plan"), (e) => {
+      assert.match(e.stderr, /refused/);
+      assert.doesNotMatch(e.stderr, /device&secret/);
+      return true;
+    });
+    assert.equal(await g.agent("token", "plan"), "local-only\n");
+    await g.agent("logout", "plan");
+    await assert.rejects(g.agent("token", "plan"), /sign in first/);
+    assert.equal(polls, 3);
+  },
+);
