@@ -57,3 +57,14 @@ test("a large piece is written in steps with smoothStreaming, at once without", 
   const stepped = await writes(t, true);
   assert.ok(at_once <= 2 && stepped >= 6, `${at_once} and ${stepped}`);
 });
+
+test("an answer in many pieces is not held up by each of them", async (t) => {
+  // 400 lines at once: 12 ms or more for each would be five seconds and up.
+  const code = Array.from({ length: 400 }, (_, i) => `    let value_${i} = compute(alpha, ${i}) + ${i * 7}`);
+  const l = await lab(t, [{ say: "", later: [...code.map((c) => `${c}\n`), "the end"], wait: 0 }]);
+  const began = Date.now();
+  const r = await l.type([["› ", "go\r"], ["the end", "\x04", 0.1]]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /value_399/);
+  assert.ok(Date.now() - began < 4_000, `${Date.now() - began} ms`);
+});

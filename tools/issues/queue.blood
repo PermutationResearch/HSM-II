@@ -32,6 +32,25 @@ pub fn events() -> Vec<Event> needs { Own } {
     out
 }
 
+/// Whether the record says that nothing is left to do. A quote inside of what
+/// somebody wrote is escaped, so only the field itself can read like this.
+priv fn finished(text: str) -> bool {
+    for s in ["done", "skipped", "failed", "stopped"] { if text.contains("\"state\":\"$s\"") { return true } }
+    false
+}
+
+/// What waits or runs. The server asks every second and what is finished stays
+/// for good, so that is not decoded.
+pub fn open_events() -> Vec<Event> needs { Own } {
+    let out: Vec<Event> = []
+    for n in names_in("events") {
+        let text = std.sys.Fs.read_text(event_file(n)) ?? continue
+        if finished(text) { continue }
+        out.push(std.json.decode<Event>(text) ?? continue)
+    }
+    out
+}
+
 pub fn Event.keep(e: Event) needs { Own } fails { Refused } { put(event_file(e.id), std.json.encode(e))? }
 
 /// Takes something in, once. False if it was here already.
@@ -154,12 +173,15 @@ pub fn due(all: [Event], s: Settings, at: i64) -> Vec<str> {
 /// were started.
 pub fn pump(s: Settings, me: str) -> u64 needs { Own } fails { Refused } {
     let go = alone(|| {
-        for e in events() {
-            if e.state == "running" && e.lost() { let x = e.clone(); x.run_left = left_by(e); x.sweep(); x.missed("its worker ended without a word"); x.keep()? }
+        let all: Vec<Event> = []
+        for e in open_events() {
+            let x = e.clone()
+            if e.state == "running" && e.lost() { x.run_left = left_by(e); x.sweep(); x.missed("its worker ended without a word"); x.keep()? }
+            all.push(x)
         }
-        let ids = due(events(), s, now())
+        let ids = due(all, s, now())
         // The smallest slot that nothing running has.
-        let taken = ["${e.slot}" for e in events() if e.state == "running"]
+        let taken = ["${e.slot}" for e in all if e.state == "running"]
         for id in ids {
             let e = event_named(id)?
             let slot: u64 = 0

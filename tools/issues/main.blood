@@ -153,7 +153,7 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
                 let _ = pump(s, me)?
                 let busy = false
                 let at = now()
-                for e in events() { if e.state == "running" || e.state == "waiting" && e.after <= at { busy = true } }
+                for e in open_events() { if e.state == "running" || e.state == "waiting" && e.after <= at { busy = true } }
                 if !busy { break }
                 std.sys.Clock.sleep(std.time.millis(200))
             }

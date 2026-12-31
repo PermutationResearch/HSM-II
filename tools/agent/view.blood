@@ -97,6 +97,9 @@ pub struct View {
     /// `display.smoothStreaming`: what arrives at once is written a few words
     /// at a time.
     pub smooth: bool = false
+    /// How long steps may still take, and when the last piece was written.
+    reveal_left: i64 = 0
+    revealed_at: i64 = 0
     /// `display.shellVisualization`: a command stands as it would at a prompt,
     /// and how it went below it.
     pub shell_drawn: bool = false
@@ -373,22 +376,33 @@ priv fn View.voiced(v: View, text: str) needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => {} }
 }
 
-priv fn View.land(v: View, painted: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+priv fn View.land(mut v: View, painted: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     if v.smooth && v.screen && !v.full.holds() && v.dock_seq == 0 { v.reveal(painted)? } else { v.put(painted)? }
 }
 
+/// The most that steps hold an answer up, however many pieces it comes in.
+priv const REVEAL_MOST: i64 = 150_000_000
+priv const REVEAL_STEP: i64 = 12_000_000
+
 /// Writes what arrived in at most a dozen steps, cut after spaces, so that a
-/// large piece does not land at once and a turn is not held up for long.
-priv fn View.reveal(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+/// large piece does not land at once. Steps take only the time in which nothing
+/// came, and `REVEAL_MOST` before that: a fast answer is not held up by each of
+/// its pieces, and what is behind is written at once.
+priv fn View.reveal(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let still = std.num.max(std.sys.Clock.wall().ns - v.revealed_at, 0)
+    v.reveal_left = std.num.min(v.reveal_left + std.num.min(still, REVEAL_MOST), REVEAL_MOST)
     let least = std.num.max(text.len() / 12, 24)
     let from: u64 = 0
     for k in 0..text.len() {
+        if v.reveal_left < REVEAL_STEP { break }
         if text.byte(k) != 32 || k + 1 - from < least || k + 1 == text.len() { continue }
         v.put(text[from..k + 1])?
         from = k + 1
         std.sys.Clock.sleep(std.time.millis(12))
+        v.reveal_left -= REVEAL_STEP
     }
     v.put(text[from..text.len()])?
+    v.revealed_at = std.sys.Clock.wall().ns
 }
 
 /// Ends the part of the answer that is on the screen.
