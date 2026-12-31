@@ -7,6 +7,11 @@ priv extern service Door {
     fn home(at: [u8], root: [u8]) = "mv_home"
     fn fork() -> i32 = "mv_fork"
     fn reap() -> u32 = "mv_reap"
+    fn part(mut end: [i32]) -> i32 = "mv_part"
+    fn give(line: i32, fd: i32) = "mv_give"
+    fn take(line: i32) -> i32 = "mv_take"
+    fn offer(fd: i32, bytes: [u8]) -> i64 = "mv_offer"
+    fn end(fd: i32) = "mv_hang_up"
     fn keep(fd: i32) = "mv_keep"
     fn watch_stop() = "mv_watch_stop"
     fn stopped() -> i32 = "mv_stopped"
@@ -437,6 +442,7 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
     let at_once = 0u32
     let sampled = 0i64
     let prune_at = 0i64
+    let clear_at = 0i64
     // A cluster is told when this server is asked to stop, so that it keeps the
     // sandboxes for a server that is back soon.
     if !s.secret.is_empty() { Door.watch_stop() }
@@ -449,6 +455,11 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
         if now_s() >= prune_at {
             prune_at = now_s() + 3600i64
             for team in team_ids() { enter(team); expire_retired() }
+            enter("")
+        }
+        if now_s() >= clear_at {
+            clear_at = now_s() + 60i64
+            for team in team_ids() { enter(team); clear_lost() }
             enter("")
         }
         // A cluster's member samples them all instead.

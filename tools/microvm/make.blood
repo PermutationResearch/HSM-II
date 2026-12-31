@@ -250,7 +250,7 @@ priv fn start_one(name: str, wish: Wish, move life: Life, idle: u32, me: str) ne
 
 /// Copies of a running machine as it is now, by way of a snapshot that goes again.
 priv fn fork_of(name: str, names: Vec<str>, rw: bool, life: Life, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
-    let between = "fork-${std.sys.Clock.wall().ns}"
+    let between = "fork-${random_letters(16u64)}"
     snapshot(name, between, me)?
     defer { let _ = try { forget(between)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false } }
     start_some(names, Wish { from: .Some(between.clone()), rw }, life, 0u32, me)?

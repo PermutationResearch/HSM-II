@@ -155,12 +155,21 @@ priv fn job(name: str, id: u8) -> Job needs { Stay } fails { Refused } {
     fail Refused { why: "$name has no command $id" }
 }
 
+/// Sleeps `nap` milliseconds and says how long the next time: what is quiet is
+/// looked at less and less often, up to every `most`, what has just spoken soon.
+priv fn rested(nap: i64, most: i64) -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(nap))
+    std.num.min(nap * 2i64, most)
+}
+
 /// What a command has printed. Following it ends with it, and with its exit code.
 pub fn logs(name: str, id: u8, follow: bool) -> u8 needs { Stay } fails { Refused, std.sys.IoError } {
     let path = log_of(named(machines(), name)?, id)
     let at: u64 = 0
+    let nap = 1i64
     while true {
         let j = job(name, id)?
+        let before = at
         if there(path) {
             while true {
                 if j.framed {
@@ -178,7 +187,7 @@ pub fn logs(name: str, id: u8, follow: bool) -> u8 needs { Stay } fails { Refuse
         }
         if !follow { return 0u8 }
         if j.over && at >= j.kept { return j.code }
-        std.sys.Clock.sleep(std.time.millis(200))
+        nap = rested(if at > before { 1i64 } else { nap }, 100i64)
     }
     0u8
 }
@@ -198,9 +207,11 @@ pub fn attach(name: str, id: u8, me: str) -> u8 needs { Stay, std.sys.Tty } fail
     let at: u64 = 0
     let size: (u16, u16) = (0u16, 0u16)
     let typing = true
+    let nap = 1i64
     while true {
         // The state first: what was printed before it ended is then in the log.
         let j = job(name, id)?
+        let seen = at
         while there(path) {
             if !j.framed {
                 let into = piece_of(path, at, 262_144)?
@@ -226,7 +237,8 @@ pub fn attach(name: str, id: u8, me: str) -> u8 needs { Stay, std.sys.Tty } fail
                 let _ = tell(name, RESIZE, body.view_of(), me)?
             }
         }
-        let came = wait([if typing { 0i32 } else { -1i32 }, -1i32], [TO_READ, TO_READ], 100i32)
+        let came = wait([if typing { 0i32 } else { -1i32 }, -1i32], [TO_READ, TO_READ], nap.to_i32())
+        nap = if came[0] != 0u8 || at > seen { 1i64 } else { std.num.min(nap * 2i64, 100i64) }
         if came[0] == 0u8 { continue }
         let .Some(b) = own_input() else { typing = false; continue }
         let upto = 0u64

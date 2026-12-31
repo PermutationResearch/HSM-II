@@ -145,15 +145,16 @@ pub fn tell(id: str, kind: u8, body: [u8], me: str) -> str needs { Stay } fails 
 priv fn feed(id: str, job: u8, bytes: [u8], me: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let at: u64 = 0
     let end = std.sys.Clock.wall().ns + 30_000_000_000
+    let nap = 1i64
     while at < bytes.len() {
         let n = std.num.min(bytes.len() - at, 65_536u64)
         let body: Vec<u8> = [job]
         body.push_bytes(bytes[at..at + n])
         let why = tell(id, FEED, body.view_of(), me)?
-        if why.is_empty() { at += n; continue }
+        if why.is_empty() { at += n; nap = 1i64; continue }
         if !std.text.contains(why, "not taken") { fail Wrong { status: 500u16, why: "stdin is not enabled or was closed" } }
         if std.sys.Clock.wall().ns > end { fail Wrong { status: 408u16, why: why.clone() } }
-        std.sys.Clock.sleep(std.time.millis(20))
+        nap = rested(nap, 20i64)
     }
 }
 
@@ -323,6 +324,7 @@ priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, li
     let ping = ping_every(r)
     let last = began
     let at = from
+    let nap = 1i64
     while c.open {
         // The state first: what was printed before it ended is then in the log.
         let found: Option<Job> = .None
@@ -347,7 +349,7 @@ priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, li
             return
         }
         if time - last >= ping { last = time; let _ = stream_message(mut c, StillThere { event: Waiting { keepalive: Alive {} } }) }
-        if before == at { std.sys.Clock.sleep(std.time.millis(20)) }
+        nap = if before == at { rested(nap, 20i64) } else { 1i64 }
     }
 }
 

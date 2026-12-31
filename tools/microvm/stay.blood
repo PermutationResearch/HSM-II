@@ -235,7 +235,7 @@ priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.
     let end = std.sys.Clock.wall().ns + if slow { 360_000_000_000 } else { 60_000_000_000 }
     while !up && !gone && std.sys.Clock.wall().ns < end {
         if call(keeper_socket(dir)) is .Some(line) { leave(line); up = true; continue }
-        let over = try child.wait_within(10_000_000u64)
+        let over = try child.wait_within(2_000_000u64)
         gone = over is .Ok(.Some(_)) || over is .Err(_)
     }
     if !up {
@@ -344,7 +344,7 @@ pub fn move_snapshot(from: str, to: str) needs { Stay } fails { Refused, std.sys
 pub fn snapshot_over(name: str, as_name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let to = named(snapshots(), as_name)?
     if !there(to) { snapshot(name, as_name, me)?; return }
-    let new = "replacing-${std.sys.Clock.wall().ns}"
+    let new = "replacing-${random_letters(16u64)}"
     snapshot(name, new, me)?
     std.sys.Fs.remove_tree(to)?
     std.sys.Fs.rename(named(snapshots(), new)?, to)?
@@ -365,6 +365,22 @@ pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     }
     if there(dir) { std.sys.Fs.remove_tree(dir)? }
     drop_route(name)
+}
+
+/// Clears away the machines that were to end by now and lost their keeper before
+/// it could do that, as when the computer restarted. One with no end, or that was
+/// to be paused at its end, stays until someone throws it away.
+pub fn clear_lost() needs { Stay } {
+    for e in std.sys.Fs.list(machines()) ?? [] {
+        if !good_name(e.name) { continue }
+        let dir = std.path.join(machines(), e.name)
+        let life = life_in(dir)
+        // A keeper gets a minute to do it itself.
+        if life.ends <= 0i64 || life.at_end != "kill" || now_s() < life.ends + 60i64 { continue }
+        if there(std.path.join(dir, "state")) || there(std.path.join(dir, "cold")) { continue }
+        if call(keeper_socket(dir)) is .Some(line) { leave(line); continue }
+        let _gone: Option<()> = try stop(e.name)
+    }
 }
 
 pub fn forget(name: str) needs { Stay } fails { Refused, std.sys.IoError } {

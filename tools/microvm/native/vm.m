@@ -26,8 +26,8 @@ size_t mv_guest(uint8_t *out, size_t cap) {
 // Waits for any number of files: 1 is something to read, 4 room to write. A
 // number below zero is passed over.
 int mv_wait(const int32_t *fds, size_t n, const uint8_t *wants, size_t wants_n, uint8_t *came, size_t came_n, int32_t ms) {
-  if (n > 128 || wants_n < n || came_n < n) return -1;
-  struct pollfd w[128];
+  if (n > 512 || wants_n < n || came_n < n) return -1;
+  struct pollfd w[512];
   for (size_t i = 0; i < n; i++) w[i] = (struct pollfd){fds[i], (wants[i] & 1 ? POLLIN : 0) | (wants[i] & 4 ? POLLOUT : 0), 0};
   int got = poll(w, (nfds_t)n, ms);
   for (size_t i = 0; i < n; i++) came[i] = got <= 0 ? 0 : (w[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL) ? 1 : 0) | (w[i].revents & POLLOUT ? 4 : 0);

@@ -126,7 +126,7 @@ pub fn make_bootable(dir: str, me: str) needs { Stay, Door, std.sys.Tty } fails 
     std.sys.Fs.write_atomic(std.path.join(out, "uefi.sh"), std.bytes.of_str(built_in(6i32)))?
     let disk = std.path.join(work, "disk")
     if !Machine.clone(std.bytes.of_str(std.path.join(dir, "disk")), std.bytes.of_str(disk)) { fail Refused { why: "cannot copy the image's disk" } }
-    let machine = "run-${std.sys.Clock.wall().ns}"
+    let machine = "run-${random_letters(16u64)}"
     begin(machine, Kind { disk: disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 1024u64, quiet: true, shares: [Share { folder: out.clone(), at: "/mnt/out", rw: true }] }, me)?
     defer { quietly_stop(machine) }
     if exec(machine, Order { words: ["sh", "/mnt/out/uefi.sh"], user: "root", folder: "/" }, false, 600u32, me)? != 0u8 { fail Refused { why: "the image could not be made to start from a firmware" } }

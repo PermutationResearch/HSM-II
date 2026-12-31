@@ -19,6 +19,9 @@ pub struct Job {
     pub ahead: u64 = 0
     /// Its process number in the guest, 0 until the guest has said it.
     pub pid: u32 = 0u32
+    /// A line into the machine whose other end went with a pause: it is ended when
+    /// the machine goes on.
+    pub line: bool = false
     /// When it ended, in milliseconds since 1970.
     pub ended: i64 = 0i64
 }
@@ -27,7 +30,7 @@ pub struct Job {
 pub struct Doing { pub waited_for: u64 = 0, pub jobs: Vec<Job> = [] }
 
 /// Someone on a line. `channel` is 0 until they have a command.
-priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false, control: bool = false, id: u64 = 0u64, keep_as: str = "", waiting: Option<Frame> = .None }
+priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, joined: bool = false, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false, control: bool = false, id: u64 = 0u64, keep_as: str = "", waiting: Option<Frame> = .None }
 
 priv struct Held { name: str, dir: str, kind: Kind, line: i32 }
 
@@ -263,6 +266,21 @@ priv fn waited_for(peers: [Peer]) -> u64 {
     n
 }
 
+/// Whether someone waits for what a command does. One who only has a line to a
+/// port or watches a folder does not: as on E2B, a pause ends that line.
+priv fn someone_waits(peers: [Peer]) -> bool {
+    for p in peers { if p.channel != 0u8 && !p.leaving && !p.quiet && !p.joined { return true } }
+    false
+}
+
+/// What is saved with the machine: also the channels that are in use, so that no
+/// other command gets one before it is free.
+priv fn with_lines(d: Doing, peers: [Peer]) -> Doing {
+    let all = d.clone()
+    for p in peers { if p.channel != 0u8 && !p.leaving { all.jobs.push(Job { id: p.channel, what: "", kept: MOST_LOG, line: p.joined }) } }
+    all
+}
+
 priv fn log_of(dir: str, id: u8) -> str { std.path.join(dir, "$id.log") }
 
 priv fn to_log(dir: str, mut j: Job, kind: u8, piece: [u8]) needs { std.sys.Fs } {
@@ -282,6 +300,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
     without_waiting(h.line)
     let to_guest = queue()
     let doing = doing_in(h.dir)
+    for j in doing.jobs { if j.line && !j.over { to_guest.bytes.push_bytes(frame(KILL, j.id, []).view_of()) } }
     let peers: Vec<Peer> = []
     let served = false
     // The second in which its lifetime was last looked at, and why it ends.
@@ -391,7 +410,12 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                         to_guest.bytes.push_bytes(frame(RUN, id, f.body.view_of()).view_of())
                         served = true
                         peers[i].quiet = (f.body[0] & QUIET) != 0u8
-                        if (f.body[0] & DETACHED) == 0u8 { peers[i].channel = id; continue }
+                        if (f.body[0] & DETACHED) == 0u8 {
+                            let words = words_of(f.body.view_of())
+                            peers[i].joined = words.starts_with("\x01join ") || words.starts_with("\x01watch ")
+                            peers[i].channel = id
+                            continue
+                        }
                         let kept: Vec<Job> = []
                         for j in doing.jobs { if j.id != id { kept.push(j.clone()) } }
                         kept.push(Job { id, what: words_of(f.body.view_of()), framed: (f.body[0] & FRAMED) != 0u8, about: peers[i].about.clone() })
@@ -424,8 +448,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                     },
                     DROP => { last_word(mut peers[i], READY, []); ending = .Some(.Over); reason = "stopped" },
                     PAUSE | SNAPSHOT => {
-                        let n = waited_for(peers.view_of())
-                        if n > 0 { last_word(mut peers[i], REFUSAL, std.bytes.of_str("someone waits for a command in ${h.name}")); continue }
+                        if someone_waits(peers.view_of()) { last_word(mut peers[i], REFUSAL, std.bytes.of_str("someone waits for a command in ${h.name}")); continue }
                         if f.kind == PAUSE && !f.body.is_empty() {
                             // Its memory is not kept, nor the commands in it.
                             let _ = try { std.sys.Fs.write_atomic(std.path.join(h.dir, "cold"), [])?; true } catch { std.sys.IoError { .. } => false }
@@ -434,10 +457,11 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                             ending = .Some(.Paused)
                             continue
                         }
-                        let why = saved(h, doing, if f.kind == PAUSE { "" } else { std.text.from_utf8_lossy(f.body.view_of()) })
+                        let kept = with_lines(doing, peers.view_of())
+                        let why = saved(h, kept, if f.kind == PAUSE { "" } else { std.text.from_utf8_lossy(f.body.view_of()) })
                         if why is .Some(trouble) { last_word(mut peers[i], REFUSAL, std.bytes.of_str(trouble)); continue }
                         last_word(mut peers[i], READY, [])
-                        if f.kind == PAUSE { ending = .Some(.Paused) } else if !h.kind.quiet { emit("sandbox.lifecycle.checkpointed", h.name, life_in(h.dir), "") }
+                        if f.kind == PAUSE { doing = kept; ending = .Some(.Paused) } else if !h.kind.quiet { emit("sandbox.lifecycle.checkpointed", h.name, life_in(h.dir), "") }
                     },
                     _ => peers[i].gone = true,
                 }
@@ -486,8 +510,8 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                     let _ = try { note_life(h.dir, life)?; true } catch { std.sys.IoError { .. } => false }
                 } else if life.at_end == "pause" {
                     // Those who wait lose their line; their commands stay as they are.
-                    for p in peers { if p.channel != 0u8 && !p.leaving { doing.jobs.push(Job { id: p.channel, what: "", kept: MOST_LOG }) } }
-                    if saved(h, doing, "") is .None { ending = .Some(.Paused); reason = "timeout" } else { life.ends = now + 60i64; let _ = try { note_life(h.dir, life)?; true } catch { std.sys.IoError { .. } => false } }
+                    let kept = with_lines(doing, peers.view_of())
+                    if saved(h, kept, "") is .None { doing = kept; ending = .Some(.Paused); reason = "timeout" } else { life.ends = now + 60i64; let _ = try { note_life(h.dir, life)?; true } catch { std.sys.IoError { .. } => false } }
                 } else { ending = .Some(.Over); reason = "timeout" }
             }
         }
