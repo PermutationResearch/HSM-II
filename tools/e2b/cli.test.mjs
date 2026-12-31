@@ -163,7 +163,7 @@ const until = async (what, why) => {
 };
 
 test("all jobs are offline, including legacy --offline and retry paths", async (t) => {
-  const l = await lab(t, { create: ({ send, make, n }) => n === 1 ? send(503, "busy") : make() });
+  const l = await lab(t, { create: ({ send, make, n }) => (n === 1 ? send(503, "busy") : make()) });
   for (const args of [[], ["--offline"], ["--jobs", "2"]]) {
     const r = await l.run("run", ...args, "--", "blood build");
     assert.equal(r.status, 0, r.err);
@@ -178,10 +178,20 @@ test("all jobs are offline, including legacy --offline and retry paths", async (
   for (const command of l.commands) {
     assert.equal(command.cmd, "/usr/bin/unshare");
     assert.deepEqual(command.args.slice(0, -1), [
-      "--user", "--map-current-user", "--net", "--keep-caps", "--", "/bin/bash", "-l", "-c",
+      "--user",
+      "--map-current-user",
+      "--net",
+      "--keep-caps",
+      "--",
+      "/bin/bash",
+      "-l",
+      "-c",
     ]);
     assert.ok(command.args.at(-1).startsWith("ip link set lo up || exit 125\n"));
-    assert.match(command.args.at(-1), /export BLOOD_CALLS=off BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0/);
+    assert.match(
+      command.args.at(-1),
+      /export BLOOD_CALLS=off BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0/,
+    );
     assert.match(command.args.at(-1), /CARGO_NET_OFFLINE=true OTEL_SDK_DISABLED=true\n/);
   }
   l.clean();

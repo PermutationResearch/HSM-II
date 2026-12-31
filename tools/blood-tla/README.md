@@ -33,14 +33,14 @@ changes and action locations. The HTML output is a standalone document.
 
 ## Commands
 
-| CLI | Blood chat tool | Result |
-| --- | --- | --- |
-| `parse Model.tla` | `tla__parse` | Syntax, semantics and level checking |
-| `symbols Model.tla` | `tla__symbols` | SANY module table, including imports |
-| `smoke Model.tla` | `tla__smoke` | Sample up to 50 traces to depth 20 |
-| `explore Model.tla` | `tla__explore` | One sample trace to depth 20 |
-| `check Model.tla` | `tla__check` | Finite-state check and any counterexample |
-| `replay result.json` | `tla__replay` | Recorded state changes without running TLC |
+| CLI                  | Blood chat tool | Result                                     |
+| -------------------- | --------------- | ------------------------------------------ |
+| `parse Model.tla`    | `tla__parse`    | Syntax, semantics and level checking       |
+| `symbols Model.tla`  | `tla__symbols`  | SANY module table, including imports       |
+| `smoke Model.tla`    | `tla__smoke`    | Sample up to 50 traces to depth 20         |
+| `explore Model.tla`  | `tla__explore`  | One sample trace to depth 20               |
+| `check Model.tla`    | `tla__check`    | Finite-state check and any counterexample  |
+| `replay result.json` | `tla__replay`   | Recorded state changes without running TLC |
 
 Prefix commands with `blood-tla`. Pass a different .cfg path after the .tla path
 to override the same-stem configuration. The first five commands support

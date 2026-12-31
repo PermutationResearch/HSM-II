@@ -44,7 +44,11 @@ function provider({ brokenUpload = false, passed = true } = {}) {
         },
         commands: {
           async run(command, { timeoutMs }) {
-            assert.ok(command.includes("exec /usr/bin/unshare --user --map-current-user --net --keep-caps --"));
+            assert.ok(
+              command.includes(
+                "exec /usr/bin/unshare --user --map-current-user --net --keep-caps --",
+              ),
+            );
             assert.ok(command.includes('ip link set lo up && exec "$@"'));
             assert.ok(command.includes("CARGO_NET_OFFLINE=true OTEL_SDK_DISABLED=true"));
             assert.ok(timeoutMs > 0 && timeoutMs < opts.timeoutMs);
