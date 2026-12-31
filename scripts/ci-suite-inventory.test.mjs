@@ -98,6 +98,7 @@ test("suites that need local programs are scenarios and leave the full profile a
       "scripts/agent-stack.test.mjs": pass,
       "tools/abhost/cli.test.mjs": pass,
       "tools/durable-js/runtime.test.mjs": pass,
+      "tools/agent/managed-mac/guard.test.mjs": pass,
       "tools/checkout/cli.test.mjs": pass,
       "tools/issues/cli.test.mjs": pass,
       "tools/look/look.test.mjs": pass,
@@ -115,6 +116,7 @@ test("suites that need local programs are scenarios and leave the full profile a
     scenario: [
       "node:scripts:agent-stack",
       "node:tools/abhost",
+      "node:tools/agent/managed-mac",
       "node:tools/checkout",
       "node:tools/durable-js",
       "node:tools/issues",

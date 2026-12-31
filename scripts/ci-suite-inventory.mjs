@@ -25,6 +25,7 @@ const blood = "The program built with the Blood compiler; see the tool's README"
 const localSuites = new Map([
   ["node:tools/abhost", blood],
   ["node:tools/agent", blood],
+  ["node:tools/agent/managed-mac", "macOS with omp and the installed Blood guard"],
   ["node:tools/checkout", blood],
   ["node:tools/code-index", blood],
   ["node:tools/desk", blood],
