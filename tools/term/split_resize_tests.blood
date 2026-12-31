@@ -1,0 +1,59 @@
+namespace bterm
+
+test "dragging a vertical divider from its edge preserves focus and exact pointer travel" {
+    let (ws, first) = ly_workspace_new()
+    let right = ly_split(mut ws, .Horizontal) ?? first
+    let area = LyRect { x: 80.0, y: 44.0, w: 1032.0, h: 600.0 }
+    let layout = ly_compute_rects(ws, area, 32.0)
+    let .Some(div) = bt_hit_divider(layout.dividers.view_of(), 610.0, 140.0) else { assert false; return }
+    let (origin, span) = bt_divider_capture(div, 610.0, 140.0)
+    assert span == 1000.0 && origin == 110.0
+    assert bt_divider_target(origin, span, 610.0) == .Some(0.5)
+    let ratio = bt_divider_target(origin, span, 710.0) ?? 0.0
+    assert ly_resize_split(mut ws, div.split, ratio)
+    let after = ly_compute_rects(ws, area, 32.0)
+    assert after.dividers[0].rect.x == 680.0
+    assert ly_active_pane(ws) == .Some(right)
+    assert bt_divider_target(origin, span, -100.0) == .Some(LY_MIN_RATIO)
+    assert bt_divider_target(origin, span, 9000.0) == .Some(LY_MAX_RATIO)
+}
+
+test "dragging a nested horizontal gutter moves only that split and preserves the tab" {
+    let (ws, first) = ly_workspace_new()
+    let right = ly_split(mut ws, .Horizontal) ?? first
+    let bottom = ly_split(mut ws, .Vertical) ?? right
+    let area = LyRect { x: 32.0, y: 41.0, w: 908.0, h: 608.0 }
+    let layout = ly_compute_rects(ws, area, 8.0)
+    let .Some(div) = bt_hit_divider(layout.dividers.view_of(), 700.0, 343.0) else { assert false; return }
+    assert div.dir == .Vertical
+    let (origin, span) = bt_divider_capture(div, 700.0, 343.0)
+    let ratio = bt_divider_target(origin, span, 193.0) ?? 0.0
+    assert ly_resize_split(mut ws, div.split, ratio)
+    let after = ly_compute_rects(ws, area, 8.0)
+    assert after.dividers[0].rect == layout.dividers[0].rect
+    assert after.dividers[1].rect.y == 191.0
+    assert ly_active_pane(ws) == .Some(bottom)
+}
+
+test "zero-gap dividers stay grabbable and degenerate geometry never resizes" {
+    let (ws, first) = ly_workspace_new()
+    let other = ly_split(mut ws, .Horizontal) ?? first
+    assert first != other
+    let layout = ly_compute_rects(ws, LyRect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }, 0.0)
+    assert bt_hit_divider(layout.dividers.view_of(), 397.5, 16.0) is .Some(_)
+    assert bt_hit_divider(layout.dividers.view_of(), 396.0, 16.0) is .None
+    assert bt_divider_target(0.0, 0.0, 100.0) is .None
+    assert bt_divider_target(0.0, 30.0, std.f32.NAN) is .None
+}
+
+test "compact split keeps the composer and unsubmitted multiline draft reachable" {
+    let home = BtOmp { model: "model", path: "repo", branch: "main", lines: ["line", "draft"], caret: 1u64, hints: ["hint"] }
+    let .Some(box) = bt_omp_layout(home, 312.0, 222.0) else { assert false; return }
+    assert box.width == 296.0 && box.left == 8.0
+    let (start, end) = bt_draft_window(home, box)
+    assert start == 1 && end == 2 && home.lines[start] == "draft"
+    assert bt_omp_press(home, box, box.left + box.width - 24.0, box.top + 108.0) == "\r"
+    let .Some(wide) = bt_omp_layout(home, 960.0, 600.0) else { assert false; return }
+    assert wide.width == 736.0 && wide.left == 112.0
+    assert home.lines[1] == "draft"
+}

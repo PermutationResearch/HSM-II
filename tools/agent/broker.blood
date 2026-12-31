@@ -253,7 +253,7 @@ priv fn broker_spent() -> str needs { Machine } { std.path.join(settings_folder(
 priv fn Broker.route(b: Broker, mut c: Caller) needs { Serving } fails { Wrong } {
     if c.path == "/v1/healthz" { c.answer(200, "{\"ok\":true,\"version\":\"$VERSION\"}"); return }
     let shown = c.bearer()
-    if shown.is_empty() || !same_secret(shown, b.token) { fail Wrong { status: 401, why: "send `Authorization: Bearer TOKEN`; `agent broker token` prints it" } }
+    if shown.is_empty() || !same_secret(shown, b.token) { fail Wrong { status: 401, why: "send `Authorization: Bearer TOKEN`; `code-agent broker token` prints it" } }
     let none = Wrong { status: 404, why: "there is nothing at ${plain(c.path)}" }
     let v = std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of())) ?? std.json.Value.Null
     let provider = c.asks("provider")
@@ -701,7 +701,7 @@ pub fn broker(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.Io
                 let host: str = ""
                 for p in places()? { if p.name == k.0 && !p.url.is_empty() { host = host_of(p.url) } }
                 // A subscription's sign-in is for the vendor's own program alone.
-                let why: str = if k.2.is_empty() { "it holds a subscription's sign-in, not a key; sign in with `agent login ${if k.0 == "anthropic" { "claude" } else if k.0 == "openai-codex" { "codex" } else { k.0.clone() }}`" } else if host.is_empty() { "there is no such provider" } else { "" }
+                let why: str = if k.2.is_empty() { "it holds a subscription's sign-in, not a key; sign in with `code-agent login ${if k.0 == "anthropic" { "claude" } else if k.0 == "openai-codex" { "codex" } else { k.0.clone() }}`" } else if host.is_empty() { "there is no such provider" } else { "" }
                 if why.is_empty() && !w.dry { let v = "{\"provider\":${std.json.encode(k.0)},\"at\":${std.json.encode(host)},\"account\":${std.json.encode(k.1)},\"credential\":{\"type\":\"api_key\",\"key\":${std.json.encode(k.2)}}}"; let went = try take_credential(std.json.Value.parse(v) ?? std.json.Value.Null); if went is .Err(e) { why = e.why.clone() } }
                 rows.push("{\"provider\":${std.json.encode(k.0)},\"account\":${std.json.encode(k.1)},\"imported\":${why.is_empty() && !w.dry}${if why.is_empty() { "" } else { ",\"why\":${std.json.encode(why)}" }}}")
             }
@@ -709,7 +709,7 @@ pub fn broker(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.Io
         },
         "migrate" => {
             if !w.from_local { fail Failed { why: "it is agent broker migrate --from-local [--include-oauth] [--include-env] [--dry-run]" } }
-            let .Some(l) = lender()? else { fail Failed { why: "no broker is set; set broker.url with agent config" } }
+            let .Some(l) = lender()? else { fail Failed { why: "no broker is set; set broker.url with code-agent config" } }
             let there = parts_of(dig(l.snapshot(true)?, ["credentials"]))
             let rows: Vec<str> = []
             let mine = held()

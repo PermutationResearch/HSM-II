@@ -56,7 +56,9 @@ pub fn manners(set: Settings, k: Knows, given: str, skills: [Skill], model: str,
 
 You work in ${k.root} itself, not in a copy, and others may be working there too: never undo or overwrite changes you did not make. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the folder or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; say what was refused.
 
-Find code with code_search and code_grep. Read a file before you change it. Fix the cause, with the smallest change, in the style of the code around it. Never weaken, skip or delete a test to make it pass. After a change, run the check that shows it works, and report failures as they are. Commit or push only when asked."
+Find code with code_search and code_grep. Read a file before you change it. Fix the cause, with the smallest change, in the style of the code around it. Never weaken, skip or delete a test to make it pass. After a change, run the check that shows it works, and report failures as they are. Commit or push only when asked.
+
+${repair_rules()}"
     if run_setting(k.root, "prompt", "append") is .Some(v) { for x in parts_of(v) { if x.as_str() is .Some(more) { extra.push("\n\n${std.text.trim(more)}") } } }
     let base = base_prompt(set, k, given, skills, model, named, servers, "$ours${told_of(set, k.root, model)}")?
     "${k.system(base)}$extra"
@@ -113,6 +115,7 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
     if screen && next.resume == "?" { next.resume = which_chat(next.dir)? }
     while true {
         let t = open_talk(next, screen)?
+        defer session_release(t.name, t.lease_fd)
         let to = t.go_on(typed, View { screen, ascii: ascii_wanted(t.set), theme: theme_of(t.set), thoughts: t.set.yes("chat", "thoughts"), pace: spinner_pace(t.set)? }, mut input)?
         if to.nowhere() { return to.code }
         next = Wish { restore: false, resume: to.name.clone(), model: "", think: "", first: to.first.clone(), draft: to.draft.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
@@ -126,6 +129,11 @@ pub fn Way.nowhere(w: Way) -> bool { w.name.is_empty() && w.first.is_empty() && 
 
 /// A chat that is going on.
 pub struct Talk {
+    lease_fd: i32 = -1
+    knowledge_pin: str = ""
+    knowledge_pin_group: str = ""
+    knowledge_id: str = ""
+    knowledge_scope: str = ""
     needs_login: bool = false
     /// Whether answers are read aloud, when the person said so in this chat.
     said_on: Option<bool> = .None
@@ -191,7 +199,11 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
     let kept = if again { kept_of(name)? } else { Kept { root: root.clone(), network: w.network, engine: w.engine, model: w.model.clone(), url: w.url.clone() } }
     kept.network = w.network
     if !w.model.is_empty() { kept.model = w.model.clone() }
-    if !w.think.is_empty() { kept.think = w.think.clone() }
+    if !kept.picker_model.is_empty() && kept.picker_model != kept.model {
+        kept.picker_model = ""
+        kept.think = ""
+    }
+    if !w.think.is_empty() { kept.think = w.think.clone(); kept.picker_model = "" }
     if !w.set.preset_found() { fail Failed { why: "there is no model preset ${w.set.word("", "modelPreset", "modelPreset", "")} in modelPresets" } }
     if kept.model.is_empty() { kept.model = w.set.role("default") }
     if kept.think.is_empty() && !again { kept.think = text_at(w.set.preset(), "defaultThinkingLevel") }
@@ -209,8 +221,11 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
         std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
         std.sys.Fs.create_dir_mode(desk, 448)?
     }
+    let lease = session_claim(name)?
+    let handed = false
+    defer { if !handed { session_release(name, lease) } }
     // Before anything of a pack is loaded.
-    if !again { ask_overrides(root)? }
+    if !again && !isolated_project() { ask_overrides(root)? }
     // Before the model is looked for, since an extension may serve it.
     let loaded: Result<str, Failed> = try ext_load(desk, root, w.extensions, w.flags, Person.there())
     let unloaded = match loaded { .Ok(_) => "", .Err(e) => e.why.clone() }
@@ -220,10 +235,14 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
         if !has && unloaded.is_empty() { if !again { let _ = try std.sys.Fs.remove_tree(desk) }; fail Failed { why: "there is no option --$n, and no extension has that flag" } }
     }
     let needs_login = false
+    let unresolved = false
     if kept.engine is .Local {
         let found = try model_ready(kept.model, kept.url)
         if found is .Err(e) {
-            if interactive_setup && (e.why.starts_with("no key for ") || e.why.starts_with("sign in first with agent login ")) { needs_login = true } else {
+            // An imported default may belong only to OMP. Leave this implicit
+            // first launch disconnected, without routing it to the fallback URL.
+            unresolved = e.why.ends_with(" requires the omp engine or a configured local provider")
+            if interactive_setup && (unresolved || e.why.starts_with("no key for ") || e.why.starts_with("sign in first with code-agent login ")) { needs_login = true } else {
                 let why = e.why.clone()
                 if !again { let _ = try std.sys.Fs.remove_tree(desk) }
                 fail Failed { why }
@@ -239,27 +258,33 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
     }
     let scratch = std.path.join(desk, "tmp")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    let offered = if !w.host.is_empty() { w.host.clone() } else if !w.servers.is_empty() { read_servers(w.servers)? } else if again { "" } else { usual_servers(kept.root)? }
-    if !again && w.servers.is_empty() && w.host.is_empty() && w.set.on_or("mcp", "enableProjectConfig", true) { offered = with_project(kept.root, offered, false)? }
+    let offered = if isolated_project() { "" } else if !w.host.is_empty() { w.host.clone() } else if !w.servers.is_empty() { read_servers(w.servers)? } else if again { "" } else { usual_servers(kept.root)? }
+    if !again && w.servers.is_empty() && w.host.is_empty() && w.set.on_or("mcp", "enableProjectConfig", true) {
+        let defer_review = kept.engine is .Omp || native_omp()
+        offered = with_project(kept.root, offered, false, defer_review)?
+    }
     // What an earlier part of the chat cost is not held against this one.
     let _ = try std.sys.Fs.remove(std.path.join(desk, "paid"))
     offered = chosen_servers(offered, w.set)
-    keep_chat_servers(desk, if again && w.servers.is_empty() && w.host.is_empty() { .None } else { .Some(offered) }, kept.root, w.me)?
+    if !isolated_project() {
+        keep_chat_servers(desk, if again && w.servers.is_empty() && w.host.is_empty() { .None } else { .Some(offered) }, kept.root, w.me)?
+    }
     let k = knows_of(kept.root)
     let skills = k.skills()
     let rules = manners(w.set, k, w.system, skills, kept.model, w.tools, file_text(std.path.join(desk, "servers.json")) ?? "")?
+    if !w.fleeting { rules.push(experience_open(kept.root, std.path.join(desk, "log.jsonl"))) }
     if kept.engine is .Local && upkeep_of(w.set).learn { rules.push(LEARN_GUIDANCE.clone()) }
     if !kept.also.is_empty() { rules.push("\n\nYou may also read and change files in: ${std.text.join([a.clone() for a in kept.also], ", ")}") }
-    let own_room = if kept.engine is .Local { choose(kept.model, kept.url)?.room } else { 0 }
+    let own_room = if kept.engine is .Local && !unresolved { choose(kept.model, kept.url)?.room } else { 0 }
     let usual = Mind { engine: kept.engine, model: "", url: "", rules: "", desk: "", me: "" }
-    let sees = !w.set.on_or("images", "blockImages", false) && match w.set.value("chat", "pictures") { .Some(v) => v.as_bool() ?? true, .None => if kept.engine is .Local { choose(kept.model, kept.url)?.place.pictures } else { true } }
+    let sees = !w.set.on_or("images", "blockImages", false) && match w.set.value("chat", "pictures") { .Some(v) => v.as_bool() ?? true, .None => if unresolved { false } else if kept.engine is .Local { choose(kept.model, kept.url)?.place.pictures } else { true } }
     let more = match w.set.value("chat", "request") { .Some(v) if v.is_object() && v.len() > 0 => { let e = v.encode(); e[1..e.len() - 1].clone() }, _ => "" }
     let messages: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(rules)}}"]
     for m in std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "talk.jsonl")) ?? "") { messages.push(m.clone()) }
     let t = Talk {
-        name, needs_login,
+        name: name.clone(), needs_login,
         shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: tools_left(w.set, w.tools), also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: session_helpers(kept.root, w.helpers), engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone(), think: kept.think.clone(), deeper: session_deeper(kept.root) } },
-        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: ways_of(w.set).room.limit(kept.model, own_room, w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64()), others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: if memory_yes(w.set, "ttsr", "enabled") { watches(kept.root) } else { [] }, most: w.budget, until: if w.minutes == 0 { 0 } else { std.sys.Clock.wall().ns + w.minutes.to_i64() * 60_000_000_000 }, how: ways_of(w.set) },
+        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), picker_model: kept.picker_model.clone(), room: ways_of(w.set).room.limit(kept.model, own_room, w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64()), others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: if memory_yes(w.set, "ttsr", "enabled") { watches(kept.root) } else { [] }, most: w.budget, until: if w.minutes == 0 { 0 } else { std.sys.Clock.wall().ns + w.minutes.to_i64() * 60_000_000_000 }, how: ways_of(w.set) },
         kept, messages, skills, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), draft: w.draft.clone(), fleeting: w.fleeting, advisor: if w.advisor.is_empty() { w.set.role("advisor") } else { w.advisor.clone() }, planner: if w.planner.is_empty() { w.set.role("plan") } else { w.planner.clone() }, warn: w.warn,
     }
     let l = t.shop.leaves()
@@ -268,7 +293,7 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
     l.ask = w.set.stricter("ask")
     l.allow = w.set.list("chat", "allow")
     t.shop.keep_leaves(l)?
-    t.shop.keep_file("open", "${Posix.pid()}")?
+    t.lease_fd = lease
     if w.restore { t.restore()? }
     // Opened by going from another chat, here or for an RPC host.
     let moved = Addons.noted("opened") == "yes" || std.sys.Env.var("AGENT_MOVED") is .Some(_)
@@ -281,6 +306,7 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
     if !unloaded.is_empty() { append(std.path.join(t.mind.desk, "ext-say"), "! $unloaded\n! no extension is loaded: nothing they would guard is guarded\n")? }
     t.memory_opens()
     if t.set.value("task", "worker_threads") is .Some(_) { append(std.path.join(t.mind.desk, "ext-say"), "task.worker_threads changes nothing: each helper is a program of its own\n")? }
+    handed = true
     t
 }
 
@@ -293,17 +319,24 @@ pub fn tools_left(set: Settings, named: str) -> str {
     tools_as_ours(out)
 }
 
-priv fn model_ready(model: str, url: str) needs { Machine } fails { Failed } { let _ = choose(model, url)?.place.keys()? }
+priv fn model_ready(model: str, url: str) -> Choice needs { Machine } fails { Failed } {
+    let choice = choose(model, url)?
+    let _ = choice.place.keys()?
+    choice
+}
 
 pub fn Talk.keep(t: Talk) needs { Machine } fails { std.sys.IoError } { std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "chat.json"), std.json.encode(t.kept))? }
 
 priv fn omp_returns_to_editor(text: str) -> bool {
     let command = std.text.trim(text)
-    command == "/model" || command == "/model pick" || command == "/login"
+    command == "/project" || command.starts_with("/project ") ||
+    command == "/knowledge" || command.starts_with("/knowledge ") ||
+    command == "/live" || command == "/model" || command == "/model pick" || command == "/login" || command == "/think next" || command == "/model next" || command == "/model prev"
 }
 
 /// Until the person leaves, or goes to the chat whose name it gives back.
 pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, view_here: View, mut input: std.bytes.Bytes) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    defer stop_omp()
     let t = given.clone()
     let v = view_here.clone()
     // A headless answer that must fit a schema: only it is written.
@@ -385,6 +418,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     if native {
         line.keys.push(("\x1b[95;1~", "omp-folder"))
         line.keys.push(("\x1b[95;2~", "omp-git"))
+        live_panel_keys(mut line)
     }
     line.ways = input_ways(t.set)?
     line.mouse = v.screen && t.set.yes("tui", "mouse")
@@ -400,6 +434,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     for n in status_unknown(t.set) { v.say("${DIM}statusLine: there is no segment ${plain(n)}$OFF\n")? }
     Addons.note("picking_keys", picking_keys()?)
     for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
+    Addons.note("omp_cycle", if native && omp_cycle_bound(line) { "on" } else { "" })
     t.ext_begin(mut v)?
     if v.screen && links_on(t.set) && ext_hears(t.mind.desk, "assistant_text") { v.renders = t.mind.desk.clone() }
     t.goal_moved_on(mut v)?
@@ -419,13 +454,27 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if !unfolded { line.full.thoughts = false }
         t.ext_settle(mut v)?
         let text: str = ""
+        let typed_ask: str = ""
+        let from_editor = false
         if answered && !shape.shape.is_empty() {
             answered = false
             let (again, code) = shape.judge(v.last)?
             match again { .Some(a) => t.first = a.clone(), .None => { to.code = code; break } }
         }
         if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
-        if !t.first.is_empty() { text = t.first.clone(); t.first = ""; v.say("› ${plain(text)}\n")? } else if t.rounds > 0 && t.every == 0 && !t.broke && !t.again_ask.is_empty() { if !t.loop_goes_on(mut v)? { t.rounds = 0; continue }; t.between_rounds(mut v)?; t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
+        let open_dock = false
+        if !t.first.is_empty() {
+            text = t.first.clone()
+            t.first = ""
+            // --say can run before type_line opens the editor. Only start a
+            // transcript if the prompt after this turn can keep it on screen.
+            let prompt = std.text.trim(text)
+            if native && (t.kept.engine is .Omp || t.kept.engine is .Local) && !prompt.starts_with("/") && !prompt.starts_with("!") && omp_dock_available() {
+                let help = t.writing()
+                open_dock = omp_home_allowed(line, help, composer_shape(help))
+            }
+            if !open_dock { v.say("› ${plain(text)}\n")? }
+        } else if t.rounds > 0 && t.every == 0 && !t.broke && !t.again_ask.is_empty() { if !t.loop_goes_on(mut v)? { t.rounds = 0; continue }; t.between_rounds(mut v)?; t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
             let scheduled: i64 = if t.every > 0 { next_at } else { 0 }
             let warm: i64 = warm_due(t.mind.desk, t.set)
             let due: i64 = scheduled
@@ -449,6 +498,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             match got {
                 .Text { text: said } => {
                     text = said.clone()
+                    from_editor = true
+                    if std.text.trim(said).starts_with("/knowledge ") { typed_ask = std.text.trim(said) }
                     // A loop an extension began without a question repeats the next one typed.
                     if t.rounds > 0 && t.every == 0 && t.again_ask.is_empty() && !said.starts_with("/") && !std.text.trim(said).is_empty() { t.again_ask = said.clone() }
                 },
@@ -513,7 +564,11 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         words = std.text.trim(text)
         if words.is_empty() { continue }
         if words.starts_with("!") { line.home = false; t.by_hand(words[1..words.len()].clone(), v)?; continue }
-        if !words.starts_with("/") || words.contains("\n") {
+        if words.starts_with("/knowledge ") && typed_ask != words { continue }
+        let pinned = from_editor && !t.knowledge_pin.is_empty() && !words.starts_with("/")
+        let asking = pinned || (words.starts_with("/knowledge ask ") && typed_ask == words)
+        if asking { t.knowledge_id = "" }
+        if asking || !words.starts_with("/") || words.contains("\n") {
             if t.needs_login {
                 if (try model_ready(t.kept.model, t.kept.url)) is .Err(e) {
                     v.say("$RED${plain(e.why)}$OFF\nUse /login or choose /model PROVIDER/NAME. Your draft is still here.\n")?
@@ -523,18 +578,47 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 }
                 t.needs_login = false
             }
+            // Too late or too dear for another answer. The chat stays, to be read,
+            // copied and left in order.
+            if v.screen && (try t.mind.within()) is .Err(e) {
+                v.say("$RED${plain(e.why)}$OFF\n")?
+                t.every = 0
+                next_at = 0
+                line.home = false
+                line.put(text)
+                continue
+            }
+            let knowledge = KnowledgeAsk {}
+            if asking {
+                let prefix = "/knowledge ask "
+                let selected = if pinned { try pinned_knowledge(t, text) } else { try knowledge_ask(t.kept.root, words[prefix.len()..words.len()].clone()) }
+                match selected {
+                    .Ok(a) => knowledge = a.clone(),
+                    .Err(e) => {
+                        if pinned && v.screen { line.put(text) }
+                        if native && line.dock_seq > 0 {
+                            line.events.push(OmpEventBlock { kind: "error", text: plain(e.why), state: "error" })
+                            line.home = true
+                            line.conversation = true
+                        } else { v.say("$RED${plain(e.why)}$OFF\n")? }
+                        continue
+                    },
+                }
+            }
             if native {
                 line.conversation = true
                 line.home = true
                 surface = "active"
                 v.dock_seq = 0
-                if line.dock_seq > 0 && t.kept.engine is .Omp {
+                if (line.dock_seq > 0 || open_dock) && (t.kept.engine is .Omp || t.kept.engine is .Local) {
+                    v.local_dock = t.kept.engine is .Local
+                    if v.local_dock { v.local_stream = OmpStream { turn: std.sys.Clock.wall().ns } }
                     v.root = t.kept.root.clone()
                     v.dock_seq = line.dock_seq
                     v.events = std.mem.replace(mut line.events, Vec.new<OmpEventBlock>())
                     v.event_base = line.event_base
                     v.events.push(OmpEventBlock { kind: "user", text: plain(text), state: "done" })
-                    v.publish_events()?
+                    v.publish_events(open_dock)?
                 } else if line.dock_seq > 0 {
                     line.events = []
                     line.event_base = 0
@@ -542,7 +626,19 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 }
                 t.tell_bar("streaming")
             }
-            t.turn(text, mut v)?
+            if asking {
+                let before = counts(t.mind.desk)
+                v.knowledge_sample = KnowledgeSample {}
+                v.knowledge_shared = pinned || shared_knowledge()
+                v.knowledge_note = knowledge_reference(knowledge)
+                let result = try t.turn(knowledge.question, mut v)
+                v.knowledge_note = ""
+                v.knowledge_shared = false
+                result?
+                // OMP already retains the submitted passage in its own history.
+                if pinned && t.kept.engine is .Omp && !t.broke { t.knowledge_pin = ""; t.knowledge_pin_group = "" }
+                if (try knowledge_receipt(mut t, knowledge, before, v.knowledge_sample)) is .Err(e) { v.say("Feedback unavailable: ${plain(e.why)}\n")? }
+            } else { t.turn(text, mut v)? }
             t.follow(mut v)?
             if v.dock_seq > 0 {
                 if t.broke && !v.trouble.is_empty() && (v.events.is_empty() || v.events[v.events.len() - 1].kind != "error") {
@@ -552,6 +648,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 line.event_base = v.event_base
                 line.dock_seq = v.dock_seq
                 v.dock_seq = 0
+                v.local_dock = false
+                v.local_veil = Veil {}
             }
             answered = true
             if v.screen { t.tell_bar(surface); foot = t.foot(); recap_at = recap_due(t) }
@@ -561,6 +659,20 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         }
         let at = std.text.find(words, " ") ?? words.len()
         let rest = std.text.trim(words[at..words.len()])
+        // Keep local reports in the editor transcript, out of model history.
+        if native && line.dock_seq > 0 && one_of(["/project", "/knowledge"], words[0..at]) {
+            line.events.push(OmpEventBlock { kind: "user", text: plain(words), state: "done" })
+            match (try local_page(mut t, words[0..at], rest)) {
+                .Ok(report) => line.events.push(OmpEventBlock { kind: words[1..at].clone(), text: plain(report), state: "done" }),
+                .Err(e) => line.events.push(OmpEventBlock { kind: "error", text: plain(e.why), state: "error" }),
+            }
+            line.home = true
+            line.conversation = true
+            surface = "active"
+            t.tell_bar(surface)
+            foot = t.foot()
+            continue
+        }
         let did = try t.command(words[0..at].clone(), rest, mut v)
         // Leave command output and connection errors visible in the terminal.
         line.home = native && did is .Ok(.Stay) && omp_returns_to_editor(words)
@@ -586,7 +698,6 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     let _ = t.end_live()
     hush(t.mind.desk)
     for f in ["voice", "listening"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, f)) }
-    let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
     start_auto_compress(t.mind.desk, t.kept.root)
     t.shop.end_jobs()
     for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
@@ -605,7 +716,12 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
 /// The folder picker resumes this conversation in its new root, without
 /// sending an unfinished draft or asking a model to summarize the chat.
 priv fn Talk.editor_order(mut t: Talk, said: str, mut v: View, native: bool, draft: str) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
-    if native && said == "omp-git" {
+    if native && said == "/think next" && (t.kept.engine is .Omp || t.kept.engine is .Local) {
+        // An imported model can support a subset of the generic six stops.
+        let models = t.set.value("ompImport", "models") ?? std.json.Value.Null
+        let next = omp_next_effort(models, t.kept.model, t.kept.think)
+        t.command_line(if next.is_empty() { said.clone() } else { "/think $next" }, mut v)?
+    } else if native && said == "omp-git" {
         try { let _ = git_ui(GuAsked { dir: git_home(t.kept.root), rev: "" })? } catch {
             std.sys.IoError { kind, .. } => fail Failed { why: kind.message() },
             Failed { why } => fail Failed { why },
@@ -705,10 +821,10 @@ priv fn quoted(word: str) -> str { "'${std.text.replace(word, "'", "'\\''")}'" }
 priv const PLANNING: str = "[Plan mode: the files are locked. Look into it, then answer with a short plan: what to change and where, and how to check it. Do not try to change anything.]\n\n"
 
 /// The tools of one who only directs others.
-priv const HANDS_OFF: str = "-edit,-write,-apply_patch,-conflicts,-bash,-eval"
+pub const HANDS_OFF: str = "-edit,-edit_lines,-ast_edit,-write,-apply_patch,-conflicts,-bash,-eval"
 priv const DIRECTING: str = "[You direct; others do the work. Keep a few helpers of the `crew` going in the background, each with a part of its own, use `send` to steer them or give them the next part, and look at what they did before you go on. You cannot change files yourself.]\n\n"
 
-pub fn Talk.directing(t: Talk) -> bool { t.shop.tools == HANDS_OFF }
+pub fn Talk.directing(t: Talk) -> bool { t.shop.tools.ends_with(HANDS_OFF) }
 
 /// Asks the model, and shows and keeps what comes of it.
 pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
@@ -719,6 +835,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     if !v.renders.is_empty() { v.reply = exchanges(t.name).len() + 1; v.live = true }
     t.mind.within()?
     let veil = veil_of(t.kept.root)
+    if v.local_dock { v.local_veil = veil.clone() }
     if Addons.noted("secrets-warned").is_empty() {
         Addons.note("secrets-warned", "yes")
         for w in veil.warnings { v.say("$DIM${plain(w)}$OFF\n")? }
@@ -768,6 +885,17 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let listed = std.json.encode(t.shop.steps())
     if t.kept.engine is .Local && t.mind.before_task(t.set, prompt, mut v)? is .Some(note) { prompt.push("\n\n$note") }
     // Attached files and notes of extensions have their say in the prompt too.
+    if !(t.kept.engine is .Local) && !v.knowledge_note.is_empty() {
+        if t.kept.engine is .Omp && v.knowledge_shared {
+            prompt = "${v.knowledge_note}\n\n$prompt"
+            // OMP owns its serialized history. Only fresh sessions start
+            // with the same reference before any previous turns.
+            if t.kept.talk.is_empty() {
+                v.knowledge_sample.group = knowledge_group(t.kept.root, t.mind, "omp", t.mind.rules, "", v.knowledge_note)
+                if !v.knowledge_sample.group.is_empty() { t.mind.cache_hint = knowledge_hint(t.kept.root, t.mind.model, t.mind.url) }
+            }
+        } else { prompt.push("\n\n${v.knowledge_note}") }
+    }
     prompt = veil.hide(prompt)
     if v.screen && at == 1 { prompt.push(picture_invitations(t.set)) }
     let (began, paid_before) = (std.sys.Clock.wall().ns, t.paid())
@@ -797,7 +925,11 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
             v.rest()?
             v.show_embeds(t.set, t.shop)?
             let under: str = "${usage_line(t.set, v.took(), note)}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}"
-            if !under.is_empty() { v.say("$DIM$under$OFF\n")? }
+            if v.dock_seq > 0 && !under.is_empty() {
+                v.events.push(OmpEventBlock { kind: "status", state: "done", text: plain(under) })
+                v.publish_events()?
+                v.note_down("$DIM$under$OFF\n")
+            } else if !under.is_empty() { v.say("$DIM$under$OFF\n")? }
             v.tells(Fed { kind: "done", text: t.foot() })
             tell("done", text, v.long() && t.set.word("", "completion", "notify", "on") != "off")
         },
@@ -809,6 +941,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     if t.mind.era() != era { t.collapse_shown(mut v, 1)? }
     if !t.broke { if v.screen { t.read_out(v) }; t.memory_hears(text); if v.screen && (t.set.yes("chat", "predict") || t.set.yes("composer", "predictions")) && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
+    if !t.fleeting { t.shop.note_experience(t.kept.root) }
     t.shop.freeze_tabs()
     t.name_it(mut v)
     t.warn_of_cost(v)?
@@ -917,12 +1050,13 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
         .Claude => t.mind.claude_live(t.shop, prompt, t.kept.talk, t.kept.branch, left, mut v)?,
         .Codex => t.mind.codex_live(t.shop, prompt, t.kept.talk, mut v)?,
         .Omp => t.mind.omp_live(t.shop, prompt, t.kept.talk, left, mut v)?,
-        .Acp => t.mind.outer_live(t.shop, t.set, prompt, t.so_far(), t.kept.talk, mut v)?,
+        .Acp => t.mind.outer_live(t.shop, t.set, prompt, t.so_far(t.kept.brief.is_empty()), t.kept.talk, mut v)?,
         .Local => fail Failed { why: "this engine has its loop here" },
     }
     t.spent += turn.cost
     if !turn.talk.is_empty() && turn.talk != t.kept.talk { t.kept.talk = turn.talk.clone(); t.kept.branch = false; t.settle()? }
     if !turn.trouble.is_empty() { fail Failed { why: turn.trouble } }
+    if turn.metered { return turn.omp_usage_note() }
     if turn.cost > 0.0 && turn.cost < 0.001 { "under $$0.001" } else if turn.cost > 0.0 { "$$${std.text.fmt_f64_fixed(turn.cost, 3)}" } else { "" }
 }
 

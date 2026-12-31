@@ -27,7 +27,7 @@ priv fn frozen(source: str) -> bool needs { Disk } fails { Refused } {
 pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str, bool>) -> Brought needs { Disk } fails { Refused } {
     let out = Brought { count: 0, live: [], borrowed: [] }
     let found: Vec<str> = []
-    if ask(r.source, ["rev-parse", "--git-dir"])? is .Some(_) || kind_of(std.path.join(from.store, "HEAD")) is .Some(_) {
+    if kind_of(std.path.join(from.store, "HEAD")) is .Some(_) || ask(r.source, ["rev-parse", "--git-dir"])? is .Some(_) {
         for path in items(from.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?) {
             found.push(std.text.trim_matches(path, "/"))
         }

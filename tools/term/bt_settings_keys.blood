@@ -1,0 +1,432 @@
+namespace bterm
+
+/// Recording belongs to one window's Keyboard page. It never borrows the
+/// palette recorder, pane draft, pending terminal sequence or global tap state.
+priv struct BtSettingsRecorder {
+    action: str = "",
+    keys: Vec<BtChord> = [],
+    held: str = "",
+    warning: str = "",
+}
+
+priv fn bt_settings_record(mut m: BtWinModel, action: str) {
+    m.settings_recorder = BtSettingsRecorder { action: action.clone() }
+    m.settings_search = false
+    m.dirty = true
+}
+
+priv fn bt_settings_key_name(key: BtChord, platform: ui.terminal.HostPlatform) -> str {
+    if key.key < 0 { return bt_chord_word(key) }
+    km_format_chord_display(key, platform)
+}
+
+priv fn bt_settings_key_title(keys: [BtChord], platform: ui.terminal.HostPlatform) -> str {
+    let parts: Vec<str> = []
+    for key in keys { parts.push(bt_settings_key_name(key, platform)) }
+    std.text.join(parts, " › ")
+}
+
+/// Reuse an existing spelling such as "primary+t" when removing a custom
+/// override. Appending a second spelling would leave two conflicting keys.
+priv fn bt_settings_key_path(cfg: BtConfig, keys: [BtChord], platform: ui.terminal.HostPlatform) -> str {
+    let n = cfg.keys.len()
+    while n > 0 {
+        n -= 1
+        let parts = bt_sequence_parts(cfg.keys[n].chord)
+        if parts.len() != keys.len() { continue }
+        let same = true
+        for i in 0u64..parts.len() {
+            if km_parse_chord(parts[i], platform) != .Some(keys[i]) { same = false; break }
+        }
+        if same { return cfg.keys[n].chord.clone() }
+    }
+    let parts: Vec<str> = []
+    for chord in keys { parts.push(bt_chord_word(chord)) }
+    std.text.join(parts, ">")
+}
+
+priv fn bt_settings_global(action: str) -> bool {
+    action == "show_hotkey" || action == "quick_terminal_hotkey"
+}
+
+/// Reject prefix collisions which would silently make a chord or a longer
+/// sequence unreachable. Free the existing shortcut before assigning it.
+priv fn bt_settings_key_problem(m: BtWinModel, keys: [BtChord]) -> str {
+    if keys.is_empty() { return "Press a shortcut first" }
+    let first = keys[0u64]
+    if bt_settings_global(m.settings_recorder.action) {
+        if keys.len() != 1 || km_to_macos_hotkey(bt_chord_word(first)) is .None { return "Use one shortcut with Control, Option or Command" }
+        let other = if m.settings_recorder.action == "show_hotkey" { m.cfg.quick_terminal_hotkey } else { m.cfg.show_hotkey }
+        if km_parse_chord(other, m.platform) == .Some(first) { return "Already used by another global shortcut" }
+        return ""
+    }
+    if !first.ctrl && !first.alt && !first.super_key && first.key >= 32 && first.key <= 126 {
+        return "Start with a modifier so typing still works"
+    }
+    let editor = m.settings_recorder.action.starts_with("look/")
+    if editor {
+        let word = bt_chord_word(first)
+        if keys.len() != 1 || !look.editor_key_allowed(word) { return "Use Ctrl or Alt with a letter, F2 or F12" }
+        if first.alt && first.key >= 97 && first.key <= 122 && m.platform is .MacOs && m.cfg.option_as_alt is .None {
+            return "Enable Option as Alt first or use Control"
+        }
+        for (saved, _) in look.editor_bindings(m.tool_prefs.look.editor_keys.view_of()) {
+            if word == saved { return "Already assigned in the editor" }
+        }
+    }
+    let km = bt_keymap_for(m.platform, m.cfg)
+    for binding in km.bindings {
+        if binding.chord == first && (editor || !(binding.action is .Unbound)) {
+            return "Already assigned · remove that shortcut first"
+        }
+    }
+    for seq in km.sequences {
+        let overlap = std.num.min(seq.keys.len(), keys.len())
+        let same = true
+        for i in 0u64..overlap { if seq.keys[i] != keys[i] { same = false; break } }
+        if same { return "Conflicts with an existing sequence" }
+    }
+    ""
+}
+
+priv fn bt_settings_record_input(mut m: BtWinModel, ev: ui.engine.HostEvent) -> bool {
+    if m.settings_recorder.action.is_empty() || !(m.overlay == BtOverlay.Settings { tab: .Keybindings }) { return false }
+    if ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT { return true }
+    if ev.kind != ui.engine.EV_KEY && ev.kind != ui.engine.EV_MODS { return false }
+    m.dirty = true
+    let chord: BtChord = if ev.kind == ui.engine.EV_MODS {
+        let tap = bt_tapped(mut m.settings_recorder.held, ui.terminal.mods_from_host_for(ev.mods, m.platform))
+        km_parse_chord(tap, m.platform) ?? return true
+    } else {
+        if !m.settings_recorder.held.is_empty() { m.settings_recorder.held = "spoiled" }
+        bt_chord_of(ev, m.platform) ?? return true
+    }
+    let bare = !chord.ctrl && !chord.alt && !chord.shift && !chord.super_key
+    m.settings_recorder.warning = ""
+    if bare && chord.key == ui.engine.HOST_KEY_ESCAPE {
+        bt_settings_record(mut m, "")
+    } else if bare && chord.key == ui.engine.HOST_KEY_BACKSPACE && !m.settings_recorder.keys.is_empty() {
+        let last = m.settings_recorder.keys.len() - 1
+        let _ = m.settings_recorder.keys.try_remove(last)
+    } else if bare && chord.key == ui.engine.HOST_KEY_ENTER {
+        let problem = bt_settings_key_problem(m, m.settings_recorder.keys.view_of())
+        if !problem.is_empty() { m.settings_recorder.warning = problem; return true }
+        let action = m.settings_recorder.action.clone()
+        let keys = if bt_settings_global(action) || action.starts_with("look/") { bt_chord_word(m.settings_recorder.keys[0u64]) }
+            else { bt_settings_key_path(m.cfg, m.settings_recorder.keys.view_of(), m.platform) }
+        if action.starts_with("look/") {
+            let short = action[5..action.len()].clone()
+            m.pending_msgs.push(.SettingsAux("editor_keys", "$keys=$short"))
+        } else { m.pending_msgs.push(.SettingsBind(keys, action)) }
+        bt_settings_record(mut m, "")
+    } else if km_parse_chord(bt_chord_word(chord), m.platform) != .Some(chord) {
+        m.settings_recorder.warning = "Unsupported key · try another"
+    } else {
+        if bt_settings_global(m.settings_recorder.action) || m.settings_recorder.action.starts_with("look/") { m.settings_recorder.keys.clear() }
+        m.settings_recorder.keys.push(chord)
+    }
+    true
+}
+
+/// Use the existing settings writer, including its external modification guard.
+/// Quoted TOML path segments also support literal backslash and period keys.
+priv fn bt_settings_bind(mut app: BtApp, win_id: u64, keys: str, action: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let result = if bt_settings_global(action) {
+        bt_set(mut app, win_id, action, keys, true, mux, now_ns)
+    } else {
+        if app.cfg.key_preset.is_empty() && app.cfg.keys.is_empty() {
+            if bt_set(mut app, win_id, "key_preset", "tern", true, mux, now_ns) is .Err(why) {
+                bt_set_toast(mut app, win_id, why.clone(), now_ns)
+                return
+            }
+        }
+        bt_set(mut app, win_id, "keys.${toml.format_toml_string(keys)}", action, true, mux, now_ns)
+    }
+    if result is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+}
+
+priv struct BtSettingsBinding {
+    title: str,
+    group: str,
+    name: str,
+    action: BtAction,
+}
+
+priv fn bt_settings_actions(entries: [BtPaletteEntry]) -> Vec<BtSettingsBinding> {
+    let rows: Vec<BtSettingsBinding> = []
+    let extra = bt_do_list()
+    for entry in entries {
+        let name = if entry.action is .Do(n) && n < extra.len() { extra[n].name.clone() } else { ch_record_name(entry) ?? continue }
+        if entry.action is .SelectTab(_) { continue }
+        rows.push(BtSettingsBinding { title: entry.title.clone(), group: entry.category.clone(), action: entry.action, name })
+    }
+    for i in 0u64..9u64 {
+        rows.push(BtSettingsBinding { title: "Go to Tab ${i + 1}", group: "Tabs", name: "goto_tab:${i + 1}", action: .SelectTab(i) })
+    }
+    rows.push(BtSettingsBinding { title: "Run a Command…", group: "Window", name: "toggle_command_palette", action: .OpenPalette })
+    rows
+}
+
+priv fn bt_settings_binding_matches(row: BtSettingsBinding, query: str) -> bool {
+    let text = std.text.lower("keyboard shortcuts keymap ${row.title} ${row.group} ${row.name}")
+    for word in std.text.split_whitespace(std.text.lower(query)) {
+        if !text.contains(word) { return false }
+    }
+    true
+}
+
+priv fn bt_secure_input_matches(m: BtWinModel) -> bool {
+    if m.platform is .Other { return false }
+    let terms = "secure keyboard entry secure_keyboard_entry input"
+    for word in std.text.split_whitespace(std.text.lower(m.settings_query)) {
+        if !terms.contains(word) { return false }
+    }
+    true
+}
+
+/// Match the actual keycaps or a config chord. Parsing the query with the
+/// runtime grammar handles modifier order, primary, tap keys and sequences.
+priv fn bt_settings_chord_matches(keys: [BtChord], query: str, platform: ui.terminal.HostPlatform) -> bool {
+    if keys.is_empty() || query.is_empty() { return false }
+    let lower = std.text.lower(query)
+    if std.text.lower(bt_settings_key_title(keys, platform)).contains(lower) { return true }
+    let parts = bt_sequence_parts(lower)
+    if parts.len() != keys.len() { return false }
+    for i in 0u64..parts.len() {
+        if km_parse_chord(parts[i], platform) != .Some(keys[i]) { return false }
+    }
+    true
+}
+
+priv fn bt_settings_global_matches(m: BtWinModel, name: str, raw: str) -> bool {
+    if m.platform is .Other || m.settings_query.is_empty() { return false }
+    let terms = if name == "show_hotkey" { "global hotkey show blood terminal show_hotkey global_hotkey" }
+        else { "global hotkey quick terminal quick_terminal_hotkey quick_hotkey" }
+    if terms.contains(std.text.lower(m.settings_query)) { return true }
+    let .Some(key) = km_parse_chord(raw, m.platform) else { return false }
+    bt_settings_chord_matches([key], m.settings_query, m.platform)
+}
+
+priv fn bt_settings_assigned_matches(row: BtSettingsBinding, m: BtWinModel, km: BtKeymap, editor: [(str, str)]) -> bool {
+    if bt_settings_binding_matches(row, m.settings_query) { return true }
+    for keys in bt_settings_assigned(row, km, editor, m.platform) {
+        if bt_settings_chord_matches(keys.view_of(), m.settings_query, m.platform) { return true }
+    }
+    false
+}
+
+priv fn bt_settings_key_search(m: BtWinModel) -> bool {
+    if m.settings_query.is_empty() || bt_secure_input_matches(m) { return true }
+    if bt_settings_global_matches(m, "show_hotkey", m.cfg.show_hotkey) { return true }
+    if bt_settings_global_matches(m, "quick_terminal_hotkey", m.cfg.quick_terminal_hotkey) { return true }
+    let km = bt_keymap_for(m.platform, m.cfg)
+    let entries = km_palette_entries_for(m.platform, km)
+    let editor = look.editor_bindings(m.tool_prefs.look.editor_keys.view_of())
+    for row in bt_settings_all_rows(entries.view_of()) {
+        if bt_settings_assigned_matches(row, m, km, editor.view_of()) { return true }
+    }
+    for i in 0u64..km.send_texts.len() {
+        if bt_settings_custom_matches(km, i, m) { return true }
+    }
+    false
+}
+
+priv fn bt_settings_bindings_for(km: BtKeymap, action: BtAction) -> Vec<Vec<BtChord>> {
+    let out: Vec<Vec<BtChord>> = []
+    for b in km.bindings { if b.action == action { out.push([b.chord]) } }
+    for s in km.sequences { if s.action == action { out.push(s.keys.clone()) } }
+    out
+}
+
+priv fn bt_settings_binding_row(mut v: ui.View<BtMsg>, m: BtWinModel, pal: ChPalette,
+    title: str, name: str, bindings: Vec<Vec<BtChord>>) {
+    let recording = !name.is_empty() && m.settings_recorder.action == name
+    v.row("binding", ui.Box {
+        min_h: 36.0, gap: 6.0, align: .Center, pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 5.0),
+    }) { mut v =>
+        v.text_box("action", title, .Fill, .Hug, ch_text_style(mut v, ch_ink(pal), 13.0, ui.FACE_REGULAR))
+        if !bindings.is_empty() {
+            v.col("assigned", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                for j in 0u64..bindings.len() {
+                    let label = bt_settings_key_title(bindings[j].view_of(), m.platform)
+                    let message: BtMsg = if bt_settings_global(name) { .SettingsBind("", name.clone()) }
+                        else if name.starts_with("look/") { .SettingsAux("editor_keys", "${bt_chord_word(bindings[j][0])}=unbind") }
+                        else { .SettingsBind(bt_settings_key_path(m.cfg, bindings[j].view_of(), m.platform), "unbind") }
+                    v.row_ix(j, ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                        ch_draw_keycaps(mut v, "keys", pal, ch_sanitize_long_middle(label, 24))
+                        let style = ch_segment_style(mut v, pal, .Idle)
+                        v.button_box("remove", "×", .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, style, message)
+                        v.describe(0u8, "Remove $label from $title")
+                    }
+                }
+            }
+        }
+        if !name.is_empty() {
+            let style = ch_segment_style(mut v, pal, if recording { .Selected } else { .Idle })
+            let target = if recording { "" } else { name.clone() }
+            v.button_box("add", if recording { "×" } else { "+" }, .Fixed { pt: 26.0 }, .Fixed { pt: 26.0 }, style, .SettingsRecord(target))
+            v.describe(0u8, if recording { "Cancel recording for $title" } else { "Add a shortcut for $title" })
+        }
+    }
+    if recording {
+        let captured = bt_settings_key_title(m.settings_recorder.keys.view_of(), m.platform)
+        let prompt = if captured.is_empty() { "Press a shortcut" } else { ch_sanitize_long_middle(captured, 32) }
+        v.col("record", ui.Box { gap: 5.0, pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 6.0) }) { mut v =>
+            v.text_box("keys", prompt, .Fill, .Hug, ch_text_style(mut v, ch_accent(pal, 1.0), 13.0, ui.FACE_MEDIUM))
+            let warning = m.settings_recorder.warning
+            let help = if warning.is_empty() { "Enter saves · Delete undoes · Esc cancels" } else { warning.clone() }
+            v.text_box("help", help, .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+        }
+    }
+}
+
+priv fn bt_settings_hotkey(mut v: ui.View<BtMsg>, m: BtWinModel, pal: ChPalette, title: str, name: str, raw: str) {
+    let bindings: Vec<Vec<BtChord>> = []
+    if km_parse_chord(raw, m.platform) is .Some(c) { bindings.push([c]) }
+    v.col(name, ui.Box.col(0.0)) { mut v =>
+        bt_settings_binding_row(mut v, m, pal, title, name, bindings)
+    }
+}
+
+priv fn bt_settings_modifiers(mut v: ui.View<BtMsg>, m: BtWinModel, pal: ChPalette) {
+    v.col("modifiers", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Modifiers")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            v.row("option", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "Option as Alt", "Choose which Option keys send Alt to programs.")
+                for mode in [vt.OptionAsAlt.None, .Both, .Left, .Right] {
+                    let value = cfg_option_as_alt_str(mode)
+                    let title = if mode is .None { "Off" } else { ch_option_as_alt_label(mode) }
+                    let active = mode == m.cfg.option_as_alt
+                    let st = ch_segment_style(mut v, pal, if active { .Selected } else { .Idle })
+                    v.button_box(value, title, .Fixed { pt: 52.0 }, .Fixed { pt: 28.0 }, st, .SetPreference("option_as_alt", value.clone(), true))
+                    v.describe(ch_selection(active), "Option as Alt · $title")
+                }
+            }
+        }
+    }
+    bt_settings_globals(mut v, m, pal, true, true)
+}
+
+priv fn bt_settings_globals(mut v: ui.View<BtMsg>, m: BtWinModel, pal: ChPalette, show: bool, quick: bool) {
+    if !show && !quick { return }
+    v.col("globals", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Global hotkeys")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            if show { bt_settings_hotkey(mut v, m, pal, "Show Blood Terminal", "show_hotkey", m.cfg.show_hotkey) }
+            if show && quick { ch_inset_divider(mut v, "quick_line", pal, SETTINGS_ROW_PADDING_PT) }
+            if quick { bt_settings_hotkey(mut v, m, pal, "Quick terminal", "quick_terminal_hotkey", m.cfg.quick_terminal_hotkey) }
+        }
+    }
+}
+
+priv fn bt_settings_all_rows(entries: [BtPaletteEntry]) -> Vec<BtSettingsBinding> {
+    let rows = bt_settings_actions(entries)
+    for (key, title, _) in look.editor_actions() {
+        rows.push(BtSettingsBinding { title: title.clone(), group: "Look editor", name: "look/$key", action: .Unbound })
+    }
+    for (name, title) in [("text:\\x01", "Line start"), ("text:\\x05", "Line end"), ("text:\\x15", "Delete to line start")] {
+        rows.push(BtSettingsBinding { title: title.clone(), group: "Typing", name: name.clone(), action: .Unbound })
+    }
+    rows
+}
+
+priv fn bt_settings_text_shortcut(text: str) -> bool {
+    text == "\x01" || text == "\x05" || text == "\x15"
+}
+
+priv fn bt_settings_assigned(row: BtSettingsBinding, km: BtKeymap, editor: [(str, str)], platform: ui.terminal.HostPlatform) -> Vec<Vec<BtChord>> {
+    let out: Vec<Vec<BtChord>> = []
+    if row.name.starts_with("look/") {
+        for (key, name) in editor {
+            if row.name == "look/$name" && km_parse_chord(key, platform) is .Some(chord) { out.push([chord]) }
+        }
+    } else if row.name.starts_with("text:") {
+        let payload = cfg_unescape_keybind_text(row.name[5..row.name.len()])
+        for i in 0u64..km.send_texts.len() {
+            if payload != km.send_texts[i] { continue }
+            for group in bt_settings_bindings_for(km, .SendText(i)) { out.push(group.clone()) }
+        }
+    } else { return bt_settings_bindings_for(km, row.action) }
+    out
+}
+
+/// Search custom text by key only. Never index or show the payload.
+priv fn bt_settings_custom_matches(km: BtKeymap, i: u64, m: BtWinModel) -> bool {
+    if bt_settings_text_shortcut(km.send_texts[i]) { return false }
+    let query = std.text.lower(m.settings_query)
+    let by_name = "custom text send text".contains(query)
+    for keys in bt_settings_bindings_for(km, .SendText(i)) {
+        if by_name || bt_settings_chord_matches(keys.view_of(), query, m.platform) { return true }
+    }
+    false
+}
+
+priv fn bt_settings_shortcut_list(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    let km = bt_keymap_for(m.platform, m.cfg)
+    let entries = km_palette_entries_for(m.platform, km)
+    let rows = bt_settings_all_rows(entries.view_of())
+    let editor = look.editor_bindings(m.tool_prefs.look.editor_keys.view_of())
+    let groups: Vec<str> = []
+    let filtered = !m.settings_query.is_empty() && !bt_settings_matches(.Keybindings, m.settings_query)
+    if m.platform is .MacOs && (!filtered || bt_secure_input_matches(m)) {
+        v.col("secure_input", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "Input")
+            v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+                bt_pref_toggle(mut v, pal, "secure_keyboard_entry", "Secure Keyboard Entry", m.cfg.secure_keyboard_entry)
+            }
+            v.text_box("hint", "Applies while this app is active. Other apps’ keyboard shortcuts may stop working.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+        }
+    }
+    if filtered {
+        bt_settings_globals(mut v, m, pal, bt_settings_global_matches(m, "show_hotkey", m.cfg.show_hotkey),
+            bt_settings_global_matches(m, "quick_terminal_hotkey", m.cfg.quick_terminal_hotkey))
+    } else {
+        v.text_box("record_hint", "Use + to record a shortcut or × to remove one. Press keys in sequence or tap a modifier twice.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+    }
+    let visible: Vec<u64> = []
+    for i in 0u64..rows.len() {
+        if filtered && !bt_settings_assigned_matches(rows[i], m, km, editor.view_of()) { continue }
+        visible.push(i)
+        if !groups.contains(rows[i].group) { groups.push(rows[i].group.clone()) }
+    }
+    for group in groups {
+        v.col(group, ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, group)
+            if group == "Look editor" {
+                if !m.tool_prefs.error.is_empty() { ch_settings_error(mut v, pal, m.tool_prefs.error) }
+                v.text_box("hint", "Applies when opening an editor. On Mac, Alt letters need Option as Alt.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+            }
+            v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+                let first = true
+                for index in 0u64..visible.len() {
+                    let i = visible[index]
+                    if rows[i].group != group { continue }
+                    v.col_ix(i, ui.Box.col(0.0)) { mut v =>
+                        if !first { ch_inset_divider(mut v, "line", pal, SETTINGS_ROW_PADDING_PT) }
+                        bt_settings_binding_row(mut v, m, pal, rows[i].title, rows[i].name, bt_settings_assigned(rows[i], km, editor.view_of(), m.platform))
+                    }
+                    first = false
+                }
+            }
+        }
+    }
+    let custom: Vec<u64> = []
+    for i in 0u64..km.send_texts.len() {
+        if bt_settings_text_shortcut(km.send_texts[i]) { continue }
+        if !filtered || bt_settings_custom_matches(km, i, m) { custom.push(i) }
+    }
+    if !custom.is_empty() {
+        v.col("text", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "Custom text")
+            for index in 0u64..custom.len() {
+                let i = custom[index]
+                let assigned = bt_settings_bindings_for(km, .SendText(i))
+                if assigned.is_empty() { continue }
+                v.col_ix(i, ch_group_box(mut v, pal)) { mut v =>
+                    bt_settings_binding_row(mut v, m, pal, "Send text", "", assigned)
+                }
+            }
+        }
+    }
+}

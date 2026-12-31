@@ -1,33 +1,54 @@
 # Blood tools
 
-Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0.0.23.
+Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0.0.23. The agent and the terminal use 0.0.26.
 
-| Program                            | What it does                                                          | Instead of                   |
-| ---------------------------------- | --------------------------------------------------------------------- | ---------------------------- |
-| [code-index](code-index/README.md) | finds code by meaning, words or exact text                            | the Rust `code-index`        |
-| [flywheel](flywheel/README.md)     | issues, ranking, evidence gates                                       | `br`, `bv`                   |
-| [checkout](checkout/README.md)     | private copies of a folder, diff, merge back                          | `ovnfs`                      |
-| [agent](agent/README.md)           | a coding agent confined to a checkout (installed as `code-agent`)     | `omp`, `oc persist`          |
-| [desk](desk/README.md)             | the Company OS cockpit                                                | the Tern plugin's panels     |
-| [term](term/README.md)             | a terminal with that cockpit in it                                    | Tern, in part                |
-| [keep](keep/README.md)             | keeps the terminal's programs running with no window (part of `term`) | Tern's kept sessions         |
-| [microvm](microvm/README.md)       | one command in a throwaway Linux machine                              | `vmon vmm`                   |
-| [issues](issues/README.md)         | watches GitHub repositories: sorts, mends, reviews; a person posts    | `roboomp`                    |
-| [durable-js](durable-js/README.md) | checkpoint JS and TypeScript jobs and resume them in new processes    | dquickts host                |
-| [abhost-client](abhost/README.md)  | send browser commands to a separately installed ABHost                | ABHost client                |
-| [e2b](e2b/README.md)               | commands in Linux sandboxes at E2B                                    | `scripts/e2b/sandbox.py run` |
+| Program                                | What it does                                                          | Instead of                   |
+| -------------------------------------- | --------------------------------------------------------------------- | ---------------------------- |
+| [code-index](code-index/README.md)     | finds code by meaning, words or exact text                            | the Rust `code-index`        |
+| [blood-knowledge](knowledge/README.md) | local HTML and Markdown snapshots using Blood Web and Node 24         |                              |
+| [flywheel](flywheel/README.md)         | issues, ranking, evidence gates                                       | `br`, `bv`                   |
+| [checkout](checkout/README.md)         | private copies of a folder, diff, merge back                          | `ovnfs`                      |
+| [agent](agent/README.md)               | a coding agent confined to a checkout (installed as `code-agent`)     | `omp`, `oc persist`          |
+| [desk](desk/README.md)                 | the Company OS cockpit                                                | the Tern plugin's panels     |
+| [term](term/README.md)                 | a terminal with that cockpit in it                                    | Tern, in part                |
+| [keep](keep/README.md)                 | keeps the terminal's programs running with no window (part of `term`) | Tern's kept sessions         |
+| [microvm](microvm/README.md)           | one command in a throwaway Linux machine                              | `vmon vmm`                   |
+| [issues](issues/README.md)             | watches GitHub repositories: sorts, mends, reviews; a person posts    | `roboomp`                    |
+| [durable-js](durable-js/README.md)     | checkpoint JS and TypeScript jobs and resume them in new processes    | dquickts host                |
+| [abhost-client](abhost/README.md)      | send browser commands to a separately installed ABHost                | ABHost client                |
+| [e2b](e2b/README.md)                   | commands in Linux sandboxes at E2B                                    | `scripts/e2b/sandbox.py run` |
 
     bash tools/install.sh               # build and install into ~/.local/bin
     bash tools/install.sh --old-names   # also answer to `br` and `bv`
     bash tools/install.sh --undo        # put the originals back
 
+From a trusted shell, inspect an unfamiliar project before starting an agent.
+The [Agent project report](agent/README.md#before-opening-an-unfamiliar-project)
+is also available through Blood Terminal and the Issues watcher.
+
+    code-agent project --dir /path/to/clone
+    bt-project --next                    # current Blood Terminal pane
+    issues project owner/name --next     # watched clone
+
+Review the listed files, including extension dependencies and MCP commands,
+before giving a process access to credentials. The Flywheel suggestion is
+read-only. You decide what to run and which changes to apply.
+
 A task from start to end:
 
     flywheel create "Fix the date parser" --type bug
-    code-agent run --check "npm test" "Fix the date parser"
+    code-agent run --issue ID --check "npm test"
     checkout diff NAME -p
     checkout apply NAME
     flywheel close ID --reason "..."
+
+`--issue` claims the issue before the work starts, gives its text to the agent,
+and leaves a comment with what came of it. A person closes it after applying the
+change. In a chat, `/flywheel` lists what is ready and `/flywheel ID` starts on
+one. `issues` keeps the ledger of a watched clone when its entry has `ledger`.
+
+The terminal is built apart, by `term/build.sh`, with its own [look](look/README.md)
+(files and Git changes in a pane) and `keep`.
 
 The other folders here are unrelated.
 
@@ -48,6 +69,12 @@ iptables, ping and passwordless sudo. Flywheel tests use Python 3.
 Agent and issues need `/usr/bin/bwrap` with working user namespaces. The
 runner checks this with a read-only sandbox before compiling the agent and
 saves any failure in `agent-sandbox.log`.
+
+Checkout's signal tests wait for both the shell and its background child to
+disappear. In a disposable Linux guest, keep the guest's init process as
+PID 1 or use a child-reaping init inside the test PID namespace. Using
+`runuser` alone as PID 1 can leave exited children visible to the tests.
+Keep the network and mount isolation in place when repeating these cases.
 
 On disposable Linux guests such as E2B with `strace` installed, the NFS
 durability test also needs permission to mount. Use the following command

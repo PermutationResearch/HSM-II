@@ -59,7 +59,7 @@ priv fn subscription_signed(p: Provider) -> bool needs { Machine } {
 
 pub fn Provider.subscription(p: Provider, force: bool) -> str needs { Machine } fails { Failed } {
     let key = renewed(p.subscription_id(), if force { std.i64.MAX } else { 60 })?
-    if key.is_empty() { fail Failed { why: "sign in first with agent login ${p.name}" } }
+    if key.is_empty() { fail Failed { why: "sign in first with code-agent login ${p.name}" } }
     sound_key(key)?
 }
 
@@ -156,7 +156,7 @@ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, s
             if words is .Ok(.Some(w)) {
                 let r = try hear_all(std.sys.argv_command(w), 20)
                 let on = r is .Ok(x) && x.code == 0 && sign_status(n, x.text, x.note)
-                std.sys.Stdio.write_out("${if on { "✓" } else { "·" }} $n${if on { "" } else { ": agent login $n" }}\n")?
+                std.sys.Stdio.write_out("${if on { "✓" } else { "·" }} $n${if on { "" } else { ": code-agent login $n" }}\n")?
             } else { std.sys.Stdio.write_out("· $n: not installed\n")? }
         }
         for p in places()? {
@@ -203,7 +203,7 @@ priv fn refresh_omp_inventory() -> bool needs { Machine } {
 
 /// `/login` and `/logout`: the same, which gets the terminal for a while.
 pub fn Talk.sign(mut t: Talk, what: str, name: str, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
-    if !v.screen { fail Failed { why: "that needs a terminal; from a shell: agent $what $name" } }
+    if !v.screen { fail Failed { why: "that needs a terminal; from a shell: code-agent $what $name" } }
     let target = name.clone()
     if target.is_empty() {
         let choices = login_choices(what)?
@@ -236,7 +236,7 @@ pub fn Talk.sign(mut t: Talk, what: str, name: str, v: View) needs { Machine, st
             _ => if target == "omp" || target.starts_with("omp:") { "omp" } else { "" },
         }
         if !engine.is_empty() {
-            v.say("For this subscription, start a chat with `agent chat --engine $engine`.\n")?
+            v.say("For this subscription, start a chat with `code-agent chat --engine $engine`.\n")?
         } else { v.say("Select a model with /model ${plain(target)}/NAME.\n")? }
     }
 }

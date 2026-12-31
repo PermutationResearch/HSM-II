@@ -2,8 +2,6 @@ namespace agent
 
 // The commands of omp's RPC mode, and the loop that carries its frames.
 
-/// Commands that change the chat, so a run that is going on is stopped first.
-const RPC_MOVES: [str; 3] = ["new_session", "switch_session", "open_session"]
 /// The commands after which another chat is open.
 pub const RPC_CHANGES: [str; 5] = ["new_session", "switch_session", "open_session", "branch", "fork"]
 
@@ -79,6 +77,20 @@ fn lines_in(mut buffer: std.bytes.Bytes) -> Vec<str> {
     out
 }
 
+/// A client can pipeline get_state, open_session and another get_state in
+/// a single write. Drain the first child's replies before retiring it, and
+/// wait for the new child's chat id before admitting the remaining requests.
+fn Rpc.admit_host(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if !r.ready || r.restarted is .Some(_) { return }
+    while !r.pending_host.is_empty() && !r.restart {
+        let kind = text_at(r.pending_host[0], "type")
+        if !r.busy && !r.asks.is_empty() && one_of(["new_session", "open_session", "switch_session", "set_auto_compaction", "set_auto_retry", "set_cache_warming"], kind) { return }
+        if r.aborted && !r.later.is_empty() { return }
+        let v = r.pending_host.remove(0) ?? return
+        r.command(v)?
+    }
+}
+
 /// Passes on what there is, both ways. False when the child is gone.
 fn Rpc.pump(mut r: Rpc, mut child: std.sys.IoChild) -> bool needs { Machine, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let out = [l.clone() for l in r.out]
@@ -92,8 +104,13 @@ fn Rpc.pump(mut r: Rpc, mut child: std.sys.IoChild) -> bool needs { Machine, std
         }
     }
     for l in lines_in(mut r.input) {
-        match (try std.json.Value.parse(l)) { .Ok(v) => r.command(v)?, .Err(_) => r.wrong("", "parse", "Failed to parse command: not JSON")? }
+        let v = std.json.Value.parse(l) ?? { r.wrong("", "parse", "Failed to parse command: not JSON")?; continue }
+        // A host reply can unblock the current child (including at startup).
+        if one_of(["extension_ui_response", "host_tool_result", "host_tool_update", "host_uri_result"], text_at(v, "type")) {
+            r.command(v)?
+        } else { r.pending_host.push(v) }
     }
+    r.admit_host()?
     let quiet = match (try child.read_stdout_within(mut r.heard, 5_000_000)) {
         .Ok(n) => n == 0,
         .Err(e) => if e.kind is .TimedOut { true } else { fail e },
@@ -149,7 +166,7 @@ fn Rpc.serve_child(mut r: Rpc, mut child: std.sys.IoChild) needs { Machine, std.
         // Once the host has gone: what was accepted is finished first.
         if r.closed && r.ready {
             r.reject()
-            if !r.busy && r.later.is_empty() && r.out.is_empty() && r.asks.is_empty() { break }
+            if !r.busy && r.pending_host.is_empty() && r.later.is_empty() && r.out.is_empty() && r.asks.is_empty() { break }
         }
     }
 }
@@ -180,6 +197,9 @@ fn Rpc.read(mut r: Rpc, id: str, command: str, arg: str) needs { Machine, std.sy
         r.messages_answer(a, all)?
         return
     }
+    // A turn invalidates the cached state. Read current usage before the
+    // transcript, on the same child command stream.
+    if command == "get_session_stats" { r.tell("\"get\":\"state\"", "cache", "", "") }
     r.tell("\"get\":\"messages\"", "messages", command, id, arg)
 }
 
@@ -215,7 +235,7 @@ fn Rpc.prompt(mut r: Rpc, id: str, command: str, v: std.json.Value) needs { Mach
 /// Takes the first waiting message with this text out of a queue.
 fn taken(mut from: Vec<Waiting>, text: str) -> Option<Waiting> {
     for k in 0..from.len() {
-        if from[k].text != text { continue }
+        if from[k].text != text && from[k].chip() != text { continue }
         return match (try from.remove(k)) { .Ok(w) => .Some(w), .Err(_) => .None }
     }
     .None
@@ -437,8 +457,17 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
     if kind == "host_tool_result" || kind == "host_uri_result" { r.host_result(v); return }
     if kind == "host_tool_update" { return }
     if rpc_ill_typed(kind, v) is .Some(why) { r.wrong(id, kind, why)?; return }
-    if r.busy && one_of(RPC_MOVES, kind) { r.abort()? }
-    if r.busy && (one_of(RPC_BETWEEN, kind) || one_of(RPC_MOVES, kind)) { r.later.push(v.encode()); return }
+    // Validate before aborting: reattaching to the active session is a
+    // no-op, including when a prompt is streaming.
+    if kind == "switch_session" || kind == "open_session" { r.switch(id, kind, v)?; return }
+    // Never send queued instructions to another conversation. The client
+    // can recover the exact, unsent payload via abort_and_restore_queue.
+    if r.live != 0 && one_of(RPC_CHANGES, kind) { r.wrong(id, kind, "stop the live call before changing sessions", "session_busy")?; return }
+    if one_of(RPC_CHANGES, kind) && (!r.steering.is_empty() || !r.follow.is_empty() || r.after is .Some(_)) {
+        r.wrong(id, kind, "restore or deliver queued messages before changing sessions", "session_busy")?
+        return
+    }
+    if r.busy && one_of(RPC_BETWEEN, kind) { r.later.push(v.encode()); return }
     match kind {
         "prompt" | "steer" | "follow_up" => r.prompt(id, kind, v)?,
         "remove_queued_message" => {
@@ -493,6 +522,7 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
         "new_session" => {
             let sid = text_at(v, "sessionId")
             if !sid.is_empty() && (!uuid(sid) || chat_of(r.state_folder(), sid) is .Some(_)) { r.wrong(id, kind, "sessionId must be a new lowercase UUID")?; return }
+            if r.busy { r.abort()?; r.later.push(v.encode()); return }
             r.set_env("AGENT_SESSION_ID", sid)
             r.reopen("", RpcAsked { id: "", kind: "", command: kind.clone(), ticket: id.clone() })
         },
@@ -501,7 +531,6 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             r.order("/new", "plain", kind, id, "${r.history.len()}")
             r.history = []
         },
-        "switch_session" | "open_session" => r.switch(id, kind, v)?,
         "get_state" => if r.busy || !r.ready { let now = r.state_of(); r.done(id, kind, now)? } else { r.tell("\"get\":\"state\"", "state", kind, id) },
         "set_fast_mode" => {
             let on = dig(v, ["enabled"]).as_bool() ?? false
@@ -631,8 +660,7 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             for x in parts_of(dig(v, ["sessionIds"])) {
                 let sid = x.as_str() ?? continue
                 let name = chat_of(r.state_folder(), sid) ?? continue
-                let pid = std.num.parse_i64(std.text.trim(file_text(std.path.join(std.path.join(r.state_folder(), name), "open")) ?? "")) ?? 0
-                if Posix.alive(pid.to_i32()) && pid > 0 { held.push(quote(sid)) }
+                if session_owner_at(std.path.join(r.state_folder(), name)) > 0 { held.push(quote(sid)) }
             }
             r.done(id, kind, "{\"held\":${json_list(held)},\"unknown\":[]}")?
         },
@@ -722,6 +750,25 @@ fn Rpc.overlay(mut r: Rpc, id: str, command: str, part: str, json: str, data: st
     r.reopen(if kept { r.chat } else { "" }, RpcAsked { id: "", kind: "", command: command.clone(), ticket: id.clone(), arg: data.clone() })
 }
 
+/// OMP's directory continuation chooses the most recently updated nonempty
+/// conversation. An abandoned setup, a draft or a bad record must not hide it.
+fn recent_rpc_chat(folder: str) -> str needs { std.sys.Fs } {
+    let newest: i64 = -1
+    let found: str = ""
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if !e.name.starts_with("chat-") || !(e.kind is .Dir) { continue }
+        let desk = std.path.join(folder, e.name)
+        for file in ["turns.jsonl", "asking", "asked.jsonl"] {
+            let info = std.sys.Fs.lstat(std.path.join(desk, file)) ?? continue
+            if !(info.kind is .File) || info.len == 0 || info.modified.ns < newest { continue }
+            let _ = std.json.decode<Kept>(file_text(std.path.join(desk, "chat.json")) ?? continue) ?? continue
+            newest = info.modified.ns
+            found = e.name.clone()
+        }
+    }
+    found
+}
+
 fn Rpc.switch(mut r: Rpc, id: str, command: str, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     let path = text_at(v, "sessionPath")
     let sid = text_at(v, "sessionId")
@@ -729,25 +776,49 @@ fn Rpc.switch(mut r: Rpc, id: str, command: str, v: std.json.Value) needs { Mach
     let provider = text_at(v, "provider")
     let model = text_at(v, "modelId")
     if provider.is_empty() != model.is_empty() { r.wrong(id, command, "provider and modelId go together")?; return }
+    let current = std.sys.Fs.resolve(r.state_folder()) ?? r.state_folder()
+    let folder = current.clone()
     let found: str = ""
     if command == "switch_session" {
         if path.is_empty() == sid.is_empty() { r.wrong(id, command, "give exactly one of sessionPath and sessionId")?; return }
         let named = if path.is_empty() { sid.clone() } else { std.path.file_name(std.path.parent(path) ?? "") ?? "" }
-        found = chat_of(r.state_folder(), named) ?? { r.wrong(id, command, "Session \"${if path.is_empty() { sid } else { path }}\" not found")?; return }
+        found = chat_of(folder, named) ?? { r.wrong(id, command, "Session \"${if path.is_empty() { sid } else { path }}\" not found")?; return }
+        if !path.is_empty() && std.path.join(std.path.join(folder, found), "turns.jsonl") != (std.sys.Fs.resolve(path) ?? path.clone()) {
+            r.wrong(id, command, "sessionPath is outside this thread or not a session file")?
+            return
+        }
     } else {
+        if sid.is_empty() && dir.is_empty() { r.wrong(id, command, "sessionDir or sessionId is required")?; return }
         if !sid.is_empty() && !uuid(sid) { r.wrong(id, command, "sessionId must be a lowercase UUID")?; return }
         if !dir.is_empty() {
-            // Such a folder holds the chats of one thread of the host.
-            let _ = try std.sys.Fs.make_dir_all(dir)
-            r.set_env("AGENT_STATE", dir)
+            if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { r.wrong(id, command, "cannot open sessionDir")?; return }
+            folder = std.sys.Fs.resolve(dir) ?? { r.wrong(id, command, "cannot resolve sessionDir")?; return }
+            if !((try std.sys.Fs.stat(folder)) is .Ok(info) && info.kind is .Dir) { r.wrong(id, command, "sessionDir must be a directory")?; return }
         }
-        if !sid.is_empty() { found = chat_of(r.state_folder(), sid) ?? "" } else {
-            let all: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(r.state_folder()) ?? [] if e.name.starts_with("chat-")]
-            all.sort()
-            if !all.is_empty() { found = all[all.len() - 1].clone() }
-        }
-        r.set_env("AGENT_SESSION_ID", if found.is_empty() { sid } else { "" })
+        found = if sid.is_empty() { recent_rpc_chat(folder) } else { chat_of(folder, sid) ?? "" }
     }
+    let same = current == folder && (found == r.chat || found.is_empty() && sid.is_empty() && r.history.is_empty())
+    if same && model.is_empty() {
+        let response = if command == "open_session" { "{\"cancelled\":false,\"resumed\":${!found.is_empty()},\"sessionId\":${quote(session_id(r.chat))},\"sessionFile\":${quote(r.session_file())}}" } else { "{\"cancelled\":false}" }
+        r.done(id, command, response)?
+        return
+    }
+    if r.live != 0 { r.wrong(id, command, "stop the live call before changing sessions", "session_busy")?; return }
+    if !found.is_empty() {
+        let desk = std.path.join(folder, found)
+        if !same && session_owner_at(desk) > 0 { r.wrong(id, command, "that session is already open", "session_busy")?; return }
+        if (try std.json.decode<Kept>(file_text(std.path.join(desk, "chat.json")) ?? "")) is .Err(_) {
+            r.wrong(id, command, "unreadable session record")?
+            return
+        }
+    }
+    if !r.steering.is_empty() || !r.follow.is_empty() || r.after is .Some(_) {
+        r.wrong(id, command, "restore or deliver queued messages before changing sessions", "session_busy")?
+        return
+    }
+    if r.busy { r.abort()?; r.later.push(v.encode()); return }
+    if !dir.is_empty() { r.set_env("AGENT_STATE", folder) }
+    r.set_env("AGENT_SESSION_ID", if found.is_empty() { sid } else { "" })
     if !model.is_empty() {
         r.args = [a.clone() for a in r.args if !a.starts_with("--model=")]
         r.args.push("--model=${if provider == "custom" { model } else { "$provider/$model" }}")

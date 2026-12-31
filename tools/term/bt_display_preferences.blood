@@ -1,0 +1,166 @@
+namespace bterm
+
+/// The same four themes are resolved by bt_load_theme and bt_follow_omp.
+priv fn bt_display_omp_choice(theme: str) -> str {
+    if theme.trim() == "omp" { "omp-dark" } else { theme.trim().clone() }
+}
+
+/// Keep the case and values of unrelated features. Never interpolate arbitrary
+/// field input into a TOML array.
+priv fn bt_display_ligatures(features: [str], choice: str) -> Option<str> {
+    if choice != "" && choice != "+liga" && choice != "-liga" { return .None }
+    let parts: Vec<str> = []
+    for item in features {
+        let token = item.trim()
+        if token == "liga" || token == "+liga" || token == "-liga" || token.starts_with("liga=") { continue }
+        parts.push(toml.format_toml_string(item))
+    }
+    if !choice.is_empty() { parts.push(toml.format_toml_string(choice)) }
+    if parts.len() > CFG_MAX_FONT_FEATURES { return .None }
+    .Some("[${std.text.join(parts, ", ")}]")
+}
+
+priv fn bt_display_options(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    v.col("appearance_source", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Themes and fonts")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_settings_segments(mut v, pal, "theme", "Follow omp", bt_display_omp_choice(m.cfg.theme),
+                [("omp-auto", "System"), ("omp-light", "Light"), ("omp-dark", "Dark")])
+            bt_settings_field(mut v, pal, m, "theme_import", "Import theme", "", "Local Ghostty, Alacritty or CSS file")
+            bt_settings_field(mut v, pal, m, "font_family", "Custom font family", m.cfg.font_family, "Built-in terminal font")
+            if m.platform is .MacOs {
+                let active = ""
+                for item in m.cfg.font_features {
+                    let token = item.trim()
+                    if token == "liga" || token == "+liga" || token == "liga=1" { active = "+liga" }
+                    if token == "-liga" || token == "liga=0" { active = "-liga" }
+                }
+                v.row("ligatures", ch_row_box()) { mut v =>
+                    ch_row_labels(mut v, pal, "Font ligatures", "")
+                    for (key, title) in [("", "Default"), ("+liga", "On"), ("-liga", "Off")] {
+                        let raw = bt_display_ligatures(m.cfg.font_features.view_of(), key) ?? continue
+                        let selected = key == active
+                        let style = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                        v.button_box(title, title, .Fixed { pt: 60.0 }, .Fixed { pt: 28.0 }, style, .SetPreference("font_features", raw, false))
+                        v.describe(ch_selection(selected), "Font ligatures · $title")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn bt_display_import_name(source: str) -> Option<str> {
+    let name = bt_theme_name_of(source)
+    if !bt_theme_name_ok(name) || name.contains("\\") { return .None }
+    if bt_theme_index(name) is .Some(_) || bt_follows_omp(name) || name == "agent" || name.starts_with("plugin.") {
+        return .Some("imported-$name")
+    }
+    .Some(name)
+}
+
+/// A local import never invokes the CLI downloader, shell or a plugin.
+priv fn bt_display_import(config: str, source: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Env } {
+    if config.is_empty() { return .Err("No settings folder configured") }
+    let path = source.trim().clone()
+    if path.starts_with("~/") {
+        let home = std.sys.Env.var_non_empty("HOME") ?? return .Err("Home folder unavailable")
+        path = std.path.join(home, path[2u64..path.len()].clone())
+    }
+    if !path.starts_with("/") { return .Err("Enter the full path to a local theme file") }
+    let name = bt_display_import_name(path) ?? return .Err("Invalid theme filename")
+    let .Ok(file) = try std.sys.Fs.stat(path) else { return .Err("Cannot find theme file") }
+    if !(file.kind is .File) || file.len > 1048576u64 { return .Err("Choose a theme file up to 1 MiB") }
+    let text = std.sys.Fs.read_text(path) ?? return .Err("Cannot read theme file")
+    if bt_parse_theme(text) is .None { return .Err("No valid theme colors found") }
+    let folder = bt_themes_dir(config)
+    let target = std.path.join(folder, name)
+    if path != target {
+        if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { return .Err("Cannot create themes folder") }
+        if std.sys.Fs.exists(target) ?? true {
+            if (std.sys.Fs.read_text(target) ?? "") != text { return .Err("A different theme already has that name") }
+        } else if (try std.sys.Fs.write_atomic(target, std.bytes.of_str(text).view_of())) is .Err(_) {
+            return .Err("Cannot save theme")
+        }
+    }
+    .Ok(name)
+}
+
+priv fn bt_display_directory(config: str, key: str) -> Option<str> {
+    if config.is_empty() { return .None }
+    match key {
+        "config" => .Some(std.path.parent(config) ?? return .None),
+        "themes" => .Some(bt_themes_dir(config)),
+        _ => .None,
+    }
+}
+
+priv fn bt_settings_diagnostics(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    v.col("diagnostics", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Diagnostics")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            if !m.config_path.is_empty() {
+                bt_settings_link(mut v, pal, "open_settings_file", "Open settings file", "doc")
+                bt_settings_link(mut v, pal, "open_themes_folder", "Open themes folder", "folder")
+            }
+            bt_settings_link(mut v, pal, "open_app_data", "Open app data", "folder")
+            for (key, title) in [("config", "Configuration folder"), ("themes", "Themes folder")] {
+                let path = bt_display_directory(m.config_path, key) ?? continue
+                let shown = ch_sanitize_long_middle(path, 44)
+                v.row(key, ch_row_box(shown)) { mut v =>
+                    ch_row_labels(mut v, pal, title, shown)
+                    let style = ch_segment_style(mut v, pal, .Idle)
+                    v.button_box("copy", "Copy", .Fixed { pt: 56.0 }, .Fixed { pt: 28.0 }, style, .SettingsAux("copy_directory", key.clone()))
+                    v.describe(0u8, "Copy $title")
+                }
+            }
+            bt_settings_link(mut v, pal, "open_syntaxes_folder", "Open syntaxes folder", "folder")
+        }
+    }
+}
+
+/// Segment examples use the corresponding shell hook's ANSI palette slots.
+/// Never interpolate a user's working directory, host, or repository here.
+priv fn bt_display_prompt_segments(raw: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for key in bt_prompt_parts(raw) {
+        match key {
+            "dir" => out.push(("~/project", 4u64)),
+            "git" => out.push(("main", 5u64)),
+            "host" => out.push(("dev", 2u64)),
+            "time" => out.push(("12:34", 8u64)),
+            "status" => out.push(("✗ 1", 1u64)),
+            "duration" => out.push(("2s", 3u64)),
+            _ => {},
+        }
+        if out.len() == 6u64 { break }
+    }
+    out
+}
+
+priv fn bt_display_prompt_preview(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    let parts = bt_display_prompt_segments(m.cfg.prompt_segments)
+    let blocks = m.cfg.prompt_style == "blocks"
+    v.row("preview", ch_row_box()) { mut v =>
+        ch_row_labels(mut v, pal, "Prompt preview", "")
+        let defaults = cfg_default()
+        if defaults.prompt_segments != m.cfg.prompt_segments {
+            let style = ch_segment_style(mut v, pal, .Idle)
+            v.button_box("reset", "Reset", .Fixed { pt: 58.0 }, .Fixed { pt: 28.0 }, style, .SetPreference("prompt_segments", defaults.prompt_segments.clone(), true))
+            v.describe(0u8, "Reset prompt segments")
+        }
+    }
+    v.row("sample", ui.Box { h: .Fixed { pt: 36.0 }, gap: 5.0, pad: ui.Insets.xy(12.0, 0.0), align: .Center,
+        style: v.style(ui.Style { bg: .Some(ui.terminal.srgb_to_ui(m.theme.bg, 1.0)), clip_children: true }) }) { mut v =>
+        for i in 0u64..parts.len() {
+            let ink = ui.terminal.srgb_to_ui(m.theme.ansi[parts[i].1], 1.0)
+            let text = parts[i].0.clone()
+            let style = v.style(ui.Style {
+                color: .Some(if blocks { ui.terminal.srgb_to_ui(m.theme.ansi[0], 1.0) } else { ink }),
+                bg: if blocks { .Some(ink) } else { .None }, font: ui.Font.sized(12.0, ui.FACE_MONO),
+            })
+            v.text("part_$i", if blocks { " $text " } else { text.clone() }, style)
+        }
+        v.text("prompt", "❯", ch_text_style(mut v, ui.terminal.srgb_to_ui(m.theme.fg, 1.0), 12.0, ui.FACE_MONO))
+    }
+}

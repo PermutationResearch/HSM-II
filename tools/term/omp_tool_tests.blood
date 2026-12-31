@@ -22,9 +22,9 @@ test "expanding a failed shell preview keeps every line, the command and error s
     let rows: Vec<BtOmpRow> = []
     let folds = BtOmpFolds {}
     bt_event_rows(mut rows, [event.clone()], 64u64, folds)
-    assert rows.len() == 13 && rows[1].first && rows[11].text == "failure"
-    assert rows[12].text == "1015 more lines"
-    let .Some(footer) = rows[12].event else { assert false; return }
+    assert rows.len() == 13 && rows[1].first && rows[12].text == "failure"
+    assert rows[2].text == "1015 more lines" && rows[2].inline_expand
+    let .Some(footer) = rows[2].event else { assert false; return }
     assert footer.kind == "tool-footer" && footer.id == "s" && footer.state == "error"
     assert bt_tool_file(footer) is .None
     bt_fold_set(mut folds, footer.id, true)

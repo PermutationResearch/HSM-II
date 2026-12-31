@@ -1,0 +1,231 @@
+namespace bterm
+
+/// Last completed assistant message. Zero and unavailable are different.
+priv struct BtOmpContext {
+    used: u64 = 0, window: u64 = 0,
+    input: Option<u64> = .None, output: Option<u64> = .None,
+    read: Option<u64> = .None, write: Option<u64> = .None,
+    orchestration: Option<u64> = .None, billable: Option<u64> = .None, reasoning: Option<u64> = .None,
+    compactions: u64 = 0, before: Option<u64> = .None, compacting: bool = false
+}
+
+priv fn bt_context_tokens(line: str) -> BtOmpContext {
+    let fields = std.text.split(line, "\t")
+    if fields.len() < 3 || fields[0] != "omp_tokens" { return BtOmpContext {} }
+    let detail = BtOmpContext {
+        used: std.num.parse_u64(fields[1]) ?? 0, window: std.num.parse_u64(fields[2]) ?? 0,
+    }
+    if detail.window == 0 { return BtOmpContext {} }
+    for i in 3u64..fields.len() {
+        let pair = std.text.splitn(fields[i], "=", 2u64)
+        if pair.len() != 2 { continue }
+        let value = std.num.parse_u64(pair[1]) ?? continue
+        // A successful compaction invalidates the previous provider
+        // counters until the next message reports actual occupancy.
+        if pair[0] == "compactions" { detail.compactions = value; continue }
+        if pair[0] == "before" { detail.before = .Some(value); continue }
+        if pair[0] == "compacting" { detail.compacting = value == 1; continue }
+        if detail.used == 0 { continue }
+        match pair[0] {
+            "input" => detail.input = .Some(value),
+            "output" => detail.output = .Some(value),
+            "reasoningTokens" => detail.reasoning = .Some(value),
+            "cacheRead" => detail.read = .Some(value),
+            "cacheWrite" => detail.write = .Some(value),
+            "orchestration" => detail.orchestration = .Some(value),
+            "billable" => detail.billable = .Some(value),
+            _ => {},
+        }
+    }
+    detail
+}
+
+priv fn bt_context_values(detail: BtOmpContext) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
+    if detail.input is .Some(n) { rows.push(("Input", "$n")) }
+    if detail.output is .Some(n) { rows.push(("Output", "$n")) }
+    if detail.reasoning is .Some(n) { rows.push(("Reasoning within output", "$n")) }
+    if detail.read is .Some(n) { rows.push(("Cache read", "$n")) }
+    if detail.write is .Some(n) { rows.push(("Cache write", "$n")) }
+    if detail.orchestration is .Some(n) { rows.push(("Provider orchestration", "$n")) }
+    if detail.billable is .Some(n) { rows.push(("Billable total", "$n")) }
+    if detail.compactions > 0 {
+        let count = detail.compactions
+        rows.push(("Compactions", "$count"))
+        if detail.before is .Some(n) { rows.push(("Before last compaction", "$n")) }
+    }
+    if detail.compacting { rows.push(("Compaction", "In progress")) }
+    rows
+}
+
+/// OMP composer-facts.tsx levelShare uses the earlier of an absolute
+/// token count or a proportion of the window, before rounding the label.
+priv fn bt_context_level(home: BtOmp) -> u64 {
+    let used = home.context_detail.used
+    let window = home.context_detail.window
+    let pct = if window > 0 && used > 0 { used.to_f64() * 100.0 / window.to_f64() } else { (home.context_pct ?? 0u64).to_f64() }
+    if pct >= 90.0 || used >= 500_000 { return 2 }
+    if pct >= 50.0 || used >= 150_000 { return 1 }
+    0
+}
+
+priv fn bt_context_ink(pal: ChPalette, home: BtOmp) -> ui.Color {
+    match bt_context_level(home) {
+        2 => ch_tone(pal, 0xEC767F, 0xAE394B),
+        1 => ch_tone(pal, 0xE6AF69, 0x905409),
+        _ => ch_tone(pal, 0xB1A0F6, 0x6755B6),
+    }
+}
+
+priv fn bt_context_capacity(home: BtOmp) -> str {
+    let name = std.text.upper(home.context)
+    let count = home.context_detail.compactions
+    if count > 0 { "$name ×$count" } else { name }
+}
+
+priv fn bt_context_title(home: BtOmp) -> str {
+    let used = home.context_detail.used
+    let window = home.context_detail.window
+    let free = window.saturating_sub(used)
+    if window > 0 && used > 0 { return "$used of $window tokens used · $free free" }
+    let name = std.text.upper(home.context)
+    if home.context_pct is .Some(pct) {
+        return if name.is_empty() { "$pct% used" } else { "$pct% of $name used" }
+    }
+    "$name tokens · Usage unknown"
+}
+
+priv fn bt_context_visible(home: BtOmp, box: BtOmpLayout) -> bool {
+    box.count == 0 && box.top >= 18.0 && (home.context_pct is .Some(_) || !home.context.is_empty())
+}
+
+priv struct BtContextBox { x: f32, y: f32, width: f32, height: f32 }
+
+priv fn bt_context_rows(home: BtOmp) -> Vec<(str, str)> {
+    let rows = bt_context_values(home.context_detail)
+    if home.context_detail.used > 0 && home.context_detail.window > 0 {
+        let free = home.context_detail.window.saturating_sub(home.context_detail.used)
+        rows.push(("Free space", "$free"))
+    }
+    rows
+}
+
+priv fn bt_context_box(w: f32, h: f32, count: u64) -> BtContextBox {
+    let width = std.f32.min(720.0, w - 24.0)
+    let height = std.f32.min(h - 24.0, 156.0 + count.to_f32() * 32.0)
+    BtContextBox { x: (w - width) * 0.5, y: (h - height) * 0.5, width, height }
+}
+
+/// A dismissing click must not also activate Send or type in the PTY.
+priv fn bt_context_press(surface: BtOmpSurface, x: f32, y: f32, mut open: bool, w: f32, h: f32) -> bool {
+    if surface is .Picker(_) { open = false; return false }
+    if open {
+        let count = match surface {
+            .Home { home, .. } => bt_context_rows(home).len(),
+            .Chat(chat) => bt_context_rows(chat.editor).len(),
+            _ => 0u64,
+        }
+        let panel = bt_context_box(w, h, count)
+        let right = panel.x + panel.width
+        let bottom = panel.y + panel.height
+        let close = x >= right - 90.0 && x < right - 18.0 && y >= bottom - 43.0 && y < bottom - 11.0
+        open = !close && x >= panel.x && x < right && y >= panel.y && y < bottom
+        return true
+    }
+    open = match surface {
+        .Home { home, layout } => bt_context_hit(home, layout, x, y),
+        .Chat(chat) => bt_context_hit(chat.editor, chat.box, x, y),
+        _ => false,
+    }
+    open
+}
+
+priv fn bt_context_hit(home: BtOmp, box: BtOmpLayout, x: f32, y: f32) -> bool {
+    bt_context_visible(home, box) && x >= box.left + 28.0 && x < box.left + box.width - 28.0 && y >= box.top - 14.0 && y < box.top + 4.0
+}
+
+priv fn bt_context_overlay(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout, w: f32, h: f32) {
+    if !home.context_open && !home.streaming { bt_voice_overlay(mut v, pal, home.voice, w) }
+    if !bt_context_visible(home, box) { return }
+    let fg = ch_ink(pal)
+    let muted = ch_tone(pal, 0xA8A5BD, 0x676673)
+    let width = box.width - 56.0
+    let above = box.top - 14.0
+    let title = bt_context_title(home)
+    let capacity = bt_context_capacity(home)
+    let details = bt_context_rows(home)
+    let description = "Context · $title"
+    for row in details { description.push(" · ${row.0} ${row.1}") }
+    v.col("usage", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left + 28.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("meter", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 16.0 }, align: .Center }) { mut v =>
+            bt_omp_button(mut v, .Content)
+            v.describe(bt_omp_expansion(home.context_open), description)
+            let ink = if v.hover_within(v.scope_id()) || home.context_open { fg } else { muted }
+            if home.context_detail.compacting {
+                v.text("progress", "Compacting…", ch_text_style(mut v, ink, 11.0, ui.FACE_MEDIUM))
+            } else if home.context_pct is .Some(pct) {
+                let margin = if capacity.is_empty() { 36.0 } else if home.context_detail.compactions > 0 { 114.0 } else { 88.0 }
+                let x = width * std.num.min(100u64, pct).to_f32() / 100.0
+                v.spacer("offset", .Fixed { pt: std.f32.max(0.0, std.f32.min(x - 14.0, width - margin)) }, .Fill)
+                v.text("used", "$pct%", ch_text_style(mut v, if bt_context_level(home) > 0 { bt_context_ink(pal, home) } else { ink }, 11.0, ui.FACE_MEDIUM))
+            }
+            v.spacer("room", .Fill, .Fill)
+            if !capacity.is_empty() {
+                v.text("capacity", capacity, ch_text_style(mut v, ink, 11.0, ui.FACE_REGULAR))
+            }
+        }
+    }
+    if !home.context_open { return }
+    let panel = bt_context_box(w, h, details.len())
+    let step = (panel.height - 156.0) / std.num.max(details.len(), 1u64).to_f32()
+    let label = if home.label.is_empty() { home.model.clone() } else { home.label.clone() }
+    let heading = if label.is_empty() { "Context" } else { "Context · $label" }
+    let ink = bt_context_ink(pal, home)
+    let style = v.style(ui.Style {
+        bg: .Some(ch_tone(pal, 0x1E1E26, 0xF7F7F8)), border: .Some(ch_tone(pal, 0x3A3949, 0xD8D7E0)),
+        border_w: 1.0, radius: 14.0, shadow_blur: 12.0, shadow_alpha: 0.22, shadow_dy: 4.0,
+        fade_enter: true, fade_exit: true, enter_dy: 5.0, transition: .Curve(ui.motion.SWIFT.enter), clip_children: true,
+    })
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if pal.is_dark { 0.28 } else { 0.08 })) })
+    v.col("usage_detail", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(panel.x, panel.y), style: shade }) { mut v =>
+        v.col("breakdown", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(18.0, 0.0), style }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, align: .Center }) { mut v =>
+                v.text_box("label", heading, .Fill, .Hug, ch_text_style(mut v, fg, 14.0, ui.FACE_SEMIBOLD))
+            }
+            v.row("summary", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 6.0 }) { mut v =>
+                if home.context_detail.used > 0 && home.context_pct is .Some(pct) {
+                    let used = home.context_detail.used
+                    v.text("tokens", "$used", ch_text_style(mut v, fg, 21.0, ui.FACE_SEMIBOLD))
+                    v.text_box("share", "of $capacity tokens · $pct%", .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
+                } else { v.text_box("summary", title, .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR)) }
+            }
+            let track = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x393844, 0xDFDFE3)), radius: 4.0, clip_children: true })
+            v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, style: track }) { mut v =>
+                if home.context_pct is .Some(pct) && pct > 0 {
+                    let portion = std.num.min(100u64, pct).to_f32() / 100.0
+                    v.rect("used", ui.Box { w: .Fixed { pt: (panel.width - 36.0) * portion }, h: .Fill, style: v.style(ui.Style { bg: .Some(ink) }) })
+                }
+            }
+            v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
+            for item in details {
+                let row_style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(ch_tone(pal, 0x30303B, 0xE8E8EB)), transition: .Curve(ui.motion.LEAD.enter) })
+                v.row(item.0, ui.Box { w: .Fill, h: .Fixed { pt: step }, pad: ui.Insets.xy(8.0, 0.0), gap: 7.0, align: .Center, style: row_style }) { mut v =>
+                    let dot = if item.0 == "Free space" { muted } else { ink }
+                    v.rect("marker", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: .Some(dot), radius: 2.0 }) })
+                    v.text("label", item.0, ch_text_style(mut v, fg, 12.0, ui.FACE_REGULAR))
+                    v.spacer("space", .Fill, .Fill)
+                    v.text("value", item.1, ch_text_style(mut v, muted, 12.0, ui.FACE_MEDIUM))
+                }
+            }
+            v.row("actions", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 }, align: .Center }) { mut v =>
+                v.spacer("room", .Fill, .Fill)
+                let button = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x32323D, 0xE9E9EB)), hover_bg: .Some(ch_tone(pal, 0x40404C, 0xDADADF)), radius: 8.0, transition: .Curve(ui.motion.LEAD.enter) })
+                v.row("close", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: button }) { mut v =>
+                    bt_omp_button(mut v, .Content)
+                    v.describe(ch_selection(false), "Close context details")
+                    v.text("label", "Close", ch_text_style(mut v, fg, 13.0, ui.FACE_MEDIUM))
+                }
+            }
+        }
+    }
+}

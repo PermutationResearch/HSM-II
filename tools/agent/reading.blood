@@ -98,7 +98,7 @@ priv fn Shop.there(s: Shop, path: str) -> bool needs { Machine } fails { Failed 
 /// What a path is when it is neither a file nor a folder: reading it could
 /// wait for ever, and writing it is not writing a file.
 pub fn Shop.special(s: Shop, path: str) -> Option<str> needs { Machine } fails { Failed } {
-    let ran = s.run(["/bin/bash", "-c", "[ -p \"$$1\" ] && echo 'a FIFO'; [ -S \"$$1\" ] && echo 'a socket'; [ -c \"$$1\" ] && echo 'a character device'; [ -b \"$$1\" ] && echo 'a block device'; true", "kind", path.clone()], 10)?
+    let ran = s.run(["/bin/bash", "-c", KIND_OF, "kind", path.clone()], 10)?
     let said = std.text.trim(ran.text)
     if said.is_empty() { .None } else { .Some(said.clone()) }
 }

@@ -179,11 +179,18 @@ priv layer Door(key: str, hook: str, me: str): http.Exchange needs { Own } {
 /// Every second: starts what is due, and looks at GitHub when it is time.
 priv layer Beat(me: str): http.Ticker needs { Own, std.sys.Stdio } {
     let looked: std.sync.Atomic<i64> = std.sync.Atomic.new<i64>(0)
+    let tidied: std.sync.Atomic<i64> = std.sync.Atomic.new<i64>(0)
     fn on_tick(_now_ms: u64) -> http.TickAction {
         let went = try beat(me, looked.load(.SeqCst))
         match went {
             .Ok(at) => looked.store(at, .SeqCst),
             .Err(Refused { why }) => std.sys.Stdio.eprintln("issues: $why"),
+        }
+        // Once a day.
+        if now() - tidied.load(.SeqCst) >= 86_400 {
+            tidied.store(now(), .SeqCst)
+            let put = try { put_aside(settings()?)? }
+            if put is .Err(Refused { why }) { std.sys.Stdio.eprintln("issues: not put aside: $why") }
         }
         http.TickAction.Continue
     }

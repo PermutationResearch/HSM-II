@@ -63,7 +63,7 @@ test("agent login and logout hand over to the program of each", async (t) => {
 test("agent login alone tells who is signed in", async (t) => {
   const l = await signers(t);
   const { stdout } = l.run(["login"]);
-  assert.match(stdout, /· claude: agent login claude/);
+  assert.match(stdout, /· claude: code-agent login claude/);
   assert.match(stdout, /✓ codex\n/);
   assert.doesNotMatch(stdout, /✓ (bedrock|vertex)/);
 });
@@ -161,7 +161,7 @@ test("an unsigned default subscription can be connected from chat without sendin
   ui.type("\x1b");
   await ui.see(/Ask a question/);
   ui.type("hello\r");
-  await ui.see(/sign in first with agent login plan/);
+  await ui.see(/sign in first with code-agent login plan/);
   assert.equal(l.asked.length, 0);
   assert.equal(existsSync(join(l.root, "did")), false);
 });

@@ -110,3 +110,10 @@ test "Forgejo host, numeric labels and new-side review positions" {
     assert pull_in("https://forge.example.test/o/r/pulls/8") == 8
     assert pull_in("https://github.com/o/r/pull/8") == 8
 }
+
+test "review refuses agent, checkout and gate policy changes before creating a desk" {
+    for path in [".oMp/tools/task.ts", ".omp/extensions/a\nb.ts", ".omp/mcp.json", ".mcp.json", "lsp.yaml", ".claude/.dap.json", ".agent", ".codex/config.toml", ".vscode/mcp.json", ".cursor/mcp.json", "opencode.json", ".o2/ovnfs.yml", ".checkout-rules", ".beads/policy.yaml"] {
+        assert steers(path)
+    }
+    for path in ["src/.omp.md", ".omplet", "README.md", ".beads/issues.jsonl"] { assert !steers(path) }
+}

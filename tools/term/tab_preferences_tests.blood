@@ -1,0 +1,35 @@
+namespace bterm
+
+test "tab menu targets its own tab and preserves color across session rebuild" {
+    let m = cht_model()
+    m.ws.tabs[0].tint = "Purple"
+    let menu = bt_tab_options(m, 0, true)
+    assert menu.contains("Color\tTeal") && bt_tab_color("Teal") is .Some(_)
+    assert menu.contains("Copy link to chat") && menu.contains("Color\t✓  Purple")
+    assert !menu.contains("Move\tLeft") && !menu.contains("Move\tRight")
+    assert !bt_tab_options(m, 0, false).contains("Copy link to chat")
+    let saved = bt_save_tab(m, 0)
+    let n = cht_model()
+    let before = n.ws.tabs.len()
+    let _ = bt_restore_tab(mut n.ws, saved)
+    assert n.ws.tabs.len() == before + 1 && n.ws.tabs[before].tint == "Purple"
+    let second = bt_tab_options(n, before, false)
+    assert second.contains("Move\tLeft") && second.contains("Move\tNew window")
+}
+
+test "agent settings survive TOML roundtrip and invalid chat styles stay on reader" {
+    let cfg = BtConfig { chat_style: "spine", fold_work: false, fold_finished_work: true, fold_thinking: true, context_line: false, keep_composer_open: true }
+    let .Ok(got) = cfg_parse_toml(cfg_render_toml(cfg)) else { assert false; return }
+    let c = got.config
+    assert c.chat_style == "spine" && !c.fold_work && c.fold_finished_work && c.fold_thinking && !c.context_line && c.keep_composer_open
+    let .Ok(bad) = cfg_parse_toml("chat_style = \"unknown\"\n") else { assert false; return }
+    assert bad.config.chat_style == "reader" && !bad.warnings.is_empty()
+}
+
+test "console reflows multiline chat without losing the source for Copy" {
+    let events: Vec<BtOmpEvent> = [BtOmpEvent { kind: "user", text: "hello" }, BtOmpEvent { kind: "reply", text: "one\ntwo" }]
+    let rows: Vec<BtOmpRow> = []
+    bt_console_rows(mut rows, events, 60, BtOmpFolds {})
+    assert rows.len() == 3 && rows[0].text == "> hello" && rows[2].text == "two" && rows[2].source == 2
+    assert bt_omp_chat_width(1320.0, "console") > bt_omp_chat_width(1320.0, "reader")
+}

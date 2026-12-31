@@ -109,7 +109,7 @@ priv fn updated_cell(db: str, table: str, asked: str) -> Step needs { Disk } fai
     let column: str = rest[0u64..eq].clone()
     let value: str = rest[eq + 1u64..rest.len()].clone()
     let before = read_bytes(db)?
-    let _ = said_by("/", "sqlite3", [db.clone(), "update ${quoted_name(table)} set ${quoted_name(column)} = '${value.replace("'", "''")}' where rowid = $rowid"], 0)?
+    let _ = said_by("/", "sqlite3", sqlite_args(db, "update ${quoted_name(table)} set ${quoted_name(column)} = '${value.replace("'", "''")}' where rowid = $rowid", false, look_prefs()).view_of(), 0)?
     .Write { path: db.clone(), bytes: before }
 }
 
@@ -282,11 +282,12 @@ pub fn more_answered(mut s: State, here: Here, then: str, about: str, words: str
 
 /// A table's rows, each after its rowid where it has one.
 pub fn with_rowids(db: str, name: str) -> Vec<Row> needs { Disk } fails { Failed } {
-    let numbered = try answer(db, "select rowid, * from ${quoted_name(name)} limit 500")
+    let limit = look_prefs().db_rows
+    let numbered = try answer(db, "select rowid, * from ${quoted_name(name)} limit $limit")
     match numbered {
         .Ok(rows) => rows.clone(),
         // Views and tables made WITHOUT ROWID have none.
-        .Err(_) => answer(db, "select * from ${quoted_name(name)} limit 500")?,
+        .Err(_) => answer(db, "select * from ${quoted_name(name)} limit $limit")?,
     }
 }
 

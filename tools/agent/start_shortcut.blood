@@ -3,7 +3,7 @@ namespace agent
 // `agent --alias NAME --profile PROFILE`: a shortcut in the shell's start file.
 
 pub fn start_shortcut(name: str, profile: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    if !start_plain_word(name) || !start_plain_word(profile) { fail Failed { why: "it is `agent --alias NAME --profile PROFILE`, both of letters, digits, - and _" } }
+    if !start_plain_word(name) || !start_plain_word(profile) { fail Failed { why: "it is `code-agent --alias NAME --profile PROFILE`, both of letters, digits, - and _" } }
     let home = std.sys.Env.var("HOME") ?? fail Failed { why: "HOME is not set" }
     let shell = std.path.file_name(std.sys.Env.var("SHELL") ?? "") ?? ""
     let file = std.path.join(home, match shell { "zsh" => ".zshrc", "fish" => ".config/fish/config.fish", _ => ".bashrc" })

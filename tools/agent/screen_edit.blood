@@ -46,7 +46,7 @@ priv fn Line.put_back(mut l: Line, to: u64) {
 }
 
 /// Undo, or with `undo` false, redo.
-priv fn Line.step_back(mut l: Line, undo: bool) {
+fn Line.step_back(mut l: Line, undo: bool) {
     let popped = if undo { try l.undone.pop() } else { try l.redone.pop() }
     let was: (str, u64) = match popped { .Ok(x) => (x.0.clone(), x.1), .Err(_) => return }
     if undo { l.redone.push((l.text.clone(), l.at)) } else { l.undone.push((l.text.clone(), l.at)) }
@@ -101,16 +101,58 @@ priv fn Line.home_key(mut l: Line, key: str) -> bool {
         let index = if pick { std.num.parse_u64(key[5..key.len() - 1].clone()) ?? count } else { l.home_index }
         if index >= count { return true }
         let command = l.home_menu[index].clone()
+        l.completions.accept(command)
+        let fill = l.promoted || command.starts_with("@") || key != "\r"
+        l.promoted = false
         l.keep(l.text, l.at)
-        let file = command.starts_with("@")
         l.swap_word(command)
         l.home_menu = []
         l.home_index = 0
-        return file || key != "\r"
+        return fill
     }
     l.home_menu = []
     l.home_index = 0
     false
+}
+
+// Native selections use half-open UTF-8 ranges in the original input.
+pub fn Line.draft_span(l: Line) -> Option<(u64, u64)> {
+    let a = l.draft_anchor ?? return .None
+    if !l.home || a == l.at || a > l.text.len() || !std.text.is_char_boundary(l.text, a) { return .None }
+    .Some((std.num.min(a, l.at), std.num.max(a, l.at)))
+}
+
+priv fn Line.draft_key(mut l: Line, key: str) -> bool {
+    if !l.home || l.normal { return false }
+    if key == "\x1b[93;1~" {
+        l.draft_anchor = .Some(0)
+        l.at = l.text.len()
+        l.typing = false
+        return true
+    }
+    if key == "\x1b[1;2D" || key == "\x1b[1;2C" {
+        if l.draft_anchor is .None { l.draft_anchor = .Some(l.at) }
+        l.at = if key.ends_with("D") { l.before(l.at) } else { l.after(l.at) }
+        l.typing = false
+        return true
+    }
+    if l.draft_span() is .Some(span) {
+        if key == "\x1b[93;2~" || key == "\x7f" || key == "\x08" || key == "\x1b[3~" {
+            l.keep(l.text, l.at)
+            l.cut(span.0, span.1)
+            l.draft_anchor = .None
+            l.typing = false
+            return true
+        }
+        if key == "\x1b[D" || key == "\x1b[C" {
+            l.at = if key.ends_with("D") { span.0 } else { span.1 }
+            l.draft_anchor = .None
+            return true
+        }
+        if key == "\n" || key == "\x1b\r" || (!key.is_empty() && key.byte(0) >= 32 && key.byte(0) != 127) { return false }
+    }
+    l.draft_anchor = .None
+    key == "\x1b[93;2~"
 }
 
 pub fn Line.press(mut l: Line, typed: str) -> Asked {
@@ -120,17 +162,21 @@ pub fn Line.press(mut l: Line, typed: str) -> Asked {
     // the draft, where a soft wrap and a literal newline are different.
     if l.home && typed.starts_with("\x1b[94;") && typed.ends_with("~") {
         let coords = std.text.split(typed[5..typed.len() - 1].clone(), ";")
-        if coords.len() != 2 { return .Nothing }
+        if coords.len() != 2 && coords.len() != 3 { return .Nothing }
         let row = std.num.parse_u64(coords[0]) ?? return .Nothing
         let col = std.num.parse_u64(coords[1]) ?? return .Nothing
         if row >= l.home_starts.len() || col > l.text.len() { return .Nothing }
         let at = l.home_starts[row] + col
         if at <= l.text.len() && std.text.is_char_boundary(l.text, at) {
+            if coords.len() == 3 && coords[2] == "1" {
+                if l.draft_anchor is .None { l.draft_anchor = .Some(l.at) }
+            } else { l.draft_anchor = .None }
             l.at = at
             l.typing = false
         }
         return .Nothing
     }
+    if l.draft_key(typed) { return .Nothing }
     if !l.home_menu.is_empty() && l.home_key(typed) { return .Nothing }
     let name: str = typed.clone()
     for r in l.remap { if r.0 == typed { name = r.1.clone() } }
@@ -171,7 +217,7 @@ pub fn Line.unqueued(l: Line, all: Vec<u8>) -> Vec<u8> {
     let cuts: Vec<(u64, u64)> = []
     let back: Vec<(u64, u64)> = []
     let waiting: Vec<(u64, u64)> = []
-    let pasting = false
+    let pasting = l.pasting
     let k: u64 = 0
     while k < all.len() {
         let n = key_length(all[k..all.len()]) ?? break

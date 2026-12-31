@@ -1,0 +1,211 @@
+namespace bterm
+
+/// The same action names drive the palette, key recorder, and ctl do.
+/// None of these sends editor key sequences into the foreground process.
+priv fn bt_settings_extra_actions() -> Vec<BtDo> {
+    [
+        BtDo { name: "switch_session", title: "Switch session…", group: "Tabs and sessions" },
+        BtDo { name: "find_pane", title: "Find pane in all sessions…", group: "Tabs and sessions" },
+        BtDo { name: "show_running", title: "Show running tabs…", group: "Tabs and sessions" },
+        BtDo { name: "add_remote_host", title: "Add remote host…", group: "Tabs and sessions" },
+        BtDo { name: "tabs:horizontal", title: "Horizontal tabs", group: "Tabs and sessions" },
+        BtDo { name: "tabs:vertical", title: "Vertical tabs", group: "Tabs and sessions" },
+        BtDo { name: "open_carly_memory", title: "Open Carly memory", group: "Agents" },
+        BtDo { name: "new_carly_block", title: "New Carly block", group: "Blocks and splits" },
+        BtDo { name: "new_shell_block", title: "New shell block", group: "Blocks and splits" },
+        BtDo { name: "new_git_block", title: "New git block", group: "Blocks and splits" },
+        BtDo { name: "new_files_block", title: "New files block", group: "Blocks and splits" },
+        BtDo { name: "new_board_block", title: "Open project board", group: "Blocks and splits" },
+        BtDo { name: "open_board", title: "Open board…", group: "Blocks and splits" },
+        BtDo { name: "open_database", title: "Open SQLite database by path…", group: "Blocks and splits" },
+        BtDo { name: "open_notebook", title: "Open notebook…", group: "Window" },
+        BtDo { name: "profile_process", title: "Profile process by PID…", group: "Blocks and splits" },
+        BtDo { name: "scroll_line_up", title: "Scroll up a line", group: "Scrollback, find and clipboard" },
+        BtDo { name: "scroll_line_down", title: "Scroll down a line", group: "Scrollback, find and clipboard" },
+        BtDo { name: "theme", title: "Change theme…", group: "Window" },
+        BtDo { name: "toggle_appearance", title: "Toggle appearance", group: "Window" },
+        BtDo { name: "copy_on_select", title: "Copy on select", group: "Window" },
+        BtDo { name: "fold_work", title: "Fold work", group: "Window" },
+        BtDo { name: "fold_thinking", title: "Fold thinking", group: "Window" },
+        BtDo { name: "chat:reader", title: "Chat style: Reader", group: "Window" },
+        BtDo { name: "chat:spine", title: "Chat style: Spine", group: "Window" },
+        BtDo { name: "chat:console", title: "Chat style: Console", group: "Window" },
+        BtDo { name: "native_prompt", title: "Native prompt", group: "Window" },
+        BtDo { name: "prompt_style", title: "Prompt style…", group: "Window" },
+        BtDo { name: "prompt_segments", title: "Prompt segments…", group: "Window" },
+        BtDo { name: "open_plugins_folder", title: "Open plugins folder", group: "Plugins" },
+        BtDo { name: "open_syntaxes_folder", title: "Open syntaxes folder", group: "Window" },
+        BtDo { name: "open_settings_file", title: "Open settings file", group: "Window" },
+        BtDo { name: "open_app_data", title: "Open app data", group: "Window" },
+        BtDo { name: "open_themes_folder", title: "Open themes folder", group: "Window" },
+        BtDo { name: "pip_corner:top_left", title: "Move picture in picture to top left", group: "Window" },
+        BtDo { name: "pip_corner:top_right", title: "Move picture in picture to top right", group: "Window" },
+        BtDo { name: "pip_corner:bottom_left", title: "Move picture in picture to bottom left", group: "Window" },
+        BtDo { name: "pip_corner:bottom_right", title: "Move picture in picture to bottom right", group: "Window" },
+        BtDo { name: "pane_headers:never", title: "Pane headers: Never", group: "Window" },
+        BtDo { name: "pane_headers:split", title: "Pane headers: When split", group: "Window" },
+        BtDo { name: "toggle_widget_bar", title: "Show/hide widget bar", group: "Window" },
+        BtDo { name: "show_commands", title: "Show all commands", group: "Window" },
+        BtDo { name: "send_selection_to_agent", title: "Send selection to agent", group: "Window" },
+        BtDo { name: "open_manual", title: "Open Blood Terminal manual", group: "Window" },
+        BtDo { name: "search_manual", title: "Search Blood Terminal manual…", group: "Window" },
+    ]
+}
+
+priv const BT_TOOL_QUESTIONS: [(str, str); 5] = [
+    ("open_board", "Board path: "),
+    ("open_database", "SQLite database path: "),
+    ("open_notebook", "Notebook path: "),
+    ("profile_process", "Process ID to profile: "),
+    ("search_manual", "Search the manual: "),
+]
+
+priv fn bt_settings_look_args(name: str, input: str) -> Option<Vec<str>> {
+    let value = input.trim().clone()
+    if value.is_empty() { return .None }
+    match name {
+        "open_board" => .Some(["board", value]),
+        "open_database" => .Some(["db", value]),
+        "open_notebook" => .Some(["notebook", value]),
+        "profile_process" => {
+            let pid = std.num.parse_u64(value) ?? return .None
+            if pid == 0u64 { return .None }
+            .Some(["profile", "$pid"])
+        },
+        _ => .None,
+    }
+}
+
+priv fn bt_settings_manual(mut app: BtApp, win_id: u64, query: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let args: Vec<str> = [bt_myself(), "ctl", "docs"]
+    for word in std.text.split_whitespace(query) { args.push(word.clone()) }
+    let _ = bt_run_beside(mut app, win_id, bt_login_line(args.view_of()), true, mux, now_ns)
+}
+
+priv fn bt_settings_toggle(key: str, current: bool) -> Option<(str, str, bool)> {
+    .Some((key.clone(), if current { "false" } else { "true" }, false))
+}
+
+priv fn bt_settings_action_change(cfg: BtConfig, name: str) -> Option<(str, str, bool)> {
+    match name {
+        "tabs:horizontal" => .Some(("tabs", "top", true)),
+        "tabs:vertical" => .Some(("tabs", "side", true)),
+        "chat:reader" => .Some(("chat_style", "reader", true)),
+        "chat:spine" => .Some(("chat_style", "spine", true)),
+        "chat:console" => .Some(("chat_style", "console", true)),
+        "pane_headers:never" => .Some(("pane_headers", "false", false)),
+        "pane_headers:split" => .Some(("pane_headers", "true", false)),
+        "copy_on_select" => bt_settings_toggle(name, cfg.copy_on_select),
+        "fold_work" => bt_settings_toggle(name, cfg.fold_work),
+        "fold_thinking" => bt_settings_toggle(name, cfg.fold_thinking),
+        "native_prompt" => bt_settings_toggle(name, cfg.native_prompt),
+        "toggle_widget_bar" => bt_settings_toggle("widget_bar", cfg.widget_bar),
+        _ => .None,
+    }
+}
+
+priv fn bt_settings_corner(name: str) -> Option<u64> {
+    match name {
+        "pip_corner:top_left" => .Some(0u64),
+        "pip_corner:top_right" => .Some(1u64),
+        "pip_corner:bottom_right" => .Some(2u64),
+        "pip_corner:bottom_left" => .Some(3u64),
+        _ => .None,
+    }
+}
+
+/// Keep the original GoFound index. The palette uses that snapshot even when
+/// a process exits or another window opens while the user types.
+priv fn bt_settings_matching_panes(mut m: BtWinModel, running: bool) {
+    for i in 0u64..m.palette_entries.len() {
+        if m.palette_entries[i].category != "Panes" { continue }
+        if m.palette_entries[i].action is .GoFound(k) && k < m.found.len() && (!running || m.found[k].running) { continue }
+        // Keep the other entries reachable by clicking All or Commands.
+        m.palette_entries[i].category = if m.palette_entries[i].action is .GoFound(_) { "Ended" } else { "Blocks and splits" }
+    }
+}
+
+priv fn bt_settings_run_action(mut app: BtApp, win_id: u64, name: str, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if bt_settings_action_change(app.cfg, name) is .Some(change) {
+        if bt_set(mut app, win_id, change.0, change.1, change.2, mux, now_ns) is .Err(why) {
+            bt_set_toast(mut app, win_id, why.clone(), now_ns)
+        }
+        return true
+    }
+    if bt_settings_corner(name) is .Some(corner) {
+        if bt_find_win_idx(app.wins.view_of(), app.extra.pip) is .Some(wi) {
+            app.extra.pip_corner = corner
+            bt_float(mut app.wins[wi], corner)
+        } else { bt_set_toast(mut app, win_id, "No floating pane", now_ns) }
+        return true
+    }
+    for (action, prefix) in BT_TOOL_QUESTIONS {
+        if action == name { bt_prompt(mut app, win_id, prefix, now_ns); return true }
+    }
+    match name {
+        "switch_session" | "show_running" | "find_pane" | "theme" | "show_commands" => {
+            let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return true
+            app.wins[wi].model.overlay = .None
+            bt_exec_action(mut app, win_id, .OpenPalette, mux, now_ns)
+            if name == "show_running" || name == "find_pane" {
+                bt_settings_matching_panes(mut app.wins[wi].model, name == "show_running")
+            }
+            let scope: u64 = match name { "show_commands" => 1, "switch_session" => 5, "theme" => 7, _ => 6 }
+            bt_palette_scope(mut app.wins[wi].model, scope)
+        },
+        "toggle_appearance" => {
+            let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return true
+            let index: u64 = if app.wins[wi].model.is_dark { 1 } else { 0 }
+            bt_handle_msg(mut app, win_id, .PickTheme(index), mux, now_ns)
+        },
+        "add_remote_host" | "prompt_style" | "prompt_segments" => {
+            let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return true
+            app.wins[wi].model.overlay = .None
+            bt_exec_action(mut app, win_id, .OpenSettings, mux, now_ns)
+            if name == "add_remote_host" {
+                bt_settings_visit(mut app.wins[wi].model, .Hosts)
+                bt_settings_edit(mut app.wins[wi].model, "host")
+            } else { bt_settings_visit(mut app.wins[wi].model, .Terminal) }
+        },
+        "new_shell_block" => bt_new_block(mut app, win_id, "", mux, now_ns),
+        "new_files_block" => bt_look_open(mut app, win_id, [], mux, now_ns),
+        "new_git_block" => bt_look_open(mut app, win_id, ["changes"], mux, now_ns),
+        "open_carly_memory" => {
+            let path = bt_carly_memory_dir()
+            if std.sys.Fs.exists(path) ?? false {
+                bt_look_open(mut app, win_id, [path.clone()], mux, now_ns)
+            } else { bt_look_open(mut app, win_id, ["assistant"], mux, now_ns) }
+        },
+        "new_carly_block" => bt_look_open(mut app, win_id, ["chat", "code", "--assistant"], mux, now_ns),
+        "new_board_block" => bt_look_open(mut app, win_id, ["board"], mux, now_ns),
+        "open_plugins_folder" => {
+            let path = bt_plugin_home()
+            if (try std.sys.Fs.make_dir_all(path)) is .Err(_) {
+                bt_set_toast(mut app, win_id, "Cannot open the plugins folder", now_ns)
+            } else { bt_look_open(mut app, win_id, [path.clone()], mux, now_ns) }
+        },
+        "open_syntaxes_folder" => bt_look_open(mut app, win_id, ["syntaxes"], mux, now_ns),
+        "open_settings_file" | "open_app_data" | "open_themes_folder" => {
+            let path = match name {
+                "open_settings_file" => app.cfg_store.path.clone(),
+                "open_app_data" => app.extra.dir.clone(),
+                _ => bt_display_directory(app.cfg_store.path, "themes") ?? "",
+            }
+            if path.is_empty() {
+                bt_set_toast(mut app, win_id, "No folder configured", now_ns)
+            } else if name == "open_themes_folder" && (try std.sys.Fs.make_dir_all(path)) is .Err(_) {
+                bt_set_toast(mut app, win_id, "Cannot create themes folder", now_ns)
+            } else if !(std.sys.Fs.exists(path) ?? false) {
+                bt_set_toast(mut app, win_id, "Save settings or a session first", now_ns)
+            } else if name == "open_settings_file" {
+                bt_look_open(mut app, win_id, ["edit", path.clone()], mux, now_ns)
+            } else { bt_look_open(mut app, win_id, [path.clone()], mux, now_ns) }
+        },
+        "send_selection_to_agent" => bt_send_selection(mut app, win_id, mux, now_ns),
+        "scroll_line_up" => bt_scroll_view(mut app, win_id, 1i64, mux, now_ns),
+        "scroll_line_down" => bt_scroll_view(mut app, win_id, -1i64, mux, now_ns),
+        "open_manual" => bt_settings_manual(mut app, win_id, "", mux, now_ns),
+        _ => return false,
+    }
+    true
+}

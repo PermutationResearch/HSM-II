@@ -635,10 +635,20 @@ priv fn Talk.newer(mut t: Talk, hello: view std.json.Value) needs { Disk } {
     t.card("What is new: ${t.name} $version (was $was)", notes)
 }
 
+priv fn carly_model_command(command: str, model: str) -> str {
+    if command.is_empty() || model.is_empty() || model.starts_with("-") { return command.clone() }
+    "$command --model=${quoted(model)}"
+}
+
 /// Chats with the agent called `name`, or one it starts from a session `load`.
 pub fn chat(name: str, load: str, assistant: bool) -> u8 needs { All } fails { Failed, std.sys.IoError } {
     if !load.is_empty() && !assistant && focus_chat(name, load) { return 0u8 }
     let command = agent_command(name)
+    if assistant && name == "code" && load.is_empty() {
+        let prefs = look_prefs()
+        if prefs.carly_agent == "omp" { return omp_chat_model("", prefs.carly_model)? }
+        command = carly_model_command(command, prefs.carly_model)
+    }
     if name == "omp" && command.is_empty() && !assistant { return omp_chat(load)? }
     if command.is_empty() { fail Failed { why: "no agent is called $name; add it to ~/.config/look/agents as `$name = command`" } }
     let tty: std.os.Fd = std.os.from_raw(0i32)

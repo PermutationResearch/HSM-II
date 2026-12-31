@@ -69,6 +69,26 @@ priv fn parsed(input: str) -> Vec<SloppyWant> fails { Failed } {
     files
 }
 
+/// Show the requested edit in the chat pane without reopening files. The
+/// executor can still replace this preview with the actual diff.
+fn sloppy_preview(input: str) -> (str, str) {
+    if !std.text.trim(input).starts_with("@@:open ") { return ("", "") }
+    let .Ok(files) = try parsed(input) else { return ("", "") }
+    let lines: Vec<str> = []
+    for i in 0..files.len() {
+        let file = files[i].clone()
+        if files.len() > 1 { lines.push("@@ file ${i + 1} @@") }
+        for op in file.ops {
+            if op.kind == "repn" { lines.push("@@ all matches @@") }
+            let insert = op.kind == "before" || op.kind == "after"
+            if op.kind == "before" { for line in op.new { lines.push("+ $line") } }
+            for line in op.find { lines.push(if insert { "  $line" } else { "- $line" }) }
+            if op.kind != "before" { for line in op.new { lines.push("+ $line") } }
+        }
+    }
+    (if files.len() == 1 { files[0].path.clone() } else { "" }, std.text.join(lines, "\n"))
+}
+
 /// Where `what` stands, one after the other.
 priv fn spots_of(text: str, what: str) -> Vec<u64> {
     let out: Vec<u64> = []

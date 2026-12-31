@@ -527,6 +527,23 @@ class Keep(unittest.TestCase):
         self.assertIn(b"ended first", ended.communicate(timeout=5)[1])
         self.assertEqual(ended.returncode, 1)
 
+    def test_those_who_wait_and_leave_do_not_use_up_the_places(self):
+        self.start("a", "read y; exit 7")
+        for _ in range(70):
+            self.assertEqual(self.keep("wait", "a", "--idle", "0").returncode, 0)
+        env = {**os.environ, "HSM_KEEP_DIR": self.home}
+        # More than one wait can hold at once: the last ones ask again and again.
+        ends = [subprocess.Popen([BIN, "wait", "a", "--end"], env=env) for _ in range(16)]
+        time.sleep(1)
+        self.keep("type", "a", "x", "--enter")
+        codes = [e.wait(10) for e in ends]
+        self.assertGreaterEqual(codes.count(7), 12, codes)
+
+    def test_a_program_that_is_not_there_is_not_started(self):
+        r = self.keep("start", "a", "--", "no-such-program-here")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("there is no program no-such-program-here", r.stderr)
+
     def test_keys_are_sent_as_the_program_wants_them(self):
         self.start("a", r"stty raw -echo; echo ready; head -c 9 | od -An -c; printf '\033[?1h'; echo again; head -c 3 | od -An -c; sleep 60")
         self.keep("wait", "a", "--text", "ready", "--timeout", "5")

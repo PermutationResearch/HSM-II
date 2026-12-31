@@ -68,7 +68,8 @@ priv fn codex_servers(text: str) -> Vec<(str, str)> {
 priv fn trusted_file() -> str needs { std.sys.Env } { std.path.join(settings_folder(), "trusted.json") }
 
 /// `offered` with the servers of the project beside them, if the person says yes.
-pub fn with_project(root: str, offered: str, again: bool) -> str needs { Machine } fails { Failed } {
+pub fn with_project(root: str, offered: str, again: bool, defer_review: bool = false) -> str needs { Machine } fails { Failed } {
+    if isolated_project() { return "" }
     let theirs = project_servers(root)
     let named = std.json.Value.parse(theirs) ?? std.json.Value.Null
     if names_in(named).is_empty() { return offered.clone() }
@@ -77,7 +78,9 @@ pub fn with_project(root: str, offered: str, again: bool) -> str needs { Machine
     let yes = text_at(before, "servers") == theirs && !again
     let answer = dig(before, ["yes"]).as_bool() ?? false
     if !yes {
-        if !Person.there() { return offered.clone() }
+        // An unknown or changed manifest is inactive until /trust. Do not
+        // record a refusal or emit server configuration into startup scrollback.
+        if defer_review || !Person.there() { return offered.clone() }
         let list: str = ""
         for n in names_in(named) { list.push("\n  $n  ${clip(dig(named, [n.clone()]).encode(), 600)}") }
         let said = Person.ask(Ask { kind: "ask", text: "This project names MCP servers. They run with your rights, not with the limits of the tools:$list", choices: ["start them", "leave them out"] }) ?? return offered.clone()

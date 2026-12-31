@@ -1,0 +1,149 @@
+namespace bterm
+
+test "capture clock is hostless, monotonic, bounded and optional" {
+    let wall = BtMotionCapture {}
+    assert bt_motion_request(false, wall, ["0"]) is .Err(_)
+    assert bt_motion_request(false, wall, ["off"]) is .Err(_)
+    assert bt_motion_request(true, wall, []) is .Err(_)
+    assert bt_motion_request(true, wall, [""]) is .Err(_)
+    assert bt_motion_request(true, wall, ["1", "2"]) is .Err(_)
+    assert bt_motion_request(true, wall, ["-1"]) is .Err(_)
+    assert bt_motion_request(true, wall, ["0.5"]) is .Err(_)
+    assert bt_motion_request(true, wall, ["18446744073710"]) is .Err(_)
+    let .Ok(at) = bt_motion_request(true, wall, ["32"]) else { assert false; return }
+    assert at.enabled && at.ms == 32
+    assert bt_motion_request(true, at, ["31"]) is .Err(_)
+    assert bt_motion_request(true, at, ["32"]) is .Ok(_)
+    assert bt_motion_frame_time(at, 100, 0) == 32_000_000
+    assert bt_motion_frame_time(at, 250, 1) == 32_000_000
+    let .Ok(off) = bt_motion_request(true, at, ["off"]) else { assert false; return }
+    assert !off.enabled && off.ms == 0
+    assert bt_motion_frame_time(off, 100, 0) == 100
+    assert bt_motion_frame_time(off, 100, 1) == 16_000_100
+    assert bt_motion_request(true, off, ["0"]) is .Ok(_)
+}
+
+test "a repeated picture does not advance a running tool or enqueue input" {
+    let m = cht_model()
+    let .Some(id) = ly_active_pane(m.ws) else { assert false; return }
+    m.panes.push(cht_pane(id))
+    m.panes[0].omp_clock_ns = 200_000_000u64
+    m.panes[0].state.term.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
+    m.panes[0].state.term.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"\",\"cursor\":0,\"chat\":true,\"busy\":true,\"events\":[{\"id\":\"run1\",\"kind\":\"tool\",\"title\":\"Shell\",\"state\":\"running\",\"text\":\"one\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\neight\\nnine\\nten\\neleven\"}]}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    let a = BtMotionCapture { enabled: true, ms: 16 }
+    let b = BtMotionCapture { enabled: true, ms: 48 }
+    bt_motion_tools(mut m, BtMotionCapture {}, a)
+    bt_motion_tools(mut m, a, a)
+    bt_motion_tools(mut m, a, b)
+    bt_motion_tools(mut m, b, BtMotionCapture {})
+    let events = m.panes[0].state.term.sink.tsp_editor_events("omp.editor", "input")
+    assert events.len() == 1 && events[0].ms == 48
+    assert m.panes[0].omp_clock_ns == 0 && m.pending_msgs.is_empty()
+}
+
+priv fn bt_motion_test_draw(m: BtWinModel, mut v: ui.View<BtMsg>) {
+    v.col("capture", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if !(m.overlay is .None) {
+            let pal = ChPalette { bg: m.theme.bg, fg: m.theme.fg, is_dark: true, focused: true }
+            let panel = BtOmpPicker { mode: "model", total: 1, rows: [BtOmpChoice { label: "fixture/model", detail: "Available" }] }
+            bt_draw_omp_picker(mut v, pal, panel, m.win_w, m.win_h)
+        }
+    }
+}
+
+test "headless model sheet stays stationary and closes without an exit ghost" {
+    let m = cht_model()
+    let scene = ui.Scene.open<BtMsg>(1024u64, m.win_w, m.win_h)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    scene.prefer(bt_motion_pref(true, false))
+    let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_motion_test_draw)
+    m.overlay = .Palette { query: "", selected: 0 }
+    for i in 0u64..56u64 {
+        if i == 28 { m.overlay = .None }
+        let now_ns = bt_motion_frame_time(BtMotionCapture { enabled: true, ms: i * 16 }, 0, 0)
+        scene.input_with(mut m, ui.Input.Tick { now_ns }, bt_motion_test_draw, bt_on_msg)
+        scene.invalidate()
+        let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_motion_test_draw)
+        let picker = ui.key("capture").child("picker")
+        if i >= 28 {
+            assert scene.rect_of(picker) is .None
+            assert !scene.wants_frame()
+        }
+        if i == 27 {
+            assert scene.rect_of(picker.child("models").child("list")) is .Some(_)
+            assert !scene.wants_frame()
+        }
+    }
+    assert !scene.wants_frame() && m.pending_msgs.is_empty()
+}
+
+priv fn bt_home_fixture(chat: bool, draft: str) -> BtWinModel {
+    let m = tt_model()
+    m.preferred_motion = .Full
+    m.cfg.chat_style = "reader"
+    let text = std.json.encode(draft)
+    let mode = std.json.encode(chat)
+    m.panes[0].state.term.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
+    m.panes[0].state.term.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":$text,\"cursor\":0,\"chat\":$mode,\"bar\":\"model\\tfixture/demo\"}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    m
+}
+
+test "fresh Home moves once, then sleeps between 10 Hz sky frames" {
+    let m = bt_home_fixture(false, "")
+    bt_home_step(mut m, 100_000_000u64)
+    assert m.panes[0].omp_home.due_ns == 100_000_000u64 + BT_OMP_FRAME_NS
+    bt_home_step(mut m, 752_000_000u64)
+    let .Some(.Home { home: shown, .. }) = bt_omp_surface(m, 0, 1050.0, 720.0) else { assert false; return }
+    assert shown.intro_ms == 652 && shown.sky_ms == 600 && shown.animate_sky
+    bt_home_step(mut m, 2_400_000_000u64)
+    assert m.panes[0].omp_home.due_ns == 2_500_000_000u64
+    m.dirty = false
+    bt_home_step(mut m, 2_499_000_000u64)
+    assert !m.dirty
+    bt_home_step(mut m, 2_500_000_000u64)
+    assert m.dirty
+    let .Some(.Home { home: idle, .. }) = bt_omp_surface(m, 0, 1050.0, 720.0) else { assert false; return }
+    assert idle.intro_ms == BT_INTRO_END_MS && idle.sky_ms == 2400
+}
+
+test "blur and a suspended picker pause the same Home, reduced motion has no deadline" {
+    let m = bt_home_fixture(false, "")
+    bt_home_step(mut m, 1_000_000u64)
+    bt_home_step(mut m, 701_000_000u64)
+    m.is_focused = false
+    bt_home_step(mut m, 702_000_000u64)
+    assert m.panes[0].omp_home.due_ns == 0
+    m.is_focused = true
+    bt_home_step(mut m, 5_000_000_000u64)
+    assert m.panes[0].omp_home.elapsed_ns == 700_000_000u64
+    m.panes[0].state.term.feed_str("\x1b[?1049h")
+    bt_home_step(mut m, 5_100_000_000u64)
+    assert m.panes[0].omp_home.due_ns == 0 && m.panes[0].omp_home.mounted
+    m.panes[0].state.term.feed_str("\x1b[?1049l")
+    bt_home_step(mut m, 6_000_000_000u64)
+    assert m.panes[0].omp_home.elapsed_ns == 700_000_000u64
+    m.preferred_motion = .Reduced
+    bt_home_step(mut m, 6_050_000_000u64)
+    assert m.panes[0].omp_home.due_ns == 0
+    let .Some(.Home { home: static_home, .. }) = bt_omp_surface(m, 0, 1050.0, 720.0) else { assert false; return }
+    assert static_home.intro_ms == BT_INTRO_END_MS && !static_home.animate_sky
+}
+
+test "restore skips the intro, chat never arms it and capture is absolute" {
+    let restored = bt_home_fixture(false, "saved")
+    bt_home_step(mut restored, 1_000_000u64)
+    let .Some(.Home { home: draft, .. }) = bt_omp_surface(restored, 0, 1050.0, 720.0) else { assert false; return }
+    assert draft.intro_ms == BT_INTRO_END_MS && draft.after == "saved"
+    let chat = bt_home_fixture(true, "")
+    assert chat.panes[0].state.term.sink.tsp_has_editor("omp.editor", "input")
+    assert !chat.panes[0].state.term.sink.tsp_has_editor("omp.editor", "input", true)
+    bt_home_step(mut chat, 1_000_000u64)
+    assert !chat.panes[0].omp_home.mounted && chat.panes[0].omp_home.due_ns == 0
+    let m = bt_home_fixture(false, "")
+    let sample = BtMotionCapture { enabled: true, ms: 912 }
+    bt_motion_tools(mut m, BtMotionCapture {}, sample)
+    bt_motion_tools(mut m, sample, sample)
+    let .Some(.Home { home: still, .. }) = bt_omp_surface(m, 0, 1050.0, 720.0) else { assert false; return }
+    assert still.intro_ms == 912 && still.sky_ms == 900 && m.panes[0].omp_home.due_ns == 0
+}

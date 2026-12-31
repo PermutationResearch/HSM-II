@@ -18,6 +18,9 @@ pub struct Line {
     pub event_base: u64 = 0
     pub home_menu: Vec<str> = []
     pub home_index: u64 = 0
+    completions: CompletionMemory = CompletionMemory {}
+    promoted: bool = false
+    pub draft_anchor: Option<u64> = .None
     pub home_starts: Vec<u64> = []
     pub dismissed: str = ""
     /// `tui.mouse` outside the fullscreen window: the terminal reports clicks,
@@ -32,7 +35,10 @@ pub struct Line {
     /// Which of `past` is shown; `past.len()` for the text being typed.
     priv shown: u64 = 0
     priv typed: str = ""
-    priv pasting: bool = false
+    /// Keep bracketed input out of the draft until the whole paste has
+    /// passed secret and size checks, even across multiple terminal reads.
+    pub pasting: bool = false
+    priv pasted: str = ""
     /// The start of a key that has not fully arrived.
     priv rest: Vec<u8> = []
     /// The person's own keys, each with what it does: `/model next`.
@@ -128,6 +134,7 @@ pub fn Line.next(mut l: Line) {
     if !std.text.trim(l.text).is_empty() && (l.past.is_empty() || l.past[l.past.len() - 1] != l.text) { l.past.push(l.text.clone()) }
     l.text = ""
     l.at = 0
+    l.draft_anchor = .None
     l.typed = ""
     l.undone = []
     l.redone = []
@@ -135,6 +142,10 @@ pub fn Line.next(mut l: Line) {
 }
 
 pub fn Line.insert(mut l: Line, s: str) {
+    if !s.is_empty() {
+        if l.draft_span() is .Some(span) { l.cut(span.0, span.1) }
+        l.draft_anchor = .None
+    }
     l.text = "${l.text[0..l.at]}$s${l.text[l.at..l.text.len()]}"
     l.at += s.len()
 }
@@ -207,6 +218,7 @@ pub fn Line.look(mut l: Line, to: u64) {
 pub fn key_length(b: [u8]) -> Option<u64> {
     if b[0] == ESC {
         if b.len() < 2 { return .None }
+        if b[1] == 95 { return dock_event_length(b) }
         if b[1] == 79 { return if b.len() < 3 { .None } else { .Some(3) } }
         if b[1] == ESC { return .Some(1) }
         if b[1] != 91 { return .Some(2) }
@@ -218,6 +230,10 @@ pub fn key_length(b: [u8]) -> Option<u64> {
     if b.len() < n { .None } else { .Some(n) }
 }
 
+/// A continuation, including a split opening marker, belongs to the decoder
+/// before voice shortcuts or composer hooks can consume it.
+pub fn Line.paste_active(l: Line) -> bool { l.pasting || !l.rest.is_empty() }
+
 /// Takes what arrived from the keyboard. Stops at the first key that asks for
 /// something; what came after it stays for the next call with no bytes.
 pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
@@ -226,23 +242,37 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
     let all = l.unqueued(typed)
     let k: u64 = 0
     let asked = Asked.Nothing
-    // A paste is put in at once: letter by letter, a long one would take minutes.
-    let pasted: str = ""
     while k < all.len() && asked == .Nothing {
         let n = key_length(all[k..all.len()]) ?? break
         let key = std.text.from_utf8_lossy(all[k..k + n])
         k += n
-        if key == "\u{1b}[200~" { l.pasting = true; continue }
-        if key == "\u{1b}[201~" { l.pasting = false; if !l.secret_paste(pasted) && !l.large_paste(pasted) { l.keep(l.text, l.at); l.insert(pasted) }; pasted = ""; continue }
-        if l.pasting {
-            if key == "\r" { pasted.push("\n") } else if key.byte(0) >= 32 || key == "\n" || key == "\t" { pasted.push(key) }
+        if key == "\u{1b}[200~" {
+            // An accept key following the paste must not select a stale row.
+            l.home_menu = []
+            l.home_index = 0
+            l.promoted = false
+            l.pasting = true
             continue
         }
+        if key == "\u{1b}[201~" {
+            if !l.pasting { continue }
+            l.pasting = false
+            let pasted = std.mem.replace(mut l.pasted, "")
+            if !pasted.is_empty() && !l.secret_paste(pasted) && !l.large_paste(pasted) {
+                l.keep(l.text, l.at)
+                l.insert(pasted)
+            }
+            continue
+        }
+        if l.pasting {
+            if key == "\r" { l.pasted.push("\n") } else if key.byte(0) >= 32 || key == "\n" || key == "\t" { l.pasted.push(key) }
+            continue
+        }
+        if key.starts_with("\x1b_tsp;e;") { asked = l.dock_event(key); continue }
         if l.mouse && key.starts_with("\u{1b}[") && (key.ends_with("R") || key.starts_with("\u{1b}[<")) { asked = l.pointed(key); continue }
         // Vim's Escape and the next key may come together, as Alt would.
         if l.vim && n == 2 && key.byte(0) == ESC { l.leave(); asked = l.press(key[1..2].clone()) } else { asked = l.press(key) }
     }
-    if !pasted.is_empty() { l.insert(pasted) }
     l.rest = []
     for i in k..all.len() { l.rest.push(all[i]) }
     asked
@@ -262,8 +292,10 @@ priv fn Line.pointed(mut l: Line, key: str) -> Asked {
 /// A lone Escape looks like the start of a longer key. Call this when nothing
 /// followed it.
 pub fn Line.settle(mut l: Line) {
+    if l.pasting { return }
     if !(l.rest.len() == 1 && l.rest[0] == ESC) { return }
     l.rest = []
+    if l.draft_anchor is .Some(_) { l.draft_anchor = .None; return }
     if !l.secret.is_empty() { l.choose_secret("\u{1b}"); return }
     if !l.offered.is_empty() { let _ = l.choose_paste("\u{1b}"); return }
     if l.home && !l.home_menu.is_empty() {
@@ -352,7 +384,7 @@ pub fn Line.rows(l: Line, cols: u64, words: bool = false) -> Rows {
     let room = std.num.max(cols, 8) - 3
     let bad = l.wrong_places()
     let marked_now = false
-    let chosen = l.selected()
+    let chosen = if l.draft_anchor is .Some(_) { l.draft_span() } else { l.selected() }
     let lit = false
     let out = Rows { rows: [], row: 0, col: 0, starts: [0u64] }
     let row: str = ""

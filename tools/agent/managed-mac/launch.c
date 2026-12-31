@@ -45,13 +45,22 @@ static void spawn_ok(int error) {
     }
 }
 
-static void relay(const char *helper, char *session, int tcp, int shop) {
+static void relay(const char *helper, char *session, int tcp, int shop, int issue, char *network) {
     char a[32], b[32], pid[32];
     snprintf(a, sizeof a, "%d", tcp);
     snprintf(b, sizeof b, "%d", shop);
     snprintf(pid, sizeof pid, "%d", getpid());
-    char *args[] = {"/usr/bin/python3", "-I", "-S", (char *)helper, "serve", a, b, pid, session, NULL};
-    char *env[] = {"PATH=/usr/bin:/bin", NULL};
+    char *args[] = {"/usr/bin/python3", "-I", "-S", (char *)helper, "serve", a, b, pid, session, network, NULL};
+    // Accept only the operator kit at launch, never cache grants from a
+    // command request or from the model. Keep the rest of the host env out.
+    char *env[] = {"PATH=/usr/bin:/bin", NULL, NULL, NULL};
+    if (issue) {
+        const char *kit = getenv("AGENT_SHOP_ENV");
+        const char *dirs = getenv("AGENT_SHOP_ALSO");
+        if (asprintf(&env[1], "AGENT_SHOP_ENV=%s", kit ? kit : "{}") < 0 ||
+            asprintf(&env[2], "AGENT_SHOP_ALSO=%s", dirs ? dirs : "") < 0)
+            err(1, "prepare issue caches");
+    }
     // Like the original guard, keep only the listener descriptors. No
     // caller pipes, terminal, keychain handles or application environment.
     posix_spawnattr_t attr;
@@ -66,6 +75,8 @@ static void relay(const char *helper, char *session, int tcp, int shop) {
     spawn_ok(posix_spawn_file_actions_addinherit_np(&files, shop));
     spawn_ok(posix_spawn_file_actions_addchdir(&files, "/"));
     spawn_ok(posix_spawn(&child, args[0], &files, &attr, args, env));
+    free(env[1]);
+    free(env[2]);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
     close(tcp);
@@ -94,7 +105,7 @@ int main(int argc, char **argv) {
     struct stat src, dst;
     check(lstat(source, &src), "original agent");
     if (!S_ISREG(src.st_mode)) errx(1, "Invalid original agent");
-    char **args = calloc(argc + 7, sizeof *args);
+    char **args = calloc(argc + 9, sizeof *args);
     if (!args) err(1, "arguments");
     // Delegate nested launches and image updates to the original guard.
     if (getenv("OMP_BLOOD_RUN") || !matches(guard) || lstat(target, &dst) ||
@@ -124,7 +135,22 @@ int main(int argc, char **argv) {
     check(listen(shop, 16), "listen shop");
     check(fchdir(cwd), "restore working directory");
     close(cwd);
-    relay(helper, session, tcp, shop);
+    char member[PATH_MAX], mark[PATH_MAX+8];
+    path(member, session, "member");
+    int marker = open(member, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    check(marker, "session marker");
+    close(marker);
+    snprintf(mark, sizeof mark, "MEMBER=%s", member);
+    char *network = "";
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "--")) break;
+        if (!strcmp(argv[i], "--network") && i + 1 < argc) network = argv[++i];
+        else if (!strncmp(argv[i], "--network=", 10)) network = argv[i] + 10;
+    }
+    const char *mode = getenv("AGENT_PROJECT_MODE");
+    int issue = argc > 2 && mode && !strcmp(mode, "isolated") &&
+        (!strcmp(argv[2], "issue") || !strcmp(argv[2], "resume"));
+    relay(helper, session, tcp, shop, issue, issue ? "none" : network);
     char proxy[64];
     snprintf(proxy, sizeof proxy, "http://127.0.0.1:%u", ntohs(addr.sin_port));
     put("HTTP_PROXY", proxy); put("HTTPS_PROXY", proxy); put("ALL_PROXY", proxy);
@@ -136,8 +162,9 @@ int main(int argc, char **argv) {
     if (snprintf(tag, sizeof tag, "TAG=%s/policy-marker", base) >= (int)sizeof tag)
         errx(1, "Guard path too long");
     args[0] = "/usr/bin/sandbox-exec"; args[1] = "-D"; args[2] = tag;
-    args[3] = "-p"; args[4] = PROFILE; args[5] = target;
-    for (int i = 2; i < argc; i++) args[i+4] = argv[i];
+    args[3] = "-D"; args[4] = mark;
+    args[5] = "-p"; args[6] = PROFILE; args[7] = target;
+    for (int i = 2; i < argc; i++) args[i+6] = argv[i];
     execv(args[0], args);
     err(1, "apply privacy guard");
 }

@@ -13,6 +13,7 @@ mod local;
 #[cfg(all(feature = "native-http", not(target_arch = "wasm32")))]
 mod native;
 mod openai;
+mod project_prefix;
 mod responses;
 mod transport;
 #[cfg(all(feature = "wasi-http", target_arch = "wasm32", target_os = "wasi"))]
@@ -31,6 +32,7 @@ pub use local::{LocalHttpConfig, LocalHttpModel};
 #[cfg(all(feature = "native-http", not(target_arch = "wasm32")))]
 pub use native::ReqwestTransport;
 pub use openai::{OpenAiCompatibleConfig, OpenAiCompatibleModel};
+pub use project_prefix::ProjectPrefix;
 pub use responses::{OpenAiResponsesConfig, OpenAiResponsesModel};
 pub use transport::{
     HttpChunkFuture, HttpDispatchBoundary, HttpDispatchError, HttpDispatchFuture, HttpRequest,

@@ -1,0 +1,117 @@
+namespace jobs
+
+@derive(std.Json)
+struct Health { ok: bool }
+
+@derive(std.Json)
+struct Problem { error: str }
+
+fn reply(outcome: Outcome) -> http.Response {
+    match outcome {
+        .Created(job) => http.Response.json(201, job)
+        .Found(job) => http.Response.json(200, job)
+        .Item(item) => http.Response.json(200, item)
+        .Unavailable => http.Response.json(503, Problem { error: "unavailable" })
+        .Missing => http.Response.json(404, Problem { error: "not_found" })
+        .Conflict => http.Response.json(409, Problem { error: "conflict" })
+        .Invalid => http.Response.json(400, Problem { error: "invalid" })
+    }
+}
+
+layer Api(st: Statements, failed: std.sync.Atomic<bool>): http.App needs { sql.Db } {
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Put, "/v1/values/{id}", 5)?
+        b.add(.Get, "/v1/values/{id}", 6)?
+        b.add(.Get, "/health", 0)?
+        b.add(.Put, "/v1/jobs/{id}", 1)?
+        b.add(.Get, "/v1/jobs/{id}", 2)?
+        b.add(.Post, "/v1/jobs/{id}/claim", 3)?
+        b.add(.Post, "/v1/jobs/{id}/complete", 4)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.match_status != 200 {
+            let path = std.bytes.to_str(req.path()) ?? ""
+            if path == "/v1/values" || path == "/v1/values/" || path == "/v1/jobs" || path == "/v1/jobs/" || path.starts_with("/v1/jobs//") {
+                return reply(.Invalid)
+            }
+            return reply(.Missing)
+        }
+        if req.route_id == 0 {
+            let ok = st.health.scalar<i64>([]) ?? -1
+            if ok < 0 {
+                std.sync.Atomic.store(failed, true, .Release)
+                return reply(.Unavailable)
+            }
+            return http.Response.json(200, Health { ok: true })
+        }
+        let raw = req.param(0) ?? return reply(.Invalid)
+        let id = if raw.contains("%") {
+            let decoded = ""
+            std.url.decode_segment(raw, mut decoded) ?? return reply(.Invalid)
+            move decoded
+        } else { move raw }
+        let action: Action = match req.route_id {
+            1 => .Put(std.json.decode_bytes<Submission>(req.body_bytes()) ?? return reply(.Invalid))
+            2 => .Get
+            3 => .Claim
+            4 => .Complete
+            5 => .SetValue(std.json.decode_bytes<Value>(req.body_bytes()) ?? return reply(.Invalid))
+            6 => .GetValue
+            _ => return reply(.Invalid)
+        }
+        let result = apply(st, id, action) ?? Outcome.Unavailable
+        if result is .Unavailable { std.sync.Atomic.store(failed, true, .Release) }
+        reply(result)
+    }
+}
+
+// Each poll turn contains only requests already ready to run. No batching timer.
+// A failed statement or commit tears down the reactor with replies still held.
+fn run(port: u16, failed: std.sync.Atomic<bool>) needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict, sql.Error } {
+    let st = prepare_statements()?
+    let router = provide { Api(st, failed) } { http.compile_app()? }
+    let listener = http.listen(port)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let raw = listener.borrow().raw_fd()
+    let r = http.Reactor.open(http.Config {}, raw, 1024)?
+    let t = http.SocketTransport { listener: raw }
+    defer r.close_sockets(t)
+    let cache = http.DateCache.new()
+    loop {
+        r.wait(std.sys.Clock.now() / 1_000_000)?
+        let now = cache.now()
+        sql.tx(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()), Api(st, failed) } {
+                r.stage(t, router, now)?
+            }
+            if std.sync.Atomic.load(failed, .Acquire) { fail sql.Error.Connection }
+        })?
+        r.send_batch(t, now)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, sql.Error } {
+    let args = std.os.args()
+    let port = std.num.parse_u16(args.get(0) ?? "") ?? 0
+    if args.len() != 2 || port == 0 {
+        std.sys.Stdio.eprintln("usage: blood-durable PORT DB_PATH")
+        return 2
+    }
+    let path = args.get(1) ?? ""
+    if path.is_empty() || path == ":memory:" { return 2 }
+    provide { sql.sqlite.Open(path, .{}) } {
+        sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+        if sql.sqlite.Sqlite.pragma_i64("synchronous")? != 2 || sql.sqlite.Sqlite.pragma_str("journal_mode")? != "wal" {
+            std.sys.Stdio.eprintln("required SQLite WAL/FULL settings unavailable")
+            return 1
+        }
+        sql.sqlite.Sqlite.pragma_exec("locking_mode = EXCLUSIVE")?
+        if sql.sqlite.Sqlite.pragma_str("locking_mode")? != "exclusive" { return 1 }
+        schema()?
+        run(port, std.sync.Atomic.new<bool>(false))?
+    }
+    0
+}

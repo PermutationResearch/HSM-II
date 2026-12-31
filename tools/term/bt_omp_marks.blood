@@ -8,15 +8,88 @@ priv fn bt_mark_pen(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
     ui.canvas.StrokeStyle { ink, width, caps: ui.CAP_ROUND }
 }
 
+/// The selected row can move independently of the current model. Keep this
+/// slot fixed so neither the score nor the model name jumps on selection.
+priv fn bt_picker_status(mut v: ui.View<BtMsg>, pal: ChPalette, enabled: bool, current: bool, dim: ui.Color) {
+    if enabled && !current { v.spacer("current", .Fixed { pt: 13.0 }, .Fixed { pt: 13.0 }); return }
+    let green = ch_tone(pal, 0x63CFA5, 0x18734A)
+    v.canvas("current", ui.Size { w: 13.0, h: 13.0 }, |mut c, _| {
+        if enabled {
+            let pen = bt_mark_pen(green, 1.25)
+            ui.canvas.Ctx.line(mut c, bt_mark_pt(2.2, 6.7), bt_mark_pt(5.0, 9.4), pen)
+            ui.canvas.Ctx.line(mut c, bt_mark_pt(5.0, 9.4), bt_mark_pt(11.0, 3.5), pen)
+        } else {
+            let pen = bt_mark_pen(dim, 1.0)
+            ui.canvas.Ctx.arc(mut c, bt_mark_pt(6.5, 6.5), 3.75, 0.0, 6.2832, pen)
+            ui.canvas.Ctx.line(mut c, bt_mark_pt(3.9, 9.1), bt_mark_pt(9.1, 3.9), pen)
+        }
+    })
+}
+
+priv fn bt_picker_users(mut v: ui.View<BtMsg>, dim: ui.Color) {
+    v.canvas("users", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
+        let pen = bt_mark_pen(dim, 1.25)
+        ui.canvas.Ctx.arc(mut c, bt_mark_pt(6.125, 4.875), 2.5, 0.0, 6.2832, pen)
+        ui.canvas.Ctx.arc(mut c, bt_mark_pt(10.5, 4.875), 2.5, -1.318, 1.318, pen)
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(1.75, 13.625), bt_mark_pt(1.75, 12.375), pen)
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(1.75, 12.375), bt_mark_pt(1.75, 11.0), bt_mark_pt(2.875, 9.875), bt_mark_pt(4.25, 9.875), pen)
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(4.25, 9.875), bt_mark_pt(8.0, 9.875), pen)
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(8.0, 9.875), bt_mark_pt(9.375, 9.875), bt_mark_pt(10.5, 11.0), bt_mark_pt(10.5, 12.375), pen)
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(10.5, 12.375), bt_mark_pt(10.5, 13.625), pen)
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(12.375, 9.96), bt_mark_pt(13.5, 10.25), bt_mark_pt(14.25, 11.25), bt_mark_pt(14.25, 12.375), pen)
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(14.25, 12.375), bt_mark_pt(14.25, 13.625), pen)
+    })
+}
+
+priv fn bt_picker_search(mut v: ui.View<BtMsg>, dim: ui.Color) {
+    v.canvas("search", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
+        let pen = bt_mark_pen(dim, 1.25)
+        ui.canvas.Ctx.arc(mut c, bt_mark_pt(7.375, 7.375), 5.0, 0.0, 6.2832, pen)
+        ui.canvas.Ctx.line(mut c, bt_mark_pt(10.94, 10.94), bt_mark_pt(13.625, 13.625), pen)
+    })
+}
+
+/// Each part has its own interior point. Only the outside edge is softened
+/// so the body stays solid on both dark and light selection backgrounds.
+priv fn bt_whale_fill(mut c: ui.canvas.Ctx, ink: ui.Color, center: ui.canvas.Pt, outline: [ui.canvas.Pt]) {
+    let spokes = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    let prev = outline[outline.len() - 1]
+    for p in outline {
+        c.tri_solid(center, prev, p, ink, spokes)
+        prev = p
+    }
+}
+
 priv fn bt_mark_whale(mut c: ui.canvas.Ctx, ink: ui.Color) {
-    let edge = bt_mark_pen(ink, 1.35)
-    let belly = bt_mark_pen(ink, 3.8)
-    ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(2.8, 8.0), bt_mark_pt(6.2, 2.7), bt_mark_pt(9.0, 11.3), bt_mark_pt(12.5, 8.4), belly)
-    ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(1.8, 8.2), bt_mark_pt(3.7, 14.9), bt_mark_pt(12.9, 14.8), bt_mark_pt(12.7, 6.1), edge)
-    ui.canvas.Ctx.quad_bezier(mut c, bt_mark_pt(5.0, 8.0), bt_mark_pt(7.7, 11.8), bt_mark_pt(10.3, 12.7), edge)
-    ui.canvas.Ctx.tri_solid(mut c, bt_mark_pt(12.9, 7.9), bt_mark_pt(9.7, 5.7), bt_mark_pt(9.8, 2.5), ink, 0u32)
-    ui.canvas.Ctx.tri_solid(mut c, bt_mark_pt(12.4, 7.8), bt_mark_pt(12.3, 4.9), bt_mark_pt(15.7, 3.5), ink, 0u32)
-    ui.canvas.Ctx.line(mut c, bt_mark_pt(4.7, 6.8), bt_mark_pt(4.8, 6.8), bt_mark_pen(ui.Color.from_rgb(0xFFFFFF, 1.0), 1.3))
+    // Leave the eye and belly transparent. They inherit the current row.
+    bt_whale_fill(mut c, ink, bt_mark_pt(5.8, 4.62), [
+        bt_mark_pt(0.96, 6.8), bt_mark_pt(1.55, 5.35), bt_mark_pt(2.55, 4.3),
+        bt_mark_pt(3.9, 3.65), bt_mark_pt(5.95, 3.45), bt_mark_pt(7.7, 2.97),
+        bt_mark_pt(8.5, 3.14), bt_mark_pt(7.93, 3.92), bt_mark_pt(8.48, 4.68),
+        bt_mark_pt(10.4, 6.7), bt_mark_pt(9.6, 7.37), bt_mark_pt(8.33, 6.91),
+        bt_mark_pt(9.1, 9.18), bt_mark_pt(7.17, 9.49), bt_mark_pt(5.71, 7.74),
+        bt_mark_pt(4.54, 6.99), bt_mark_pt(3.14, 6.56), bt_mark_pt(1.88, 6.42),
+    ])
+    bt_whale_fill(mut c, ink, bt_mark_pt(11.0, 9.73), [
+        bt_mark_pt(6.89, 9.04), bt_mark_pt(10.34, 8.95), bt_mark_pt(9.45, 7.49),
+        bt_mark_pt(9.7, 6.02), bt_mark_pt(11.47, 7.02), bt_mark_pt(11.98, 6.02),
+        bt_mark_pt(13.0, 6.2), bt_mark_pt(12.71, 8.38), bt_mark_pt(12.05, 10.0),
+        bt_mark_pt(10.93, 11.36), bt_mark_pt(10.58, 11.98),
+        bt_mark_pt(9.77, 12.36), bt_mark_pt(8.7, 11.62),
+    ])
+    c.tri_solid(bt_mark_pt(9.45, 12.34), bt_mark_pt(10.48, 10.95), bt_mark_pt(12.32, 12.52), ink, 0u32)
+    bt_whale_fill(mut c, ink, bt_mark_pt(12.27, 5.33), [
+        bt_mark_pt(10.51, 2.84), bt_mark_pt(11.48, 3.6), bt_mark_pt(12.44, 4.58),
+        bt_mark_pt(13.42, 4.62), bt_mark_pt(15.1, 3.89), bt_mark_pt(14.81, 5.2),
+        bt_mark_pt(14.08, 6.09), bt_mark_pt(12.3, 6.9), bt_mark_pt(11.13, 6.0),
+        bt_mark_pt(10.56, 4.87),
+    ])
+    c.cubic_bezier(bt_mark_pt(1.53, 6.52), bt_mark_pt(0.98, 10.22), bt_mark_pt(3.46, 13.5), bt_mark_pt(7.46, 12.77), bt_mark_pen(ink, 1.13))
+    bt_whale_fill(mut c, ink, bt_mark_pt(6.3, 12.18), [
+        bt_mark_pt(3.94, 12.05), bt_mark_pt(5.53, 11.87), bt_mark_pt(5.55, 10.46),
+        bt_mark_pt(7.55, 11.98), bt_mark_pt(9.25, 12.88), bt_mark_pt(7.21, 13.38),
+        bt_mark_pt(5.31, 13.25),
+    ])
 }
 
 priv fn bt_mark_llama(mut c: ui.canvas.Ctx, ink: ui.Color) {
@@ -33,12 +106,17 @@ priv fn bt_mark_llama(mut c: ui.canvas.Ctx, ink: ui.Color) {
 }
 
 priv fn bt_mark_infinity(mut c: ui.canvas.Ctx, ink: ui.Color) {
-    let pen = bt_mark_pen(ink, 1.55)
+    let pen = bt_mark_pen(ink, 1.25)
+    // Round lobes with straight diagonals through the crossover.
     for side in [-1.0f32, 1.0f32] {
-        let x = 8.0 + side * 6.45
-        let a = 8.0 + side * 3.0
-        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(8.0, 8.0), bt_mark_pt(a, 3.4), bt_mark_pt(x, 4.4), bt_mark_pt(x, 8.0), pen)
-        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(x, 8.0), bt_mark_pt(x, 11.6), bt_mark_pt(a, 12.6), bt_mark_pt(8.0, 8.0), pen)
+        let x = 8.0 + side * 6.0
+        let crest = 8.0 + side * 3.55
+        let shoulder = 8.0 + side * 4.91
+        let join = 8.0 + side * 2.28
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(8.0, 8.0), bt_mark_pt(join, 5.77), bt_mark_pt(8.0 + side * 2.69, 5.55), bt_mark_pt(crest, 5.55), pen)
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(crest, 5.55), bt_mark_pt(shoulder, 5.55), bt_mark_pt(x, 6.64), bt_mark_pt(x, 8.0), pen)
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(x, 8.0), bt_mark_pt(x, 9.36), bt_mark_pt(shoulder, 10.45), bt_mark_pt(crest, 10.45), pen)
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(crest, 10.45), bt_mark_pt(8.0 + side * 2.69, 10.45), bt_mark_pt(join, 10.23), bt_mark_pt(8.0, 8.0), pen)
     }
 }
 
@@ -53,12 +131,52 @@ priv fn bt_mark_openai(mut c: ui.canvas.Ctx, ink: ui.Color) {
     }
 }
 
+/// Three stops keep the prompt bright against the bottom of the tile.
+priv fn bt_codex_ink(y: f32) -> ui.Color {
+    let mid = ui.Color.from_rgb(0x7A9DFF, 1.0)
+    if y < 7.25 { ui.Color.from_rgb(0xADA7FF, 1.0).mix_srgb(mid, (y - 1.75) / 5.5) }
+    else { mid.mix_srgb(ui.Color.from_rgb(0x4B5AFF, 1.0), (y - 7.25) / 5.5) }
+}
+
+priv fn bt_mark_codex(mut c: ui.canvas.Ctx) {
+    let center = bt_mark_pt(7.25, 7.25)
+    let middle = bt_codex_ink(center.y)
+    let prev = bt_mark_pt(7.25, 1.75).rotate(center, -0.261799)
+    // The radial edges are shared. Antialias only the outer contour so
+    // partial coverage cannot leak the white tile through the gradient.
+    let spokes = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    for i in 1u64..37u64 {
+        let radius = if i % 6 == 3 { 4.91f32 } else if i % 6 == 2 || i % 6 == 4 { 5.23f32 } else { 5.5f32 }
+        let p = bt_mark_pt(7.25, 7.25 - radius).rotate(center, i.to_f32() * 0.174533 - 0.261799)
+        c.tri(center, prev, p, middle, bt_codex_ink(prev.y), bt_codex_ink(p.y), spokes)
+        prev = p
+    }
+    let pen = bt_mark_pen(ui.Color.from_rgb(0xFFFFFF, 1.0), 0.9)
+    c.line(bt_mark_pt(4.75, 5.75), bt_mark_pt(5.6, 7.3), pen)
+    c.line(bt_mark_pt(5.6, 7.3), bt_mark_pt(4.75, 8.75), pen)
+    c.line(bt_mark_pt(7.6, 8.75), bt_mark_pt(9.5, 8.75), pen)
+}
+
+/// Local and custom providers get a two-cell monogram, even for UTF-8 names.
+priv fn bt_provider_monogram(name: str) -> str {
+    let out = ""
+    for c in std.text.chars(std.text.lower(name)) {
+        if c == '/' || std.text.str_width(out) >= 2 { break }
+        let next = ""
+        std.text.push_char(mut next, c)
+        if out.is_empty() { next = std.text.upper(next) }
+        if std.text.str_width(out) + std.text.str_width(next) > 2 { break }
+        out.push(next)
+    }
+    if out.is_empty() { "·" } else { out }
+}
+
 priv fn bt_omp_provider_mark(mut v: ui.View<BtMsg>, pal: ChPalette, provider: str) {
     let parts = std.text.splitn(std.text.lower(provider), "/", 2u64)
     let p = if parts.is_empty() { "" } else { parts[0].clone() }
-    let muted = ch_tone(pal, 0xAAA8BD, 0x555665)
-    let blue = ch_tone(pal, 0x516BFF, 0x2D52F0)
-    let red = ch_tone(pal, 0xFF2549, 0xCB133B)
+    let muted = ch_tone(pal, 0xA8A5BA, 0x555665)
+    let blue = ch_tone(pal, 0x4D6BFE, 0x2D52F0)
+    let red = ch_tone(pal, 0xC8102E, 0xCB133B)
     if p.starts_with("deepseek") {
         v.canvas("whale", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| { bt_mark_whale(mut c, blue) })
     } else if p.starts_with("ollama") {
@@ -68,89 +186,52 @@ priv fn bt_omp_provider_mark(mut v: ui.View<BtMsg>, pal: ChPalette, provider: st
     } else if p == "openai" || p.starts_with("gpt-") {
         v.canvas("knot", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| { bt_mark_openai(mut c, muted) })
     } else if p.contains("codex") || p.contains("chatgpt") {
-        let tile = v.style(ui.Style { radius: 3.0, bg: .Some(ui.Color.from_rgb(0xF4F2FF, 1.0)) })
-        v.row("codex", ui.Box { style: tile, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
-            v.text("prompt", "›_", ch_text_style(mut v, blue, 10.0, ui.FACE_SEMIBOLD))
+        let tile = v.style(ui.Style { radius: 2.4, bg: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)) })
+        v.row("codex", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.row("tile", ui.Box { style: tile, w: .Fixed { pt: 14.5 }, h: .Fixed { pt: 14.5 } }) { mut v =>
+                v.canvas("prompt", ui.Size { w: 14.5, h: 14.5 }, |mut c, _| { bt_mark_codex(mut c) })
+            }
         }
     } else {
-        let first = if p.is_empty() { "·" } else { std.text.upper(bt_omp_split(p, 1).0) }
-        let tile = v.style(ui.Style { radius: 4.0, bg: .Some(ch_tone(pal, 0x2E3049, 0xDFE5F8)) })
+        let mark = bt_provider_monogram(p)
+        let tile = v.style(ui.Style {
+            radius: 4.0,
+            gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0xDF5099, 1.0), to: ui.Color.from_rgb(0xD51B43, 1.0), vertical: true, rim_alpha: 0.12 }),
+        })
         v.row("provider", ui.Box { style: tile, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
-            v.text("mark", first, ch_text_style(mut v, ch_tone(pal, 0xC7C3FE, 0x354582), 10.0, ui.FACE_SEMIBOLD))
+            v.text("mark", mark, ch_text_style(mut v, ui.Color.from_rgb(0xFFFFFF, 1.0), 9.5, ui.FACE_SEMIBOLD))
         }
     }
 }
 
 priv fn bt_mark_lobes(mut c: ui.canvas.Ctx, ink: ui.Color) {
-    let pen = bt_mark_pen(ink, 1.4)
+    let pen = bt_mark_pen(ink, 1.25)
     for side in [-1.0f32, 1.0f32] {
-        let x = 8.0 + 4.6 * side
-        let outer = 8.0 + 8.0 * side
-        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(8.0, 4.3), bt_mark_pt(8.0, 0.0), bt_mark_pt(x, 0.6), bt_mark_pt(x, 4.5), pen)
-        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(x, 4.5), bt_mark_pt(outer, 6.0), bt_mark_pt(outer, 10.0), bt_mark_pt(x, 11.3), pen)
-        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(x, 11.3), bt_mark_pt(x, 15.3), bt_mark_pt(8.0, 15.9), bt_mark_pt(8.0, 11.7), pen)
-        ui.canvas.Ctx.quad_bezier(mut c, bt_mark_pt(x, 4.5), bt_mark_pt(x, 6.6), bt_mark_pt(8.0 + 3.0 * side, 6.6), pen)
-        ui.canvas.Ctx.line(mut c, bt_mark_pt(8.0, 9.0), bt_mark_pt(8.0 + 2.0 * side, 10.7), pen)
+        let crown = 8.0 + 3.75 * side
+        let outer = 8.0 + 5.2 * side
+        let base = 8.0 + 4.94 * side
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(8.0, 3.88), bt_mark_pt(8.0, 1.33), bt_mark_pt(crown, 1.33), bt_mark_pt(crown, 3.88), pen)
+        ui.canvas.Ctx.quad_bezier(mut c, bt_mark_pt(crown, 3.88), bt_mark_pt(crown, 4.28), bt_mark_pt(8.0 + 3.56 * side, 4.72), pen)
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(crown, 3.88), bt_mark_pt(outer, 4.24), bt_mark_pt(8.0 + 6.26 * side, 5.61), bt_mark_pt(outer, 7.14), pen)
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(outer, 7.14), bt_mark_pt(8.0 + 7.04 * side, 8.52), bt_mark_pt(8.0 + 6.32 * side, 11.32), bt_mark_pt(8.0 + 3.9 * side, 11.52), pen)
+        ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(base, 11.2), bt_mark_pt(8.0 + 5.37 * side, 14.78), bt_mark_pt(8.0, 15.13), bt_mark_pt(8.0, 11.56), pen)
+        ui.canvas.Ctx.quad_bezier(mut c, bt_mark_pt(8.0, 6.19), bt_mark_pt(8.0, 8.12), bt_mark_pt(8.0 + 1.83 * side, 8.59), pen)
     }
-    ui.canvas.Ctx.line(mut c, bt_mark_pt(8.0, 4.3), bt_mark_pt(8.0, 11.7), pen)
+    ui.canvas.Ctx.line(mut c, bt_mark_pt(8.0, 3.88), bt_mark_pt(8.0, 11.56), pen)
 }
 
 priv fn bt_omp_brain(mut v: ui.View<BtMsg>, pal: ChPalette) {
-    let ink = ch_tone(pal, 0xABA9C0, 0x535368)
+    let ink = ch_tone(pal, 0xA8A5BA, 0x535368)
     v.canvas("brain", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| { bt_mark_lobes(mut c, ink) })
 }
 
-priv fn bt_omp_effort_marks(mut c: ui.canvas.Ctx, w: f32, fill: f32, heat: f32, dim: ui.Color) {
-    // A translucent contour over the gradient, with room at either cap.
-    if fill >= 48.0 {
-        let sheen = bt_mark_pen(ui.Color.from_rgb(0xFFFFFF, 0.24 + 0.24 * heat), 0.85)
-        let glow = bt_mark_pen(ui.Color.from_rgb(0xFFD5C2, 0.11 + 0.14 * heat), 3.0 + 2.0 * heat)
-        for pen in [glow, sheen] {
-            let x = std.f32.min(fill * 0.4, 57.0 + heat * 23.0)
-            let y = fill - x
-            ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(x, 1.0), bt_mark_pt(x - 45.0, 8.0), bt_mark_pt(x + 26.0, 8.0), bt_mark_pt(x, 13.0), pen)
-            ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(x, 13.0), bt_mark_pt(x - 14.0, 16.0), bt_mark_pt(x + 1.0, 18.0), bt_mark_pt(x * 0.55, 21.0), pen)
-            ui.canvas.Ctx.cubic_bezier(mut c, bt_mark_pt(y, 1.0), bt_mark_pt(y + 37.0, 4.5), bt_mark_pt(y - 8.0, 7.0), bt_mark_pt(y + 8.0, 12.0), pen)
-        }
-    }
-    for i in 0u64..6u64 {
-        let x = 11.0 + (w - 22.0) * i.to_f32() / 5.0
-        let tick = bt_mark_pen(if x <= fill { ui.Color.from_rgb(0xFFFFFF, 0.67) } else { dim }, 2.4)
-        ui.canvas.Ctx.line(mut c, bt_mark_pt(x, 16.5), bt_mark_pt(x + 0.05, 16.5), tick)
-    }
-}
-
-priv fn bt_omp_effort(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, fraction: f32, level: str, model: str) {
-    let target = if fraction == 0.0 { 0.0 } else if fraction == 1.0 { w } else { 11.0 + (w - 22.0) * fraction }
-    let fill = std.f32.min(w, std.f32.max(0.0, v.spring("amount", target, ui.motion.SETTLE)))
-    let warm = fraction >= 0.6
-    let accent = if warm { 0xD46841u32 } else { 0x8051C7u32 }
-    let tail = if warm { 0x804C3Du32 } else { 0x563789u32 }
-    let dim = ch_tone(pal, 0x89869D, 0x777486)
-    let track = v.style(ui.Style { corners: .Capsule, clip_children: true, bg: .Some(ch_tone(pal, 0x1D1D27, 0xE8E8ED)), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x282835, 0xDADAE4)), border: .Some(ch_tone(pal, 0x2B2B36, 0xD9D9DF)), border_w: 1.0 })
-    v.stack("effort", ui.Box { style: track, w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 } }) { mut v =>
-        bt_omp_button(mut v, .Effort)
-        v.describe(ch_selection(false), "Reasoning effort · $level")
-        let hot = v.hover_within(v.scope_id())
-        let heat = v.spring("heat", if hot { 1.0 } else { 0.0 }, ui.motion.LEAD)
-        if fill > 0.0 {
-            let paint = v.style(ui.Style {
-                corners: .Capsule,
-                gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(accent, 1.0), to: ui.Color.from_rgb(tail, 1.0), vertical: false, rim_alpha: 0.17 }),
-            })
-            v.rect("progress", ui.Box { style: paint, w: .Fixed { pt: fill }, h: .Fill })
-        }
-        v.canvas("marks", ui.Size { w, h: 22.0 }, |mut c, _| { bt_omp_effort_marks(mut c, w, fill, heat, dim) })
-        let label_w = std.f32.min(w - 32.0, bt_bar_text_w(level) + std.text.str_width(model).to_f32() * 5.65 + 42.0)
-        let bubble = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(0x0C0B13, if pal.is_dark { 0.42 } else { 0.75 })), border: .Some(ui.Color.from_rgb(0xFFFFFF, 0.21)), border_w: 0.75, clip_children: true })
-        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.row("value", ui.Box { style: bubble, w: .Fixed { pt: label_w }, h: .Fixed { pt: 18.0 }, pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 5.0 }) { mut v =>
-                v.text("level", "◔ $level", ch_text_style(mut v, ui.Color.from_rgb(0xFFFFFF, 1.0), 11.0, ui.FACE_MONO))
-                if !model.is_empty() && w > bt_bar_text_w(level) + 69.0 {
-                    v.text_box("model", "· $model", .Fill, .Hug, ch_text_style(mut v, ui.Color.from_rgb(0xE2DFEC, 0.88), 11.0, ui.FACE_REGULAR))
-                }
-            }
-        }
+priv fn bt_effort_colors(level: str, dark: bool) -> (u32, u32) {
+    if !dark { return (0x8051C7u32, 0xAB579Fu32) }
+    match level {
+        "max" | "xhigh" => (0xCC633Fu32, 0x854C39u32),
+        "high" | "persistent" => (0x4A76D2u32, 0x385587u32),
+        "medium" => (0x7664D1u32, 0x564095u32),
+        _ => (0x8051C7u32, 0x563789u32),
     }
 }
 
@@ -167,6 +248,98 @@ priv fn bt_md_check(mut v: ui.View<BtMsg>, pal: ChPalette, checked: bool) {
                 ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, 8.0), bt_mark_pt(7.0, 11.0), pen)
                 ui.canvas.Ctx.line(mut c, bt_mark_pt(7.0, 11.0), bt_mark_pt(12.0, 5.0), pen)
             })
+        }
+    }
+}
+
+priv struct BtHomeReveal {
+    opacity: f32, mark: f32, word: f32, span: f32, sweep: f32, glow: f32
+}
+
+/// All timings share the pane's first visible frame. The skyline keeps
+/// its own stepped cadence after the light traveling across the dock ends.
+priv fn bt_home_reveal(ms: u64) -> BtHomeReveal {
+    let opacity = bt_rail_out(ms.saturating_sub(100u64), 140)
+    BtHomeReveal {
+        opacity, mark: std.f32.min(1.0, ms.saturating_sub(600u64).to_f32() / 160.0),
+        word: bt_rail_out(ms.saturating_sub(600u64), 600),
+        span: bt_rail_out(ms, 1100),
+        sweep: -0.40 + 1.8 * bt_rail_ease(ms.saturating_sub(500u64), 1800),
+        glow: 1.0 - bt_rail_out(ms.saturating_sub(100u64), 900)
+    }
+}
+
+priv fn bt_home_horizon(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, y: f32, frame: BtHomeReveal) {
+    if frame.span <= 0.0 { return }
+    // Draw behind the input. A transform on the dock would move the
+    // editor's hit targets and caret while the highlight passes it.
+    v.col("horizon", ui.Box.fill()) { mut v =>
+        v.decorative()
+        let p = bt_sky_palette(pal)
+        let stride = w * frame.span / 96.0
+        let start = (w - w * frame.span) * 0.5
+        for i in 0u64..96u64 {
+            let t = (i.to_f32() + 0.5) / 96.0
+            let fade = std.f32.min(1.0, std.f32.min(t, 1.0 - t) * 4.0) * frame.span
+            let shine = std.f32.max(0.0, 1.0 - std.f32.abs(frame.sweep * 0.78 + 0.11 - t) / 0.11)
+            let x = start + i.to_f32() * stride
+            let color = bt_sky_color(p, 0.75 * bt_sky_unit((t - 0.26) / 0.48))
+            for band in 0u64..4u64 {
+                let half: [f32; 4] = [0.5, 2.0, 5.0, 11.0]
+                let strength: [f32; 4] = [0.51, 0.055, 0.025, 0.009]
+                let ink = if band == 0 && shine > 0.45 { ch_tone(pal, 0xFBE1FF, 0x5834A9) } else { color }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(x, y - half[band], stride, 2.0 * half[band]),
+                    fill: ink.with_alpha(std.f32.min(1.0, fade * strength[band] * (1.0 + shine))),
+                    radius: 0.0, pin_x: ui.Pin.Start, pin_y: ui.Pin.Start,
+                })
+            }
+        }
+    }
+}
+
+priv fn bt_home_lockup(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, frame: BtHomeReveal) {
+    let shift = 8.0 * (1.0 - frame.word)
+    v.row("lockup", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .Center, gap: 14.0 - shift, pad: ui.Insets { left: 0.0, right: shift, top: 0.0, bottom: 0.0 } }) { mut v =>
+        let mark = v.style(ui.Style { transition: .Snap, opacity: frame.mark })
+        v.col("pi", ui.Box { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 45.0 }, style: mark }) { mut v =>
+            v.decorative()
+            let p = bt_sky_palette(pal)
+            let seconds = (home.sky_ms % 3_600_000u64).to_f32() / 1000.0
+            let pitch = if home.dot_matrix { 2.4 } else { 3.0 }
+            for row in 0u64..16u64 {
+                for col in 0u64..18u64 {
+                    let x = (col.to_f32() - 8.5) * pitch
+                    let y = (row.to_f32() - 7.5) * pitch
+                    let u = x * 44.0 / 52.0
+                    let d = y * 44.0 / 52.0
+                    let left = std.f32.abs(u + 6.0) <= 3.0
+                    let right = std.f32.abs(u - 6.0) <= 3.0
+                    if std.f32.abs(u) > 18.0 || std.f32.abs(d) > 15.0 || (d > -9.0 && !(right || left && d < 9.0)) { continue }
+                    let tint = bt_sky_color(p, 0.25 * (1.0 + u / 36.0 + d / 30.0))
+                    let dim = if left && d > 3.0 { 0.5 } else { 1.0 }
+                    let line = std.f32.floor(y / 3.0)
+                    let lit = if home.dot_matrix {
+                        bt_sky_noise(std.f32.floor(x / 2.4) * 0.6 + seconds * 3.0, std.f32.floor(y / 2.4) * 0.6) >= 0.45
+                    } else { bt_sky_noise(x / 3.0 - seconds * 5.0 + line * 7.0, line * 1.3) >= 0.42 }
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(26.0 + x - pitch * 0.5, 22.5 + y - pitch * 0.5, pitch, pitch),
+                        fill: p.bg.mix_srgb(tint, dim * (if home.dot_matrix { 0.3 } else { 0.35 })),
+                    })
+                    if lit {
+                        let _ = v.paint_rect(ui.PaintRect {
+                            at: if home.dot_matrix { ui.Rect.new(25.25 + x, 21.75 + y, 1.5, 1.5) }
+                                else { ui.Rect.new(24.5 + x, 21.0 + y, 3.0, 1.65) },
+                            fill: p.bg.mix_srgb(tint, dim), radius: if home.dot_matrix { 0.75 } else { 0.0 },
+                        })
+                    }
+                }
+            }
+        }
+        let word = v.style(ui.Style { transition: .Snap, opacity: frame.word })
+        v.col("name", ui.Box { w: .Hug, h: .Hug, gap: 3.0, style: word }) { mut v =>
+            v.text("omp", "omp", bt_omp_text(mut v, ch_tone(pal, 0xDDD9F0, 0x3B3B3B), 40.0, ui.FACE_SEMIBOLD))
+            v.text("version", "Blood 0.0.26", bt_omp_text(mut v, ch_tone(pal, 0x8D94A3, 0x6D6D6D), 12.0, ui.FACE_REGULAR))
         }
     }
 }

@@ -9,18 +9,84 @@ const PEER_PAGE: str = r#"<!doctype html><meta charset="utf-8"><title>live call<
 async function offer(want) {
   const sound = { echoCancellation: want.echo, noiseSuppression: want.noise, autoGainControl: want.gain };
   let mic = await navigator.mediaDevices.getUserMedia({ audio: sound });
-  const found = await navigator.mediaDevices.enumerateDevices();
-  const named = (kind, name) => found.find((d) => d.kind === kind && (d.deviceId === name || d.label.includes(name)));
-  const input = want.input && named("audioinput", want.input);
-  if (input) {
-    for (const track of mic.getTracks()) track.stop();
-    mic = await navigator.mediaDevices.getUserMedia({ audio: { ...sound, deviceId: { exact: input.deviceId } } });
-  }
-  const speaker = want.output && named("audiooutput", want.output);
+  const fallback = [];
+  const found = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  const named = (kind, name) => {
+    const choices = found.filter(d => d.kind === kind);
+    return choices.find(d => d.deviceId === name) ?? choices.find(d => d.label === name);
+  };
+  const inputName = want.input === "default" ? "" : want.input;
+  const outputName = want.output === "default" ? "" : want.output;
+  const input = inputName && named("audioinput", inputName);
+  if (input && input.deviceId) {
+    // A device may disappear after enumeration. Keep the working track
+    // until its replacement is available and release the old one once.
+    try {
+      const selected = await navigator.mediaDevices.getUserMedia({ audio: { ...sound, deviceId: { exact: input.deviceId } } });
+      for (const track of mic.getTracks()) track.stop();
+      mic = selected;
+    } catch { fallback.push("microphone"); }
+  } else if (inputName) fallback.push("microphone");
+  const speaker = outputName && named("audiooutput", outputName);
   const audio = document.querySelector("audio");
-  if (speaker) await audio.setSinkId(speaker.deviceId);
+  if (speaker && speaker.deviceId && typeof audio.setSinkId === "function") {
+    try { await audio.setSinkId(speaker.deviceId); }
+    catch { fallback.push("speaker"); }
+  } else if (outputName) fallback.push("speaker");
+  window.liveFallback = fallback.join(" and ");
   const pc = (window.pc = new RTCPeerConnection());
   for (const track of mic.getTracks()) pc.addTrack(track, mic);
+  // The worker can mute the call while the picker is awaiting replaceTrack.
+  // Until that promise settles, either track may be the one sending audio.
+  let pendingMic;
+  window.liveMute = muted => {
+    const tracks = pc.getSenders().map(s => s.track).filter(t => t?.kind === "audio");
+    if (!tracks.length) return "missing";
+    for (const track of tracks) track.enabled = !muted;
+    if (pendingMic) pendingMic.enabled = !muted;
+    return "set";
+  };
+  // Keep device identifiers in this call. The dock gets only display
+  // labels, and sends back an index into the active picker's snapshot.
+  let menu;
+  window.liveDevices = async input => {
+    menu = undefined;
+    if (!input && typeof audio.setSinkId !== "function") return "[]";
+    const kind = input ? "audioinput" : "audiooutput";
+    const inventory = await navigator.mediaDevices.enumerateDevices().catch(() => null);
+    if (!inventory) return "[]";
+    const devices = inventory.filter(d => d.kind === kind && d.deviceId && d.deviceId !== "default");
+    const track = pc.getSenders().find(s => s.track?.kind === "audio")?.track;
+    const active = input ? track?.getSettings().deviceId : audio.sinkId;
+    const selected = devices.findIndex(d => d.deviceId === active) + 1;
+    const items = [{ deviceId: "", label: "System default" }, ...devices];
+    menu = { input, items };
+    return JSON.stringify(items.map((d,i) => (i === selected ? "✓  " : "") + (d.label || "Device " + i)));
+  };
+  window.livePick = async (input, index) => {
+    if (!menu || menu.input !== input || !menu.items[index]) return "missing";
+    const { deviceId } = menu.items[index];
+    menu = undefined;
+    if (!input) {
+      await audio.setSinkId(deviceId);
+      return "ok";
+    }
+    const sender = pc.getSenders().find(s => s.track?.kind === "audio");
+    if (!sender) return "missing";
+    const replacement = await navigator.mediaDevices.getUserMedia({
+      audio: deviceId ? { ...sound, deviceId: { exact: deviceId } } : sound
+    });
+    const next = replacement.getAudioTracks()[0];
+    const old = sender.track;
+    next.enabled = old.enabled;
+    pendingMic = next;
+    try { await sender.replaceTrack(next); }
+    catch (error) { next.stop(); throw error; }
+    finally { pendingMic = undefined; }
+    old.stop();
+    mic = replacement;
+    return "ok";
+  };
   pc.createDataChannel("oai-events");
   pc.ontrack = (event) => { audio.srcObject = event.streams[0]; };
   await pc.setLocalDescription(await pc.createOffer());
@@ -35,7 +101,7 @@ async function offer(want) {
 "#
 
 /// What the page gave and the server answered.
-pub struct Peered { pub answer: str, pub call: str }
+pub struct Peered { pub answer: str, pub call: str, pub fallback: str = "" }
 
 /// Starts the page, has the server take its offer, and gives the page the
 /// answer. The browser is the caller's to end; the call lasts while it runs.
@@ -74,6 +140,7 @@ priv fn meet(set: Settings, desk: str, url: str, model: str, key: str, port: str
         if lines.len() >= 2 { at = "ws://127.0.0.1:${lines[0]}${lines[1]}" } else if std.sys.Clock.wall().ns > until { fail Failed { why: "the browser did not start" } } else { std.sys.Clock.sleep(std.time.millis(50)) }
     }
     let c = cdp_open(at)?
+    defer { c.close() }
     let tab = text_at(c.ask("Target.createTarget", "{\"url\":${std.json.encode("file://$page")}}")?, "targetId")
     c.attach(tab)?
     // Until the page's script is there.
@@ -84,24 +151,29 @@ priv fn meet(set: Settings, desk: str, url: str, model: str, key: str, port: str
     let want = "{\"echo\":${set.on_or("live", "echoCancellation", true)},\"noise\":${set.on_or("live", "noiseSuppression", true)},\"gain\":${set.on_or("live", "autoGain", true)},\"input\":${std.json.encode(set.word("", "voice", "input", ""))},\"output\":${std.json.encode(set.word("", "live", "outputDevice", ""))}}"
     let offer = page_says(mut c, "offer($want)")?
     if offer.is_empty() { fail Failed { why: "the browser gave no offer" } }
+    let fallback = page_says(mut c, "window.liveFallback")?
     let got = live_signal(url, model, key, desk, offer)?
     let _ = page_says(mut c, "window.pc.setRemoteDescription({ type: 'answer', sdp: ${std.json.encode(got.0)} }).then(() => 'set')")?
-    c.close()
-    Peered { answer: got.0.clone(), call: got.1.clone() }
+    Peered { answer: got.0.clone(), call: got.1.clone(), fallback }
 }
 
 /// Has the page send silence in place of the microphone, or the sound again.
 pub fn live_peer_mute(desk: str, muted: bool) needs { Machine } fails { Failed } {
+    if live_peer_request(desk, "window.liveMute($muted)")? != "set" {
+        fail Failed { why: "the microphone did not confirm the requested state" }
+    }
+}
+
+fn live_peer_request(desk: str, code: str) -> str needs { Machine } fails { Failed } {
     let lines = std.text.lines(file_text(std.path.join(desk, "live-browser/DevToolsActivePort")) ?? "")
     if lines.len() < 2 { fail Failed { why: "the browser of the call is gone" } }
     let c = cdp_open("ws://127.0.0.1:${lines[0]}${lines[1]}")?
+    defer { c.close() }
     let tabs = dig(c.ask("Target.getTargets", "{}")?, ["targetInfos"])
     for x in parts_of(tabs) {
         if !text_at(x, "url").ends_with("/peer.html") { continue }
         c.attach(text_at(x, "targetId"))?
-        let _ = page_says(mut c, "window.pc.getSenders().forEach((s) => s.track && (s.track.enabled = ${!muted})) ?? 'set'")?
-        c.close()
-        return
+        return page_says(mut c, code)?
     }
     fail Failed { why: "the page of the call is gone" }
 }

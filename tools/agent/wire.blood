@@ -85,7 +85,14 @@ pub layer Person.Wire(kind: Wire, folder: view std.sync.Shared<std.sync.Mutex<st
     fn waiting() -> bool {
         look_in(mail, 0)
         let steered = false
-        std.sync.Shared.with_mutex(mail) { mut m => { for l in m.lines { if !text_at(std.json.Value.parse(l) ?? std.json.Value.Null, "steer").is_empty() { steered = true } } } }
+        // RPC wait-mode steering is delivered by sent() after the batch
+        // without cutting a running tool or skipping the remaining calls.
+        std.sync.Shared.with_mutex(mail) { mut m => {
+            for l in m.lines {
+                let v = std.json.Value.parse(l) ?? std.json.Value.Null
+                if !text_at(v, "steer").is_empty() && text_at(v, "interruptMode") != "wait" { steered = true }
+            }
+        } }
         steered
     }
 }
@@ -126,11 +133,12 @@ priv fn ask_far(kind: Wire, desk: str, q: Ask, mail: std.sync.Shared<std.sync.Mu
     .None
 }
 
-/// Tells the other program that something happened. `kind` is one of text,
+/// Tells the other program that something happened. `kind` is one of user, text,
 /// thought, tool, result and note; `more` are further fields.
 pub fn View.event(v: View, kind: str, text: str, more: str) needs { std.sys.Stdio } fails { Failed } {
     let line = if v.wire is .Lines { "{\"type\":\"$kind\",\"text\":${std.json.encode(text)}$more}" } else {
         let what = match kind {
+            "user" => "\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}",
             "text" => "\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}",
             "thought" => "\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}",
             "tool" => "\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t${v.calls}\",\"title\":${std.json.encode(text)},\"status\":\"in_progress\"$more",
@@ -177,6 +185,7 @@ priv fn lines(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs 
     let asked = std.json.Value.Null
     while true {
         let t = open_talk(next)?
+        defer session_release(t.name, t.lease_fd)
         t.shop.keep_file("lent.json", "[]")?
         v.event("chat", t.name, "")?
         if !(asked is .Null) { v.event("reply", "", ",\"id\":${asked.encode()},\"ok\":true,\"data\":null")? }
@@ -241,7 +250,6 @@ priv fn lines(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs 
         t.memory_closes()
         if to.nowhere() { t.ext_over(v)? }
         let _ = t.end_live()
-        let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
         t.shop.end_jobs()
         for x in t.shop.end_crew() { v.say("not merged: $x; see `checkout diff $x`\n")? }
         let _ = try std.sys.Fs.remove_tree(t.shop.scratch)
@@ -266,8 +274,13 @@ priv fn prompt_of(parts: std.json.Value) -> str {
     out
 }
 
+priv fn editor_release(open: [Talk]) needs { Machine } {
+    for t in open { session_release(t.name, t.lease_fd) }
+}
+
 priv fn editor(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let open: Vec<Talk> = []
+    defer editor_release(open)
     while next_mail(mail) is .Some(m) {
         let id = dig(m, ["id"])
         let p = dig(m, ["params"])
@@ -280,9 +293,54 @@ priv fn editor(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs
     0
 }
 
+/// Local engines save tool messages beside the human transcript. Replay
+/// paired calls only from the matching, uncompacted span. Never replay
+/// hidden prompts, provider metadata or execute a historical call.
+priv fn replay_turn_tools(mut v: View, messages: [str], start: u64, end: u64) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if start == 0 || start >= end || end > messages.len() { return }
+    for i in start..end {
+        let row = std.json.Value.parse(messages[i]) ?? continue
+        if text_at(row, "role") != "assistant" { continue }
+        for call in parts_of(dig(row, ["tool_calls"])) {
+            let id = text_at(call, "id")
+            let f = dig(call, ["function"])
+            let tool = text_at(f, "name")
+            if id.is_empty() || tool.is_empty() { continue }
+            for j in (i + 1)..end {
+                let result = std.json.Value.parse(messages[j]) ?? break
+                if text_at(result, "role") != "tool" { break }
+                if text_at(result, "tool_call_id") != id { continue }
+                v.call(tool, text_at(f, "arguments"))?
+                v.event("result", text_at(result, "content"), "")?
+                break
+            }
+        }
+    }
+}
+
+priv fn acp_sessions(p: std.json.Value) -> str needs { Machine } {
+    let cwd = text_at(p, "cwd")
+    let cursor = text_at(p, "cursor")
+    let rows: Vec<str> = []
+    let files = std.sys.Fs.list(desk_of("")) ?? []
+    let last = ""
+    for k in 0..files.len() {
+        let name = files[files.len() - 1 - k].name.clone()
+        if !name.starts_with("chat-") || (!cursor.is_empty() && name >= cursor) { continue }
+        let item = kept_of(name) ?? continue
+        if !cwd.is_empty() && item.root != cwd { continue }
+        if rows.len() == 50 { return "{\"sessions\":[${std.text.join(rows, ",")}],\"nextCursor\":${std.json.encode(last)}}" }
+        let title = if item.title.is_empty() { name.clone() } else { item.title.clone() }
+        rows.push("{\"sessionId\":${std.json.encode(name)},\"cwd\":${std.json.encode(item.root)},\"title\":${std.json.encode(title)}}")
+        last = name
+    }
+    "{\"sessions\":[${std.text.join(rows, ",")}]}"
+}
+
 priv fn answer_editor(w: Wish, method: str, p: std.json.Value, mut open: Vec<Talk>) -> str needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     match method {
-        "initialize" => { if !(dig(p, ["clientCapabilities", "elicitation", "form"]) is .Null) { Addons.note("acp forms", "1") }; "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true}},\"authMethods\":[]}" },
+        "initialize" => { if !(dig(p, ["clientCapabilities", "elicitation", "form"]) is .Null) { Addons.note("acp forms", "1") }; "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"sessionCapabilities\":{\"list\":{}},\"promptCapabilities\":{\"embeddedContext\":true}},\"authMethods\":[]}" },
+        "session/list" => acp_sessions(p),
         "session/new" | "session/load" => {
             let dir = text_at(p, "cwd")
             let again = if method == "session/load" { text_at(p, "sessionId") } else { "" }
@@ -292,14 +350,28 @@ priv fn answer_editor(w: Wish, method: str, p: std.json.Value, mut open: Vec<Tal
                 std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
                 Failed { why } => fail Failed { why },
             }
+            let added = false
             let name = t.name.clone()
+            let lease = t.lease_fd
+            defer { if !added { session_release(name, lease) } }
             if !again.is_empty() {
                 let v = View { screen: false, wire: .Acp, session: name.clone() }
-                for x in exchanges(name) { v.event("text", "› ${x.asked}\n\n${x.said}\n\n", "")? }
+                let turns = exchanges(name)
+                let era = t.mind.era()
+                for i in 0..turns.len() {
+                    let x = turns[i].clone()
+                    if !x.asked.is_empty() { v.event("user", x.asked, "")? }
+                    if x.era == era {
+                        let end = if i + 1 < turns.len() { turns[i + 1].at } else { t.messages.len() }
+                        replay_turn_tools(mut v, t.messages.view_of(), x.at, end)?
+                    }
+                    if !x.said.is_empty() { v.event("text", x.said, "")? }
+                }
             }
             let v = View { screen: false, wire: .Acp, session: name.clone() }
             t.ext_begin(mut v)?
             open.push(t)
+            added = true
             "{\"sessionId\":${std.json.encode(name)}}"
         },
         "session/prompt" => {

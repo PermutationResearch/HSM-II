@@ -202,7 +202,7 @@ for (const k of ["enter", "esc", "tab", "up", "down", "ctrl-c"]) { const b = doc
 // The phone app: text shared to it is typed, and the screen can be shared out.
 globalThis.hsmShared = (t) => draw().then(() => type(t));
 if (globalThis.HsmApp) { const b = document.createElement("button"); b.textContent = "share"; b.onclick = () => HsmApp.share(screen.textContent); document.getElementById("more").append(b); }
-(linked ? play(linked) : Promise.resolve()).then(draw); setInterval(draw, 700);
+(linked ? play(linked) : Promise.resolve()).then(draw); setInterval(() => document.hidden || draw(), 700);
 </script>
 "##
 

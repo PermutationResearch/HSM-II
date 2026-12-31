@@ -1,0 +1,71 @@
+namespace agent
+
+test "native catalog keeps imported display metadata and local recency without routing an OMP-only account" {
+    let imported = std.json.Value.parse(r#"{
+        "providers":[{"id":"studio","accounts":1},{"id":"openai-codex","accounts":1},{"id":"lm-studio","local":true}],
+        "models":[{"id":"studio/team/fast","name":"Fast","contextWindow":32000,"thinking":["low","high"]},
+                  {"id":"openai-codex/gpt-6-luna"},{"id":"lm-studio/small"}],
+        "recent":["openai-codex/gpt-6-luna","gone/old","studio/team/fast"]
+    }"#) ?? std.json.Value.Null
+    let rows = omp_import_models(imported, "", "studio/team/fast", [], [])
+    omp_native_routes(mut rows, ["studio", "lmstudio"], .Null)
+    omp_add_model(mut rows, "studio/team/fast", "", "Configured", .Null)
+    omp_add_model(mut rows, "local/extra", "", "Configured", .Null)
+    let ranked = omp_rank(rows, ["studio/team/fast"], imported)
+    assert ranked.len() == 4
+    assert ranked[0].available && ranked[0].recent && ranked[0].detail == "Current"
+    assert ranked[0].title == "Fast" && ranked[0].size == "32k" && ranked[0].value == "studio/team/fast"
+    assert ranked[1].recent && !ranked[1].available && ranked[1].detail.starts_with("Disabled ·")
+    assert ranked[2].available && ranked[2].value == "lm-studio/small" && !ranked[2].recent
+    assert ranked[3].available && ranked[3].value == "local/extra"
+    assert omp_frontier_scope(ranked, omp_scope(ranked, "high")) == "|v1L!"
+    assert omp_next_effort(dig(imported, ["models"]), ranked[0].value, "high") == "low"
+    assert omp_imported_provider(imported, "openai-codex") && !omp_imported_provider(imported, "team")
+}
+
+test "native imported model with an explicit alias is selectable without installing an OMP credential" {
+    let rows: Vec<OmpRow> = [OmpRow { label: "other/demo", value: "other/demo", detail: "Configured", provider: "other" }]
+    let aliases = std.json.Value.parse(r#"{"other/demo":"local/fast"}"#) ?? std.json.Value.Null
+    omp_native_routes(mut rows, [], aliases)
+    assert rows[0].available
+}
+
+test "native model shortcuts preserve role order and skip disabled or stale routes" {
+    let available: Vec<str> = ["studio/b", "studio/a", "studio/c"]
+    let order = omp_cycle_models(["studio/a", "gone/old", "studio/b"], available)
+    assert order.len() == 2 && order[0] == "studio/a" && order[1] == "studio/b"
+    assert omp_cycle_models(["gone/old"], available).len() == 3
+    assert omp_cycle_models(["gone/old"], []).is_empty()
+}
+
+test "MiniMax is sent to Frontier even outside the visible model page" {
+    let models = std.json.Value.parse(r#"{"providers":[{"id":"refuseless","accounts":1}],"models":[{"id":"refuseless/minimax-m3.1-flash"}]}"#) ?? std.json.Value.Null
+    let rows = omp_import_models(models, "", "", [], [])
+    assert omp_frontier_scope(rows, omp_scope(rows, "")) == "|v1M!"
+}
+
+test "native catalog includes assigned models after usage, without duplicates or re-enabling routes" {
+    let rows: Vec<OmpRow> = [
+        OmpRow { label: "a/base", value: "a/base", detail: "Current", roles: ["default"] },
+        OmpRow { label: "b/other", value: "b/other", detail: "Configured" },
+        OmpRow { label: "b/advice", value: "b/advice", detail: "Disabled", available: false },
+    ]
+    omp_suggest(mut rows, "default", "b/other")
+    omp_suggest(mut rows, "advisor", "b/advice")
+    let ranked = omp_rank(rows, ["a/base"], .Null)
+    assert ranked.len() == 3 && ranked[0].value == "a/base" && ranked[1].value == "b/advice"
+    assert ranked[1].recent && !ranked[1].available && !ranked[2].recent
+    assert omp_matches(ranked, "@advisor").len() == 1
+    assert omp_frame("model", ranked, "", [0, 1, 2], 0, 0, 3, 100).contains("Roles: default|~advisor|")
+}
+
+test "frontier metadata sends measured peers and excludes unscored Codex Astra" {
+    let rows: Vec<OmpRow> = []
+    for id in ["gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-5.6-luna", "gpt-6.3-astra"] {
+        omp_add_model(mut rows, "openai-codex/$id", "", "Configured", .Null)
+    }
+    omp_add_model(mut rows, "deepseek/deepseek-v4-pro", "", "Configured", .Null)
+    let rail = omp_scope(rows, "")
+    assert rail.providers[0] == "deepseek" && rail.providers[1] == "openai-codex"
+    assert omp_frontier_scope(rows, rail) == "|v1BCEGUP!"
+}

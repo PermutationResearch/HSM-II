@@ -1,0 +1,506 @@
+namespace bterm
+
+priv fn bt_settings_cycle(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, label: str, current: str, options: Vec<str>) {
+    if options.len() < 2 { return }
+    let at = 0u64
+    for i in 0u64..options.len() { if options[i] == current { at = i } }
+    let next = options[(at + 1) % options.len()].clone()
+    ch_settings_cycle(mut v, key, pal, label, options[at], next, .SetPreference(key.clone(), next.clone(), true))
+}
+
+priv fn bt_settings_segments(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, title: str, current: str, choices: Vec<(str, str)>) {
+    v.row(key, ch_row_box()) { mut v =>
+        ch_row_labels(mut v, pal, title, "")
+        for (name, label) in choices {
+            let selected = name == current
+            let style = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+            let width: f32 = if label.len() > 7u64 { 84.0 } else { 62.0 }
+            v.button_box(name, label, .Fixed { pt: width }, .Fixed { pt: 28.0 }, style, .SetPreference(key.clone(), name.clone(), true))
+            v.describe(ch_selection(selected), "$title · $label")
+        }
+    }
+}
+
+priv fn bt_settings_link(mut v: ui.View<BtMsg>, pal: ChPalette, name: str, title: str, icon: str) {
+    if bt_do_named(name) is .Some(action) {
+        ch_config_action(mut v, pal, title, icon, .SettingsAction(action), false)
+    }
+}
+
+priv fn bt_settings_field(mut v: ui.View<BtMsg>, pal: ChPalette, m: BtWinModel, key: str, title: str, value: str, empty: str) {
+    let editing = m.settings_edit == key
+    let text = if editing {
+        if m.settings_value.is_empty() { "Type a value ▏" } else { "${ch_sanitize_long_middle(m.settings_value, 44)}▏" }
+    } else if value.is_empty() { empty.clone() }
+    else if key == "voice_record" || key == "voice_transcribe" { "Configured" } else { ch_sanitize_long_middle(value, 44) }
+    v.row(key, ch_row_box(text)) { mut v =>
+        ch_row_labels(mut v, pal, title, text)
+        if editing {
+            v.text("hint", "Enter saves · Esc cancels", ch_text_style(mut v, ch_quiet(pal), 11.0, ui.FACE_REGULAR))
+        } else {
+            let style = ch_segment_style(mut v, pal, .Idle)
+            v.button_box("edit", "Edit", .Fixed { pt: 50.0 }, .Fixed { pt: 28.0 }, style, .SettingsEdit(key.clone()))
+            v.describe(0u8, "Edit $title")
+            if !value.is_empty() && !(key == "db_rows" && value == "500") {
+                v.button_box("reset", "Reset", .Fixed { pt: 54.0 }, .Fixed { pt: 28.0 }, style, bt_tool_message(key, if key == "db_rows" { "500" } else { "" }))
+                v.describe(0u8, "Reset $title")
+            }
+        }
+    }
+}
+
+priv fn bt_settings_windows(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    bt_display_options(m, pal, mut v)
+    bt_settings_layout(m, pal, mut v)
+    v.col("tabs", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Tabs and panes")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_settings_segments(mut v, pal, "tabs", "Tab position", if m.cfg.tabs == "side" { "side" } else { "top" }, [("top", "Top"), ("side", "Side")])
+            if m.cfg.tabs == "side" {
+                bt_pref_toggle(mut v, pal, "side_hidden", "Hide side tabs", m.cfg.side_hidden)
+                bt_pref_toggle(mut v, pal, "side_auto_hide", "Automatically hide sidebar", m.cfg.side_auto_hide)
+                bt_pref_toggle(mut v, pal, "side_numbers", "Number tabs across sessions", m.cfg.side_numbers)
+                bt_pref_toggle(mut v, pal, "agent_activity", "Show agent activity", m.cfg.agent_activity)
+            }
+            bt_pref_pair(mut v, pal, "pane_headers", "Pane headers", if m.cfg.pane_headers { "true" } else { "false" },
+                "Never", "false", "When split", "true", false)
+            bt_pref_toggle(mut v, pal, "widget_bar", "Show widget bar", m.cfg.widget_bar)
+        }
+    }
+    v.col("background", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Background")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_settings_field(mut v, pal, m, "background_image", "Source", m.cfg.background_image, "Image, GIF, video or folder")
+            if !m.cfg.background_image.is_empty() {
+                let opacity = m.cfg.background_image_opacity
+                let lower = bt_fmt_f32_toml(std.num.max(0.02f32, opacity - 0.05f32))
+                let higher = bt_fmt_f32_toml(std.num.min(0.9f32, opacity + 0.05f32))
+                ch_settings_stepper(mut v, "image_opacity", pal, "Image opacity", ch_fmt_pct(opacity),
+                    .SetPreference("background_image_opacity", lower, false), .SetPreference("background_image_opacity", higher, false))
+                let delay = m.cfg.background_slideshow
+                let sooner = bt_fmt_f32_toml(std.num.max(1.0f32, delay - 1.0f32))
+                let later = bt_fmt_f32_toml(std.num.min(86400.0f32, delay + 1.0f32))
+                let seconds = bt_fmt_f32_toml(delay)
+                ch_settings_stepper(mut v, "slideshow", pal, "Slideshow interval", "$seconds s",
+                    .SetPreference("background_slideshow", sooner, false), .SetPreference("background_slideshow", later, false), "For folders with multiple images")
+            }
+        }
+    }
+    if m.cfg.widget_bar {
+        v.col("widgets", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "Widget bar")
+            v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+                // bt_refresh_widgets treats an empty list as the default set.
+                let current = if m.cfg.widgets.trim().is_empty() { "dir branch cpu memory clock usage" } else { m.cfg.widgets.clone() }
+                for (name, title) in [("dir", "Directory"), ("branch", "Git branch"), ("cpu", "CPU"), ("memory", "Memory"), ("load", "System load"), ("clock", "Clock"), ("usage", "Agent usage")] {
+                    let next: Vec<str> = []
+                    let selected = false
+                    for key in std.text.split(current, " ") {
+                        if key == name { selected = true } else if !key.is_empty() { next.push(key.clone()) }
+                    }
+                    if !selected { next.push(name.clone()) }
+                    if next.is_empty() {
+                        v.row(name, ch_row_box()) { mut v => ch_row_labels(mut v, pal, title, "Choose another widget or hide the bar") }
+                    } else {
+                        ch_settings_toggle(mut v, name, pal, title, selected, .SetPreference("widgets", std.text.join(next, " "), true))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn bt_settings_files(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    let prefs = m.tool_prefs.look
+    if !m.tool_prefs.error.is_empty() {
+        v.col("tools_error", ui.Box.col(0.0)) { mut v => ch_settings_error(mut v, pal, m.tool_prefs.error) }
+    }
+    v.col("files_pane", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Files pane")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_tool_toggle(mut v, pal, "show_hidden", "Show hidden files", prefs.show_hidden)
+        }
+    }
+    v.col("reading", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Reading")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            v.row("markdown", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "Markdown opens as", "")
+                for (title, rendered) in [("Rendered", true), ("Source", false)] {
+                    let selected = rendered == prefs.markdown_rendered
+                    let style = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    v.button_box(title, title, .Fixed { pt: 78.0 }, .Fixed { pt: 28.0 }, style, .SettingsAux("markdown_rendered", if rendered { "true" } else { "false" }))
+                    v.describe(ch_selection(selected), title)
+                }
+            }
+            ch_inset_divider(mut v, "before_lines", pal)
+            v.row("numbers", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "Line numbers", "")
+                for title in ["Off", "Absolute", "Relative", "Hybrid"] {
+                    let name = std.text.lower(title)
+                    let selected = name == prefs.line_numbers
+                    let style = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    v.button_box(name, title, .Fixed { pt: if m.win_w < 700.0 { 49.0 } else { 70.0 } }, .Fixed { pt: 28.0 }, style, .SettingsAux("line_numbers", name.clone()))
+                    v.describe(ch_selection(selected), title)
+                }
+            }
+            ch_inset_divider(mut v, "before_code", pal)
+            bt_tool_toggle(mut v, pal, "wrap_code", "Wrap code", prefs.wrap_code)
+            ch_inset_divider(mut v, "before_text", pal)
+            bt_tool_toggle(mut v, pal, "wrap_text", "Wrap text", prefs.wrap_text)
+        }
+        v.text_box("hint", "Applies to new Look panes and newly opened editor buffers.", .Fill, .Hug,
+            ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+    }
+    v.col("saving", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Saving")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_tool_toggle(mut v, pal, "editor_auto", "Auto-save after a delay", m.tool_prefs.editor_auto)
+            ch_inset_divider(mut v, "before_lsp", pal)
+            bt_tool_toggle(mut v, pal, "editor_lsp", "Enable Language Servers", prefs.editor_lsp)
+        }
+        v.text_box("note", "New editors can save changes after a half-second pause. Language servers run local programs.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+    }
+    v.col("files", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "File links")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_settings_segments(mut v, pal, "file_links", "Open paths in", m.cfg.file_links, [("open", "Default"), ("editor", "Editor"), ("reveal", "Reveal")])
+            bt_pref_toggle(mut v, pal, "glimpse", "Preview files before opening", m.cfg.glimpse)
+        }
+        ch_config_action(mut v, pal, "Browse files", "folder", .SettingsAction(.ShowFiles), false)
+        bt_settings_link(mut v, pal, "open_file", "Open file by name…", "doc.text.magnifyingglass")
+        bt_settings_link(mut v, pal, "open_syntaxes_folder", "Open syntaxes folder", "folder")
+    }
+}
+
+priv fn bt_settings_scrolling(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    v.col("scroll", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Scrolling")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            let speed = m.cfg.scroll_speed
+            let less = std.num.max(1u64, speed.saturating_sub(1u64))
+            let more = std.num.min(10u64, speed + 1)
+            let percent = speed * 100u64
+            bt_pref_toggle(mut v, pal, "smooth_scroll", "Smooth scrolling", m.cfg.smooth_scroll)
+            ch_inset_divider(mut v, "before_scrollbar", pal)
+            bt_settings_segments(mut v, pal, "scrollbar", "Scrollbar", m.cfg.scrollbar, [("auto", "Automatic"), ("always", "Always"), ("never", "Never")])
+            ch_inset_divider(mut v, "before_speed", pal)
+            ch_settings_stepper(mut v, "speed", pal, "Scroll speed", "$percent%", .SetPreference("scroll_speed", "$less", false), .SetPreference("scroll_speed", "$more", false))
+            ch_inset_divider(mut v, "before_keep", pal)
+            let lines = m.cfg.keep_lines
+            let fewer = lines.saturating_sub(500u64)
+            let additional = std.num.min(100000u64, lines + 500u64)
+            ch_settings_stepper(mut v, "keep_lines", pal, "Saved scrollback", if lines == 0 { "Off" } else { "$lines" },
+                .SetPreference("keep_lines", "$fewer", false), .SetPreference("keep_lines", "$additional", false), "Lines saved to disk per pane")
+        }
+    }
+    v.col("output", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Prompt and output")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_pref_toggle(mut v, pal, "command_lenses", "Native command output", m.cfg.command_lenses)
+            bt_pref_toggle(mut v, pal, "command_blocks", "Command blocks", m.cfg.command_blocks)
+            let fold = m.cfg.fold_output
+            let back = fold.saturating_sub(10u64)
+            let next = fold + 10
+            ch_settings_stepper(mut v, "fold", pal, "Fold output longer than", if fold == 0 { "Off" } else { "$fold lines" },
+                .SetPreference("fold_output", "$back", false), .SetPreference("fold_output", "$next", false))
+            if fold > 0 {
+                ch_config_action(mut v, pal, "Never fold output", "chevron.down", .SetPreference("fold_output", "0", false), false)
+            }
+            bt_pref_toggle(mut v, pal, "native_completion", "Native completion", m.cfg.native_completion)
+        }
+    }
+    bt_settings_prompt(m, pal, mut v)
+    v.col("alerts_paste", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Notifications and paste")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_pref_toggle(mut v, pal, "program_notifications", "Program notifications", m.cfg.program_notifications)
+            bt_pref_toggle(mut v, pal, "sanitize_control_codes", "Sanitize control codes", m.cfg.sanitize_control_codes)
+            bt_pref_toggle(mut v, pal, "confirm_large_pastes", "Confirm large pastes", m.cfg.confirm_large_pastes)
+            bt_pref_toggle(mut v, pal, "quote_urls", "Quote URLs at the prompt", m.cfg.quote_urls)
+            bt_settings_segments(mut v, pal, "hidden_links", "Hidden link destinations", m.cfg.hidden_links, [("open", "Open"), ("ask", "Ask"), ("ignore", "Ignore")])
+        }
+        v.text_box("hint", "Large pastes exceed 16 KB. Control codes can be shown as visible characters. Risky terminal pastes still need confirmation.", .Fill, .Hug,
+            ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+    }
+}
+
+/// Preserve every unrelated lens, including those added by plugins or a newer version.
+priv fn bt_lens_preference(disabled: str, name: str) -> (bool, str) {
+    let on = true
+    let next: Vec<str> = []
+    for key in std.text.split_whitespace(disabled.replace(",", " ")) {
+        if key == name { on = false } else { next.push(key.clone()) }
+    }
+    if on { next.push(name.clone()) }
+    (on, std.text.join(next, ","))
+}
+
+priv fn bt_git_lenses(mut v: ui.View<BtMsg>, pal: ChPalette, disabled: str) {
+    for (name, label) in [("git.status", "Git status"), ("git.log", "Git log")] {
+        let (on, next) = bt_lens_preference(disabled, name)
+        ch_settings_toggle(mut v, name, pal, label, on, .SetPreference("lenses_disabled", next, true))
+    }
+}
+
+priv fn bt_settings_commands(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    v.col("lenses", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Command views")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_pref_toggle(mut v, pal, "command_lenses", "Native command output", m.cfg.command_lenses)
+            if m.cfg.command_lenses {
+                bt_git_lenses(mut v, pal, m.cfg.lenses_disabled)
+                for (name, label) in [("du", "Disk usage"), ("ls", "Long file lists"), ("docker.ps", "Docker containers"), ("cargo.build", "Cargo builds"), ("cargo.test", "Cargo tests"), ("npm.ls", "Package lists"), ("pytest", "Python tests"), ("kubectl", "Kubernetes resources"), ("ps", "Processes")] {
+                    let (on, next) = bt_lens_preference(bt_cargo_lens_keys(m.cfg.lenses_disabled), name)
+                    ch_settings_toggle(mut v, name, pal, label, on, .SetPreference("lenses_disabled", next, true))
+                }
+            }
+        }
+    }
+}
+
+priv fn bt_settings_carly(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    bt_carly_agent(m, pal, mut v)
+    v.col("dictation", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Dictation commands")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_settings_field(mut v, pal, m, "voice_record", "Record audio", m.cfg.voice_record, "System recorder")
+            bt_settings_field(mut v, pal, m, "voice_transcribe", "Transcribe audio", m.cfg.voice_transcribe, "Off")
+        }
+        v.text_box("help", "Local commands receive the recording path as $1. The transcriber prints the text.", .Fill, .Hug,
+            ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+        if bt_do_named("assistant_tasks") is .Some(action) {
+            ch_config_action(mut v, pal, "Tasks and memory", "list.bullet", .SettingsAction(action), false)
+        }
+    }
+}
+
+priv fn bt_settings_git(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    let prefs = m.tool_prefs.look
+    if !m.tool_prefs.error.is_empty() {
+        v.col("tools_error", ui.Box.col(0.0)) { mut v => ch_settings_error(mut v, pal, m.tool_prefs.error) }
+    }
+    v.col("git", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Fetching")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_pref_toggle(mut v, pal, "auto_fetch", "Auto-fetch", m.cfg.auto_fetch)
+            bt_tool_toggle(mut v, pal, "git_prune", "Prune on fetch", prefs.git_prune)
+            bt_tool_toggle(mut v, pal, "git_ff", "Fast-forward the default branch", prefs.git_ff)
+        }
+    }
+    v.col("history", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "History")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_settings_field(mut v, pal, m, "git_commits", "Commits loaded first", "${prefs.git_commits}", "200")
+            ch_inset_divider(mut v, "before_columns", pal)
+            bt_tool_toggle(mut v, pal, "git_author", "Author", prefs.git_author)
+            bt_tool_toggle(mut v, pal, "git_date", "Date", prefs.git_date)
+            bt_tool_toggle(mut v, pal, "git_sha", "SHA", prefs.git_sha)
+        }
+        ch_config_action(mut v, pal, "Open changes", "arrow.triangle.branch", .SettingsAction(.ShowChanges), false)
+    }
+    v.col("views", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Command views")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_pref_toggle(mut v, pal, "command_lenses", "Native command output", m.cfg.command_lenses)
+            if m.cfg.command_lenses { bt_git_lenses(mut v, pal, m.cfg.lenses_disabled) }
+        }
+    }
+}
+
+priv fn bt_settings_plugins(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    v.col("plugins", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Plugins")
+        if !m.tool_prefs.error.is_empty() { ch_settings_error(mut v, pal, m.tool_prefs.error) }
+        v.col("controls", ch_group_box(mut v, pal)) { mut v =>
+            bt_tool_toggle(mut v, pal, "plugins_enabled", "Load plugins", m.tool_prefs.plugins_enabled)
+            bt_settings_field(mut v, pal, m, "install_plugin", "Plugin to install", "", "Absolute path to a local folder")
+        }
+        v.text_box("note", "Press Enter to install. Plugins can run commands with your permissions. Only install trusted folders.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+        v.row("tools", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ch_config_action(mut v, pal, "Reload", "arrow.clockwise", .SettingsAux("", ""), false)
+            bt_settings_link(mut v, pal, "open_plugins_folder", "Open plugins folder", "folder")
+        }
+        if m.tool_prefs.plugins.is_empty() {
+            v.text("empty", "No plugins installed", ch_text_style(mut v, ch_quiet(pal), 13.0, ui.FACE_REGULAR))
+        } else {
+            v.col("manifests", ch_group_box(mut v, pal)) { mut v =>
+                for i in 0u64..m.tool_prefs.plugins.len() {
+                    let item = m.tool_prefs.plugins[i]
+                    v.row_ix(i, ch_row_box(item.1)) { mut v =>
+                        ch_row_labels(mut v, pal, ch_sanitize_long_middle(item.0, 52), item.1)
+                    }
+                }
+            }
+        }
+        if bt_do_named("plugins") is .Some(action) {
+            ch_config_action(mut v, pal, "Browse plugin commands", "puzzlepiece.extension", .SettingsAction(action), false)
+        }
+    }
+}
+
+priv fn bt_session_counts(sessions: u64, tabs: u64, panes: u64) -> str {
+    let a = if sessions == 1 { "1 session" } else { "$sessions sessions" }
+    let b = if tabs == 1 { "1 tab" } else { "$tabs tabs" }
+    let c = if panes == 1 { "1 block" } else { "$panes blocks" }
+    "$a · $b · $c"
+}
+
+priv fn bt_settings_sessions(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    v.col("daemon", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Daemon")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            if std.os.target() is .MacOs {
+                if m.tool_prefs.login_enabled is .Some(on) && bt_do_named("start_at_login") is .Some(action) {
+                    ch_settings_toggle(mut v, "login", pal, "Start at login", on, .SettingsAction(action))
+                }
+                bt_pref_toggle(mut v, pal, "menu_bar", "Show in the menu bar", m.cfg.menu_bar)
+            }
+            if !m.tool_prefs.socket_path.is_empty() {
+                let path = ch_sanitize_long_middle(m.tool_prefs.socket_path, if m.win_w < 700.0 { 26u64 } else { 56u64 })
+                v.row("socket", ch_row_box(path)) { mut v =>
+                    ch_row_labels(mut v, pal, "Socket", path)
+                    let style = ch_segment_style(mut v, pal, .Idle)
+                    v.button_box("copy", "Copy", .Fixed { pt: 58.0 }, .Fixed { pt: 28.0 }, style, .SettingsAux("copy_socket", ""))
+                    v.describe(0u8, "Copy Socket")
+                }
+            }
+        }
+    }
+    v.col("sessions", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "This window")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            let summary = bt_session_counts(m.tool_prefs.session_count, m.ws.tabs.len(), m.panes.len())
+            v.row("summary", ch_row_box(summary)) { mut v =>
+                ch_row_labels(mut v, pal, "Sessions", summary)
+                if bt_do_named("switch_session") is .Some(action) {
+                    let style = ch_segment_style(mut v, pal, .Idle)
+                    v.button_box("switch", "Switch session…", .Fixed { pt: 125.0 }, .Fixed { pt: 28.0 }, style, .SettingsAction(action))
+                    v.describe(0u8, "Switch session…")
+                }
+            }
+            bt_close_choices(mut v, pal, m.cfg)
+            ch_settings_toggle(mut v, "lock", pal, "Lock this session", m.locked, .Toolbar(.LockSession))
+        }
+        ch_config_action(mut v, pal, "New session", "plus", .SettingsAction(.NewSession), false)
+        bt_settings_link(mut v, pal, "find_pane", "Find pane in all sessions…", "magnifyingglass")
+        bt_settings_link(mut v, pal, "parked_cards", "Parked panes", "rectangle.stack")
+        bt_settings_link(mut v, pal, "session_note", "Session note", "note.text")
+    }
+}
+
+
+/// Native prompts consume the ordered names written by bt_write_prompt. Keep
+/// unknown names in place when editing files from a newer shell integration.
+priv const BT_PROMPT_PARTS: [(str, str); 6] = [
+    ("dir", "Directory"), ("git", "Git status"), ("host", "SSH host"),
+    ("time", "Time"), ("status", "Exit status"), ("duration", "Command duration"),
+]
+
+priv fn bt_prompt_part_title(name: str) -> str {
+    for (key, title) in BT_PROMPT_PARTS { if key == name { return title.clone() } }
+    ch_sanitize_long_middle(name, 26)
+}
+
+priv fn bt_prompt_parts(raw: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in std.text.split(raw, ",") { if !part.is_empty() { parts.push(part.clone()) } }
+    parts
+}
+
+priv fn bt_prompt_part_edit(raw: str, index: u64, dir: i32) -> str {
+    let parts = bt_prompt_parts(raw)
+    if index >= parts.len() { return raw.clone() }
+    if dir == 0 {
+        let _ = parts.try_remove(index)
+    } else {
+        if (dir < 0 && index == 0) || (dir > 0 && index + 1 >= parts.len()) { return raw.clone() }
+        let dest = if dir < 0 { index - 1 } else { index + 1 }
+        let other = parts[dest].clone()
+        parts[dest] = parts[index].clone()
+        parts[index] = other
+    }
+    std.text.join(parts, ",")
+}
+
+priv fn bt_settings_prompt(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    let raw = m.cfg.prompt_segments
+    let parts = bt_prompt_parts(raw)
+    v.col("prompt", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Prompt")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_pref_toggle(mut v, pal, "native_prompt", "Native prompt", m.cfg.native_prompt)
+            bt_display_prompt_preview(m, pal, mut v)
+            v.row("fill", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "Fill", "")
+                for (name, label) in [("blocks", "Blocks"), ("lean", "Text")] {
+                    let selected = name == m.cfg.prompt_style
+                    let style = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    v.button_box(name, label, .Fixed { pt: 62.0 }, .Fixed { pt: 28.0 }, style, .SetPreference("prompt_style", name.clone(), true))
+                    v.describe(ch_selection(selected), label)
+                }
+            }
+            for i in 0u64..parts.len() {
+                let title = bt_prompt_part_title(parts[i])
+                v.row_ix(i, ch_row_box()) { mut v =>
+                    ch_row_labels(mut v, pal, title, "")
+                    for (dir, button, action) in [(-1i32, "↑", "Move up"), (1i32, "↓", "Move down"), (0i32, "×", "Remove")] {
+                        if (dir < 0 && i == 0) || (dir > 0 && i + 1 == parts.len()) { continue }
+                        let style = ch_segment_style(mut v, pal, .Idle)
+                        let next = bt_prompt_part_edit(raw, i, dir)
+                        v.button_box(action, button, .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, style, .SetPreference("prompt_segments", next, true))
+                        v.describe(0u8, "$action $title")
+                    }
+                }
+            }
+        }
+        v.text_box("hint", "Applies at the next integrated shell prompt. Duration requires zsh or fish.", .Fill, .Hug,
+            ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+    }
+    let missing = false
+    for (name, _) in BT_PROMPT_PARTS { if !parts.contains(name) { missing = true } }
+    if missing {
+        v.col("segments", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "Segments to add")
+            v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+                for (name, title) in BT_PROMPT_PARTS {
+                    if parts.contains(name) { continue }
+                    let next = if parts.is_empty() { name.clone() } else { "$raw,$name" }
+                    v.row(name, ch_row_box()) { mut v =>
+                        ch_row_labels(mut v, pal, title, "")
+                        let style = ch_segment_style(mut v, pal, .Idle)
+                        v.button_box("add", "+", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, style, .SetPreference("prompt_segments", next.clone(), true))
+                        v.describe(0u8, "Add $title")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn bt_settings_layout(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    v.col("interface", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Interface style")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            v.row("layout", ui.Box { min_h: 44.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
+                for title in ["Rail", "Float", "Tiles", "Studio", "Dock"] {
+                    let name = std.text.lower(title)
+                    let .Some(action) = bt_do_named("layout:$name") else { continue }
+                    let selected = name == m.cfg.interface_layout
+                    let style = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    v.button_box(name, title, .Fill, .Fixed { pt: 28.0 }, style, .Toolbar(action))
+                    v.describe(ch_selection(selected), title)
+                }
+            }
+            ch_inset_divider(mut v, "gap_line", pal)
+            let gap = bt_gap(m.cfg)
+            let less = bt_fmt_f32_toml(std.num.max(0.0f32, gap - 1.0f32))
+            let more = bt_fmt_f32_toml(std.num.min(32.0f32, gap + 1.0f32))
+            ch_settings_stepper(mut v, "gap", pal, "Pane gap", ch_fmt_pt(gap), .SetPreference("pane_gap", less, false), .SetPreference("pane_gap", more, false))
+            bt_pref_toggle(mut v, pal, "tmux_status", "tmux status line", m.cfg.tmux_status)
+        }
+        ch_config_action(mut v, pal, "Balance splits", "rectangle.split.2x1", .SettingsAction(.EqualizeSplits), false)
+        v.text_box("help", "A layout sets tab position, gap, pane headers and the widget bar.", .Fill, .Hug,
+            ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+    }
+}

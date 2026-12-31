@@ -294,8 +294,16 @@ priv fn bt_web_ctl(mut app: BtApp, win_id: u64, mut words: Vec<str>, cwd: str, m
             if words.len() != 1u64 { return .Err("browser export-canvas FILE") }
             let file = if one.starts_with("/") { one.clone() } else { std.path.join(cwd, one) }
             let text = bt_canvas_board(file)?
-            let board = std.json.decode<BtBoard>(text) ?? return .Err("invalid shapes")
-            .Ok("${bt_canvas_export(board)}\n")
+            .Ok("$text\n")
+        },
+        "refresh-canvas" => {
+            if words.len() != 1 || !one.starts_with("/") { return .Err("expected absolute board path") }
+            for b in app.extra.web.saved.browsers {
+                if b.canvas != one { continue }
+                let _ = bt_canvas_page(app.extra.dir, one, b.view)?
+                web.tell(b.view, "reload")
+            }
+            .Ok("")
         },
         "draw" => {
             if words.len() < 5u64 { return .Err("browser draw FILE rect|ellipse|arrow|text X Y [W H | WORDS]") }

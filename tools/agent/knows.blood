@@ -385,7 +385,7 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 
 /// Settings from files. The project's may not decide what we may reach, whom we
 /// talk to, or what runs without asking: anyone can write a project.
-pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
+pub struct Settings { priv chat_window: bool = false, priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
 
 priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"inline_tool_descriptors\":\"auto\"},\"ttsr\":{\"builtin_rules\":true},\"features\":{\"unexpected_stop_detection\":\"mechanical\"},\"hindsight\":{\"auto_seed\":true},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"speculative_launch\":true,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true,\"method_order\":[\"remote\",\"snapcompact\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"]},\"recap\":{\"enabled\":true},\"stt\":{\"enabled\":false},\"images\":{\"describeForTextModels\":true},\"worktree\":{\"clone\":true},\"tui\":{\"codeFrame\":false,\"titleSpinner\":\"centered\",\"reactions\":true,\"wheelLines\":0,\"resizeScrollback\":\"rebuild\"},\"statusLine\":{\"compactThinkingLevel\":true,\"contextLine\":\"embedded\"},\"title\":{\"icons\":\"nf+emoji\",\"generator\":\"fork\"},\"browser\":{\"cmux\":true},\"advisor\":{\"sync_backlog\":\"off\"},\"computer\":{\"max_width\":3840,\"max_height\":2400},\"composer\":{\"predictions\":true,\"shape\":\"band\"},\"archive\":{\"enabled\":true},\"async\":{\"widgets\":true}}"
 
@@ -404,7 +404,7 @@ pub fn settings(root: str, profile: str) -> Settings needs { std.sys.Fs, std.sys
     let path = std.path.join(ours, "profiles/$name.json")
     if !name.is_empty() && !(std.sys.Fs.exists(path) ?? false) { fail Failed { why: "there is no profile $name: $path" } }
     let given = std.json.Value.parse(std.sys.Env.var("AGENT_OVERLAY") ?? "") ?? std.json.Value.Null
-    Settings { run: given, own: with_folder_roles(settings_file(std.path.join(ours, "config.json"))?, root), profile: if name.is_empty() { .Null } else { settings_file(path)? }, project: settings_file(std.path.join(root, ".agent/config.json"))? }
+    Settings { chat_window: std.sys.Env.var("BTERM_CHAT_WINDOW") == .Some("1"), run: given, own: with_folder_roles(settings_file(std.path.join(ours, "config.json"))?, root), profile: if name.is_empty() { .Null } else { settings_file(path)? }, project: if isolated_project() { .Null } else { settings_file(std.path.join(root, ".agent/config.json"))? } }
 }
 
 /// The models a person gave roles to for one folder, over those for all. They
@@ -480,6 +480,11 @@ priv fn Settings.stored(s: Settings, part: str, key: str) -> Option<std.json.Val
     if setting_in(s.profile, part, key) is .Some(v) { return .Some(v.clone()) }
     if one_of(PROJECT_MAY, key) && setting_in(s.project, part, key) is .Some(v) { return .Some(v.clone()) }
     if setting_in(s.own, part, key) is .Some(v) { return .Some(v.clone()) }
+    // Blood Chat and its detached prediction worker share this launcher flag.
+    // Keep explicit run, profile and user preferences above the app default.
+    if s.chat_window && part == "composer" && (key == "predictions" || key == "predictionAlternatives") {
+        return .Some(std.json.Value.Bool(true))
+    }
     // `"defaults": {"set": "omp"}` takes omp's choices where ours spend less.
     let chosen = setting_in(s.own, "defaults", "set")?
     if chosen.as_str() != .Some("omp") { return .None }

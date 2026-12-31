@@ -1,0 +1,169 @@
+namespace bterm
+
+/// Search indexes navigation labels and the controls that exist on each page.
+/// Keep settings edits separate from palette text and the pane's unsent draft.
+priv fn bt_settings_terms(tab: BtSettingsTab) -> str {
+    match tab {
+        .General => "start folder shell tabs splits home folder current directory copy on select links browser click new pane program agent profile focus follows mouse place new blocks where they fit right below ask every time at the edge of a tab stay next tab wrap around",
+        .Agents => "agent default model engine opens placement split replace new tab chat style reader spine console fold work finished thinking thought lines context line composer notifications attention bring middle turn finished dock badge sound while blood in front hibernation hibernate idle panes live voice microphone speaker echo cancellation noise suppression auto gain",
+        .Appearance => "theme light dark palette opacity glass window font typography padding cell width line height widgets pane headers tabs sidebar numbers auto hide interface layout rail float tiles studio dock gap tmux status balance splits background image opacity slideshow clock usage cpu memory omp system import source video gif custom family opentype ligatures",
+        .Files => "files editor open file path reveal click preview hidden markdown rendered source wrap code text line numbers absolute relative hybrid auto save language servers lsp",
+        .Terminal => "scroll speed smooth scrolling scrollbar scrollback saved lines native command output cursor clipboard shell integration command blocks fold output prompt completion confirm large pastes sanitize control codes program notifications quote urls hidden links segments directory git time status duration host blocks text fill",
+        .Commands => "command views lenses native output git status log du ls docker ps cargo npm pytest kubectl",
+        .Databases => "databases sqlite row limit null text foreign keys wrap text cells",
+        .Notebooks => "notebooks jupyter python interpreter stop error line numbers execution timing figure format retina png svg",
+        .Hosts => "hosts local alias remote ssh port",
+        .Disassembler => "disassembler backend agent ida pro ghidra binary ninja python",
+        .Carly => "carly agent model role omp dictation voice record transcribe assistant tasks memory new conversation",
+        .Keybindings => "keyboard shortcuts global hotkeys preset bindings option as alt modifiers quick terminal show",
+        .Git => "git changes auto fetch branch history status prune fast forward commits graph columns sha author date",
+        .Plugins => "plugins commands extensions folder reload install load",
+        .Sessions => "sessions confirm close lock park new rename menu bar daemon copy socket switch session find panes note start login",
+        .Behavior => "advanced settings config file reveal folder reload terminal bell haptic flash diagnostics copy configuration themes syntaxes open app data",
+    }
+}
+
+priv fn bt_settings_matches(tab: BtSettingsTab, query: str) -> bool {
+    if query.is_empty() { return true }
+    let text = "${std.text.lower(ch_settings_tab_label(tab))} ${bt_settings_terms(tab)}"
+    for term in std.text.split_whitespace(std.text.lower(query)) {
+        if !text.contains(term) { return false }
+    }
+    true
+}
+
+priv fn bt_settings_visible(m: BtWinModel, tab: BtSettingsTab) -> bool {
+    bt_settings_matches(tab, m.settings_query) || (tab is .Keybindings && bt_settings_key_search(m))
+}
+
+priv fn bt_settings_visit(mut m: BtWinModel, tab: BtSettingsTab) {
+    bt_settings_record(mut m, "")
+    m.overlay = .Settings { tab }
+    if bt_tool_page(tab) { m.pending_msgs.push(.SettingsAux("", "")) }
+    m.settings_search = false
+    m.settings_edit = ""
+    m.settings_value = ""
+    m.dirty = true
+}
+
+priv fn bt_settings_focus(mut m: BtWinModel, clear: bool) {
+    bt_settings_record(mut m, "")
+    m.settings_edit = ""
+    m.settings_value = ""
+    if clear { m.settings_query = "" }
+    m.settings_search = true
+    m.dirty = true
+}
+
+priv fn bt_settings_edit(mut m: BtWinModel, key: str) {
+    // Voice commands can contain private arguments. Accept a replacement, never
+    // echo the configured command to the scene or the accessibility tree.
+    m.settings_value = match key {
+        "font_family" => m.cfg.font_family.clone(),
+        "theme_import" => "",
+        "voice_record" | "voice_transcribe" | "host" | "install_plugin" => "",
+        "agent_model" | "start_folder" | "shell" | "background_image" | "db_rows" | "db_null" | "git_commits" | "carly_model" | "notebook_python" => bt_setting_text_value(m, key),
+        _ => if bt_dsm_key(key) { bt_setting_text_value(m, key) } else { return },
+    }
+    m.settings_edit = key.clone()
+    m.settings_search = false
+    m.dirty = true
+}
+
+priv fn bt_settings_navigate(mut m: BtWinModel, backward: bool, first: bool) {
+    let visible: Vec<BtSettingsTab> = []
+    let at = 0u64
+    for tab in CH_SETTINGS_TABS {
+        if !bt_settings_visible(m, tab) { continue }
+        if m.overlay is .Settings { tab: selected } && selected == tab { at = visible.len() }
+        visible.push(tab)
+    }
+    if visible.is_empty() { return }
+    if first { at = 0 }
+    else if backward { at = if at == 0 { visible.len() - 1 } else { at - 1 } }
+    else { at = (at + 1) % visible.len() }
+    if !(m.overlay == BtOverlay.Settings { tab: visible[at] }) && bt_tool_page(visible[at]) {
+        m.pending_msgs.push(.SettingsAux("", ""))
+    }
+    m.overlay = .Settings { tab: visible[at] }
+    m.dirty = true
+}
+
+priv fn bt_settings_append(mut m: BtWinModel, text: str) {
+    if text.is_empty() || text.contains("\r") || text.contains("\n") || text.contains("\x00") { return }
+    if !m.settings_edit.is_empty() {
+        if m.settings_value.len() + text.len() <= 4096 { m.settings_value = std.text.concat(m.settings_value, text) }
+    } else if m.settings_search && m.settings_query.len() + text.len() <= 120 {
+        m.settings_query = std.text.concat(m.settings_query, text)
+        bt_settings_navigate(mut m, false, true)
+    }
+    m.dirty = true
+}
+
+priv fn bt_settings_input(mut m: BtWinModel, ev: ui.engine.HostEvent, ime: str) -> bool {
+    let mods = ui.terminal.mods_from_host_for(ev.mods, m.platform)
+    if ev.kind == ui.engine.EV_KEY && (mods.super_key || mods.ctrl) && ev.a == 102i32 {
+        bt_settings_focus(mut m, false)
+        return true
+    }
+    if mods.super_key || mods.ctrl { return false }
+    let editing = !m.settings_edit.is_empty()
+    if ev.kind == ui.engine.EV_KEY && !editing && (ev.a == ui.engine.HOST_KEY_UP || ev.a == ui.engine.HOST_KEY_DOWN) {
+        bt_settings_navigate(mut m, ev.a == ui.engine.HOST_KEY_UP, false)
+        return true
+    }
+    if !m.settings_search && !editing { return false }
+    if ev.kind == ui.engine.EV_COMMIT { bt_settings_append(mut m, ime); return true }
+    if ev.kind == ui.engine.EV_TEXT {
+        if ev.b >= 32i32 && ev.b != 127i32 && ev.b <= 0x10FFFFi32 && !(ev.b >= 0xD800i32 && ev.b <= 0xDFFFi32) && !(ev.b >= 0xF700i32 && ev.b <= 0xF8FFi32) {
+            bt_settings_append(mut m, std.text.from_scalar(ev.b.to_u32()))
+        }
+        return true
+    }
+    if ev.kind != ui.engine.EV_KEY { return false }
+    if ev.a == ui.engine.HOST_KEY_BACKSPACE {
+        if editing { m.settings_value = bt_pop_utf8_scalar(m.settings_value) }
+        else { m.settings_query = bt_pop_utf8_scalar(m.settings_query); bt_settings_navigate(mut m, false, true) }
+    } else if ev.a == ui.engine.HOST_KEY_ENTER || ev.a == ui.engine.HOST_KEY_ESCAPE {
+        if ev.a == ui.engine.HOST_KEY_ENTER && editing {
+            if m.settings_edit == "agent_model" || m.settings_edit == "start_folder" || m.settings_edit == "shell" || m.settings_edit == "font_family" || m.settings_edit == "background_image" || !m.settings_value.trim().is_empty() {
+                m.pending_msgs.push(bt_tool_message(m.settings_edit, m.settings_value))
+            }
+        }
+        if ev.a == ui.engine.HOST_KEY_ESCAPE && m.settings_search { m.settings_query = "" }
+        m.settings_edit = ""
+        m.settings_search = false
+        m.settings_value = ""
+    }
+    m.dirty = true
+    true
+}
+
+priv fn bt_settings_search_box(m: BtWinModel, pal: ChPalette, compact: bool, mut v: ui.View<BtMsg>) {
+    let active = m.settings_search
+    let ink = if active { ch_accent(pal, 1.0) } else { ch_quiet(pal) }
+    v.row("search", ui.Box {
+        h: .Fixed { pt: 30.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(7.0, 0.0),
+        style: v.style(ui.Style { bg: .Some(ch_line(pal, 0.05)), corners: .Squircle, radius: 8.0,
+            border: .Some(if active { ink } else { ch_line(pal, 0.12) }), border_w: 1.0 }),
+    }) { mut v =>
+        v.row("input", ui.Box { h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            v.on_click(.SettingsSearch(false))
+            v.describe(0u8, "Search settings")
+            ch_symbol(mut v, "magnifyingglass", 16.0, 12.0, ink)
+            if !compact {
+                let shown = if !active && m.settings_query.is_empty() { "Search settings" } else { ch_sanitize_long_middle(m.settings_query, 15) }
+                let caret = if active { "▏" } else { "" }
+                v.text("value", "$shown$caret", ch_text_style(mut v, ink, 12.0, ui.FACE_REGULAR))
+            }
+        }
+        if !compact && !m.settings_query.is_empty() {
+            v.row("clear", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fill, align: .Center }) { mut v =>
+                v.on_click(.SettingsSearch(true))
+                v.describe(0u8, "Clear search")
+                ch_symbol(mut v, "xmark.circle.fill", 16.0, 12.0, ch_quiet(pal))
+            }
+        }
+    }
+}
+

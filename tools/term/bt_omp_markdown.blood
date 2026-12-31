@@ -30,6 +30,22 @@ priv fn bt_md_link(raw: str, at: u64) -> Option<(u64, u64, str)> {
     .None
 }
 
+/// Only backtick spans that look like a path get a file target. Never stat
+/// generated text on the render thread. Review checks containment on click.
+priv fn bt_md_file(text: str) -> str {
+    if text.is_empty() || text.starts_with("~") || text.contains(":") || text.contains(" ") ||
+        text.contains("\\") || text.contains("\n") || text.contains("\t") { return "" }
+    let parts = std.text.split(text, "/")
+    for i in 0u64..parts.len() {
+        if parts[i] == ".." || parts[i].is_empty() && i != 0 { return "" }
+    }
+    if parts.len() == 1 {
+        let dot = std.text.find(text, ".") ?? return ""
+        if dot == 0 || dot + 1 == text.len() || text.byte(0) >= '0' && text.byte(0) <= '9' { return "" }
+    }
+    text.clone()
+}
+
 /// Parse complete inline spans before wrapping. This preserves styling and
 /// click targets across physical rows without modifying the provider text.
 priv fn bt_md_inline(raw: str, face: u8) -> (str, Vec<BtThoughtRun>) {
@@ -72,7 +88,7 @@ priv fn bt_md_inline(raw: str, face: u8) -> (str, Vec<BtThoughtRun>) {
         }
         let font = if b == '`' { ui.FACE_MONO } else if doubled { ui.FACE_SEMIBOLD } else { BT_THOUGHT_FACE }
         text.push(raw[start..start + count])
-        runs.push(BtThoughtRun { end: text.len(), face: font })
+        runs.push(BtThoughtRun { end: text.len(), face: font, file: if b == '`' { bt_md_file(raw[start..start + count].clone()) } else { "" } })
         i = start + count + mark.len()
         plain = i
     }
@@ -87,29 +103,49 @@ priv fn bt_md_inline(raw: str, face: u8) -> (str, Vec<BtThoughtRun>) {
 /// and its pointer targets start at the same hanging indent.
 priv fn bt_md_indent(kind: str, gutter: str) -> f32 {
     if kind == "quote" { return 16.0 }
-    if kind != "task" && kind != "bullet" { return 0.0 }
-    let depth = gutter.len() - std.text.trim_start(gutter).len()
-    let base: f32 = if kind == "task" { 48.0 } else { 34.0 }
-    base + depth.to_f32() * 15.0
+    let marker = std.text.trim_start(gutter)
+    let depth = gutter.len() - marker.len()
+    if kind == "task" { return 48.0 + depth.to_f32() * 15.0 }
+    if kind != "bullet" { return 0.0 }
+    let width = if marker == "•" { 16.0f32 } else { 8.0 + marker.len().to_f32() * 8.0 }
+    width + ((depth + 1) / 2).to_f32() * 16.0
+}
+
+priv fn bt_md_number(trim: str) -> u64 {
+    let n = 0u64
+    while n < trim.len() && trim.byte(n) >= '0' && trim.byte(n) <= '9' { n += 1 }
+    if n == 0 || n > 9 || n + 1 >= trim.len() || trim.byte(n + 1) != ' ' { return 0u64 }
+    if trim.byte(n) == '.' || trim.byte(n) == ')' { n + 1 } else { 0u64 }
 }
 
 priv fn bt_md_line(mut rows: Vec<BtOmpRow>, line: str, state: str, cols: u64) {
     let raw = std.text.replace(line, "\t", "    ")
     let trim = raw.trim().clone()
     if trim.is_empty() {
-        rows.push(BtOmpRow { role: .Gap, text: "", height: 24.0 })
+        // Tern Reader leaves a 10 pt margin below headings. Combined with
+        // the heading and bullet this gives a 42 pt center-to-center step.
+        let after_heading = !rows.is_empty() && rows[rows.len() - 1].event is .Some(prev) && prev.kind == "heading"
+        rows.push(BtOmpRow { role: .Gap, text: "", height: if after_heading { 10.0 } else { 24.0 } })
         return
     }
+    let number = bt_md_number(trim)
     let kind = "reply"
     let gutter = ""
     let n = 0u64
     while n < trim.len() && trim.byte(n) == '#' { n += 1 }
     if n > 0 && n <= 6 && n < trim.len() && trim.byte(n) == ' ' {
         kind = "heading"
+        gutter = trim[0..n].clone()
         raw = trim[n + 1..trim.len()].clone()
     } else if trim.starts_with("> ") {
         kind = "quote"
         raw = trim[2..trim.len()].clone()
+    } else if number > 0 {
+        let indent = std.num.min(raw.len() - std.text.trim_start(raw).len(), cols / 6)
+        kind = "bullet"
+        gutter = std.text.repeat(" ", indent)
+        gutter.push(trim[0..number])
+        raw = trim[number + 1..trim.len()].clone()
     } else if trim.starts_with("- ") || trim.starts_with("* ") || trim.starts_with("+ ") {
         let indent = std.num.min(raw.len() - std.text.trim_start(raw).len(), cols / 6)
         let item = trim[2..trim.len()].clone()
@@ -119,16 +155,17 @@ priv fn bt_md_line(mut rows: Vec<BtOmpRow>, line: str, state: str, cols: u64) {
         raw = if kind == "task" { item[4..item.len()].clone() } else { item }
     }
     let (text, runs) = bt_md_inline(raw, if kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
-    let cell: f32 = if kind == "heading" { 6.35 } else { 7.75 }
+    let cell: f32 = 8.5
     let width = std.num.max(cols, 4u64).to_f32() * cell - bt_md_indent(kind, gutter)
     let start = rows.len()
-    bt_wrap_runs(mut rows, text, runs, state, std.num.max(width, 16.0f32), kind, false, false)
+    bt_wrap_runs(mut rows, text, runs, state, std.num.max(width, 16.0f32), kind, false, false, 0u64, bt_md_size(kind, gutter))
     for i in start..rows.len() {
         rows[i].first = i == start
         rows[i].gutter = gutter.clone()
         if kind == "heading" && i == start { rows[i].height = 38.0 }
         if kind == "quote" { rows[i].height = 32.0 }
-        if !gutter.is_empty() && i == start { rows[i].height = 26.0 }
+        if kind == "task" && i == start { rows[i].height = 26.0 }
+        if kind == "bullet" { rows[i].height = if i == start && !gutter.starts_with(" ") { 26.0 } else { 24.0 } }
     }
 }
 
@@ -270,21 +307,29 @@ priv fn bt_markdown_rows(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64) 
     if !fence.is_empty() { bt_code_finish(mut rows, header, raw) }
 }
 
-priv fn bt_md_run_width(text: str, face: u8, heading: bool) -> f32 {
-    let used: f32 = if face == ui.FACE_MONO { 8.0 } else { 0.0 }
-    let i = 0u64
-    while i < text.len() {
-        let next = i + 1
-        while next < text.len() && text.byte(next) & 192u8 == 128u8 { next += 1 }
-        used += bt_thought_advance(text, i, next, face)
-        i = next
-    }
-    if face == ui.FACE_MONO { used } else if heading { used * 1.31 } else { used * 1.07 }
+priv const BT_MD_CODE_PAD: f32 = 5.0
+
+priv fn bt_md_size(kind: str, gutter: str) -> f32 {
+    // The native text API has no tracking property. Approximate Reader’s
+    // -0.006em body and -0.016em heading tracking at a half-em mean advance.
+    // Keep measurement, wrapping, link hit testing and drawing on this scale.
+    if kind != "heading" { return 14.0f32 * 0.988f32 }
+    let size: f32 = if gutter.len() == 1 { 20.0 } else if gutter.len() == 2 { 17.0 } else if gutter.len() == 3 { 15.0 } else { 14.0 }
+    size * 0.968f32
 }
 
-/// Use the same advances for drawing and pointer hit testing on link rows.
-priv fn bt_markdown_link_at(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<str> {
-    let side = (w - bt_omp_chat_width(w)) * 0.5
+priv fn bt_md_run_size(size: f32, face: u8) -> f32 {
+    if face == ui.FACE_MONO { 13.0 } else { size }
+}
+
+/// Reserve the chip insets and the folder glyph exactly once per displayed run.
+priv fn bt_md_inset(run: BtThoughtRun) -> f32 {
+    if run.face != ui.FACE_MONO { return 0.0 }
+    2.0f32 * BT_MD_CODE_PAD + if run.file.contains("/") { 20.0f32 } else { 0.0f32 }
+}
+
+priv fn bt_md_hit_row(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<(u64, f32)> {
+    let side = (w - bt_omp_chat_width(w, chat.style)) * 0.5 + if chat.style == "spine" { 19.0 } else { 0.0 }
     if x < side || x >= w - side || y >= chat.box.top - 40.0 { return .None }
     if chat.box.count > 0 && y >= chat.box.top - chat.box.count.to_f32() * 32.0 - 18.0 { return .None }
     let (logo, space) = bt_thread_origin(chat)
@@ -293,18 +338,64 @@ priv fn bt_markdown_link_at(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<s
         let row = chat.rows[i]
         if y >= top && y < top + row.height {
             let detail = row.event ?? return .None
-            let line = row.thought ?? return .None
-            let left = side + bt_md_indent(detail.kind, row.gutter)
-            let start = 0u64
-            for run in line.runs {
-                let width = bt_md_run_width(row.text[start..run.end], run.face, detail.kind == "heading")
-                if x >= left && x < left + width && !run.href.is_empty() { return .Some(run.href.clone()) }
-                left += width
-                start = run.end
-            }
-            return .None
+            let dx = x - side - bt_md_indent(detail.kind, row.gutter)
+            if dx < 0.0 { return .None }
+            return .Some((i, dx))
         }
         top += row.height
+    }
+    .None
+}
+
+/// Only the visible row under the pointer is measured. Use the identical face
+/// and point size as the View, including the custom Geist slots.
+priv fn bt_markdown_window_link_at(sh: ui.Window, chat: BtOmpChat, x: f32, y: f32, w: f32, file: bool = false) -> Option<str> needs { ui.WindowHost } {
+    let (i, dx) = bt_md_hit_row(chat, x, y, w) ?? return .None
+    let row = chat.rows[i]
+    let line = row.thought ?? return .None
+    let detail = row.event ?? return .None
+    let size = bt_md_size(detail.kind, row.gutter)
+    let widths: Vec<f32> = []
+    let start = 0u64
+    for run in line.runs {
+        let font = bt_omp_font(bt_md_run_size(size, run.face), run.face)
+        widths.push(sh.measure_text(row.text[start..run.end].clone(), font.size_pt, font.face, ""))
+        start = run.end
+    }
+    bt_md_target(row, dx, file, widths)
+}
+
+priv fn bt_markdown_link_at(chat: BtOmpChat, x: f32, y: f32, w: f32, file: bool = false) -> Option<str> {
+    let (i, dx) = bt_md_hit_row(chat, x, y, w) ?? return .None
+    bt_md_target(chat.rows[i], dx, file, [])
+}
+
+priv fn bt_md_target(row: BtOmpRow, dx: f32, file: bool, widths: Vec<f32>) -> Option<str> {
+    let line = row.thought ?? return .None
+    let detail = row.event ?? return .None
+    let size = bt_md_size(detail.kind, row.gutter)
+    let left: f32 = 0.0
+    let start = 0u64
+    for n in 0u64..line.runs.len() {
+        let run = line.runs[n]
+        let width = if n < widths.len() { widths[n] } else { 0.0f32 }
+        if width <= 0.0 {
+            // Headless layout and tests have no native font provider.
+            while start < run.end {
+                let next = start + 1
+                while next < run.end && row.text.byte(next) & 192u8 == 128u8 { next += 1 }
+                width += bt_thought_advance(row.text, start, next, run.face) * bt_md_run_size(size, run.face) / 13.0
+                start = next
+            }
+        }
+        let right = left + width + bt_md_inset(run)
+        if dx >= left && dx < right {
+            let target = if file { run.file.clone() } else { run.href.clone() }
+            if !target.is_empty() { return .Some(target) }
+            return .None
+        }
+        left = right
+        start = run.end
     }
     .None
 }
@@ -313,7 +404,7 @@ priv fn bt_markdown_link_at(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<s
 /// Alignment is applied to proportional text, without terminal box glyphs.
 priv fn bt_md_table_row(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRow, header: bool) {
     let face = if header { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
-    let style = ch_text_style(mut v, ch_ink(pal), if header { 13.0 } else { 14.0 }, face)
+    let style = bt_omp_text(mut v, ch_ink(pal), if header { 13.0 } else { 14.0 }, face)
     let width = 0.0f32
     for part in row.lines { width += std.text.str_width(part).to_f32() * 7.5 + 24.0 }
     v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: row.height }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
@@ -346,12 +437,15 @@ priv fn bt_markdown_row(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtO
     let indent = bt_md_indent(kind, row.gutter)
     let quote = kind == "quote"
     let heading = kind == "heading"
+    let nested = kind == "bullet" && row.gutter.starts_with(" ")
     let linked = false
-    for run in line.runs { if !run.href.is_empty() { linked = true; break } }
-    let muted = ch_tone(pal, 0xB6B3C9, 0x605C70)
-    let accent = ch_tone(pal, 0x68D8CA, 0x007677)
-    let size: f32 = if heading { 17.0 } else { 14.0 }
-    v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: row.height }, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+    for run in line.runs { if !run.href.is_empty() || !run.file.is_empty() { linked = true; break } }
+    let muted = ch_tone(pal, 0xAEABC1, 0x605C70)
+    let accent = ch_tone(pal, 0x9C82FF, 0x6543AE)
+    let size = bt_md_size(kind, row.gutter)
+    // Move the cap-height center down a point without changing scroll anchors.
+    let leading = if heading && row.first { 2.0f32 } else { 0.0f32 }
+    v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: row.height }, pad: ui.Insets { top: leading, left: 0.0, right: 0.0, bottom: 0.0 }, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         if quote {
             v.rect("rail", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0x55545F, 0xD2D2D2)) }) })
             v.spacer("inset", .Fixed { pt: indent - 2.0 }, .Fill)
@@ -360,8 +454,20 @@ priv fn bt_markdown_row(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtO
             bt_md_check(mut v, pal, row.gutter.ends_with("☑"))
             v.spacer("after", .Fixed { pt: 10.0 }, .Fill)
         } else if row.first && kind == "bullet" {
-            v.spacer("inset", .Fixed { pt: indent - 12.0 }, .Fill)
-            v.text_box("bullet", "•", .Fixed { pt: 12.0 }, .Hug, ch_text_style(mut v, muted, 14.0, ui.FACE_REGULAR))
+            let mark = std.text.trim_start(row.gutter)
+            if mark == "•" {
+                v.spacer("inset", .Fixed { pt: indent - 12.0 }, .Fill)
+                let dot = v.style(ui.Style {
+                    radius: 2.0, bg: if nested { .None } else { .Some(muted) },
+                    border: .Some(muted), border_w: 1.0,
+                })
+                v.rect("dot", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: dot })
+                v.spacer("after", .Fixed { pt: 8.0 }, .Fill)
+            } else {
+                let width = mark.len().to_f32() * 8.0 + 8.0
+                v.spacer("inset", .Fixed { pt: indent - width }, .Fill)
+                v.text_box("number", mark.clone(), .Fixed { pt: width }, .Hug, bt_omp_text(mut v, muted, 14.0, ui.FACE_REGULAR))
+            }
         } else if indent > 0.0 {
             v.spacer("inset", .Fixed { pt: indent }, .Fill)
         }
@@ -372,18 +478,26 @@ priv fn bt_markdown_row(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtO
             let link = !run.href.is_empty()
             let text = row.text[start..run.end].clone()
             let style = v.style(ui.Style {
-                bg: if code { .Some(ch_tone(pal, 0x262632, 0xEAEAF1)) } else { .None },
-                hover_bg: if link { .Some(ch_tone(pal, 0x203536, 0xE0F4EF)) } else { .None },
-                radius: 4.0,
+                bg: if code { .Some(ch_tone(pal, 0x1D1C25, 0xEAEAF1)) } else { .None },
+                hover_bg: if link || !run.file.is_empty() { .Some(ch_tone(pal, 0x2A263B, 0xE0F4EF)) } else { .None },
+                radius: 5.0,
             })
-            let width = bt_md_run_width(text, run.face, heading)
-            v.row_ix(n, ui.Box { w: if linked { .Fixed { pt: width } } else { .Hug }, h: .Fixed { pt: 20.0 }, style, align: .Center, pad: ui.Insets.xy(if code { 4.0 } else { 0.0 }, 0.0) }) { mut v =>
+            let pt = bt_md_run_size(size, run.face)
+            let width = if linked { v.measure_text(text, bt_omp_font(pt, run.face)) + bt_md_inset(run) } else { 0.0f32 }
+            v.row_ix(n, ui.Box { w: if linked { .Fixed { pt: width } } else { .Hug }, h: .Fixed { pt: std.f32.max(18.0, pt) }, style, align: .Center, pad: ui.Insets.xy(if code { BT_MD_CODE_PAD } else { 0.0 }, 0.0) }) { mut v =>
                 if link {
                     v.on_click(BtMsg.MarkdownLink(run.href.clone()))
                     v.describe(ch_selection(false), "$text · ${run.href}")
+                } else if !run.file.is_empty() {
+                    bt_omp_button(mut v, .ToolFile)
+                    v.describe(ch_selection(false), "Preview ${run.file}")
                 }
-                let ink = if link { accent } else if quote || kind == "task" && run.face == ui.FACE_REGULAR { muted } else { ch_ink(pal) }
-                v.text("text", text.clone(), ch_text_style(mut v, ink, if code { 12.5 } else { size }, run.face))
+                if run.file.contains("/") {
+                    bt_omp_icon(mut v, "folder", "▱", muted)
+                    v.spacer("icon_gap", .Fixed { pt: 4.0 }, .Fill)
+                }
+                let ink = if link { accent } else if quote || nested && run.face == ui.FACE_REGULAR || kind == "task" && run.face == ui.FACE_REGULAR { muted } else { ch_tone(pal, 0xDAD8EA, 0x32323B) }
+                v.text("text", text.clone(), bt_omp_text(mut v, ink, pt, run.face))
             }
             start = run.end
         }

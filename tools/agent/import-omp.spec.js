@@ -27,7 +27,7 @@ function profile() {
     bin,
     `#!/bin/sh
 test "$*" = "models --json --no-extensions" || exit 1
-echo '{"models":[{"provider":"demo","id":"team/model:tag","name":"Shared model","headers":{"auth":"canary"},"cost":{"input":1,"output":2,"extra":"canary"}},{"provider":"old","id":"disabled"},{"provider":"ollama","id":"small","contextWindow":8192}]}'
+echo '{"models":[{"provider":"demo","id":"team/model:tag","name":"Shared model","thinking":["low","high","high","canary"],"headers":{"auth":"canary"},"cost":{"input":1,"output":2,"extra":"canary"}},{"provider":"old","id":"disabled"},{"provider":"ollama","id":"small","contextWindow":8192}]}'
 `,
     { mode: 0o700 },
   );
@@ -56,6 +56,7 @@ test("imports only public model fields, retains Blood settings and keeps a priva
   expect(c.theme.dark).toBe("dark-cosmos");
   expect(c.composer.shape).toBe("band");
   expect(c.ompImport.recent).toEqual(["demo/team/model:tag"]);
+  expect(c.ompImport.models[0].thinking).toEqual(["low", "high"]);
   expect(c.ompImport.models[0].cost).toEqual({ input: 1, output: 2 });
   expect(c.ompImport.providers[0].accounts).toBe(2);
   expect(sync(p).changed).toBe(false);
@@ -99,14 +100,42 @@ test("imports omp thinking visibility only when explicitly configured", () => {
   expect(JSON.parse(readFileSync(target, "utf8")).chat.hide_thinking).toBe(true);
   writeFileSync(
     join(p.folder, "config.yml"),
-    "hideThinkingBlock: false\nexpandThinkingBlocks: true\nproseOnlyThinking: true\ncomposer:\n  tokenRate: true\nread:\n  toolResultPreview: false\ndisplay:\n  toolActivity: concise\n",
+    "hideThinkingBlock: false\nexpandThinkingBlocks: true\nproseOnlyThinking: true\ncomposer:\n  tokenRate: true\n  providerIcon: true\nstatusLine:\n  compactThinkingLevel: false\nread:\n  toolResultPreview: false\ndisplay:\n  toolActivity: concise\n",
   );
   sync(p);
-  const { chat, composer, read, display } = JSON.parse(readFileSync(target, "utf8"));
+  const { chat, composer, read, display, statusLine } = JSON.parse(readFileSync(target, "utf8"));
   expect(composer.tokenRate).toBe(true);
+  expect(composer.providerIcon).toBe(true);
+  expect(statusLine.compactThinkingLevel).toBe(false);
   expect(read.toolResultPreview).toBe(false);
   expect(display.toolActivity).toBe("concise");
   expect(chat.hide_thinking).toBe(false);
   expect(chat.expand_thinking).toBe(true);
   expect(chat.prose_only_thinking).toBe(true);
+});
+
+test("refresh keeps OMP role suggestions and thinking defaults separate from usage and routing", () => {
+  const p = profile();
+  const path = join(p.folder, "config.json");
+  const prefs = { modelRoles: { default: "demo/team/model:tag" }, chat: { engine: "local" } };
+  writeFileSync(path, JSON.stringify(prefs));
+  const bin = readFileSync(p.bin, "utf8");
+  writeFileSync(
+    p.bin,
+    bin.replace('{"models":[', '{"models":[{"provider":"openai-codex","id":"gpt-6.3-astra"},'),
+  );
+  sync({ ...p, refresh: true });
+  const { ompImport, ...rest } = JSON.parse(readFileSync(path, "utf8"));
+  expect(rest).toEqual(prefs);
+  expect(ompImport.suggestedAdvisor).toBe("openai-codex/gpt-6.3-astra");
+  expect(ompImport.recent).toEqual(["demo/team/model:tag"]);
+  expect(ompImport.defaultThinkingLevel).toBe("high");
+  writeFileSync(
+    join(p.folder, "config.yml"),
+    "defaultThinkingLevel: low\ndisabledProviders: [openai-codex]\n",
+  );
+  sync({ ...p, refresh: true });
+  const next = JSON.parse(readFileSync(path, "utf8")).ompImport;
+  expect(next.suggestedAdvisor).toBeUndefined();
+  expect(next.defaultThinkingLevel).toBe("low");
 });

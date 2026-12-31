@@ -23,6 +23,7 @@ pub fn Shop.manage_skill(s: Shop, input: str) -> str needs { Machine } fails { F
     let text = if a.text.is_empty() { a.body.clone() } else { a.text.clone() }
     let name = std.text.lower(std.text.trim(a.name))
     if !skill_name(name) { fail Failed { why: "a skill's name has only small letters, digits and -" } }
+    if !experience_helper().is_empty() { return s.suggest_lesson(input, "skill")? }
     let folder = std.path.join(settings_folder(), "skills/$name")
     let file = std.path.join(folder, "SKILL.md")
     let had = file_text(file) ?? ""
@@ -95,7 +96,7 @@ pub fn fetched(from: str, to: str) needs { Machine } fails { Failed, std.sys.IoE
 
 /// Answers from what is remembered, by a model that sees nothing else.
 pub fn Shop.reflect(s: Shop, question: str) -> str needs { Machine } fails { Failed } {
-    let all = memories(s.root)
+    let all = memories(s.memory_root())
     if all.is_empty() { return "nothing is known yet" }
     if std.text.trim(question).is_empty() { fail Failed { why: "say what to think about in `text`" } }
     let h = s.helpers

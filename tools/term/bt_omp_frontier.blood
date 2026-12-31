@@ -1,9 +1,9 @@
 namespace bterm
 
-/// A small offline reference set from the bundled omp 19.8.14 model catalog.
+/// A small offline reference set from the OMP 19.9.0 model catalog.
 /// Scores are the catalog's "int" field. Prices are dollars per million
 /// tokens at its 3:1 input/output mix, not estimates for the user's account.
-/// OpenAI, DeepSeek and Refuseless (Kimi) supply the six reference routes.
+/// The picker transmits route presence separately from the visible page.
 priv struct BtBenchmark {
     id: str, name: str, family: str, score: u64, cost: f32
 }
@@ -16,139 +16,259 @@ priv fn bt_benchmark_id(label: str) -> str {
     id
 }
 
-priv fn bt_benchmarks() -> Vec<BtBenchmark> {
-    [
-        BtBenchmark { id: "gpt-6-luna", name: "GPT-6 Luna", family: "GPT", score: 24, cost: 0.20 },
-        BtBenchmark { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash", family: "DeepSeek", score: 31, cost: 0.525 },
-        BtBenchmark { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", family: "Kimi", score: 43, cost: 0.8125 },
-        BtBenchmark { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", family: "GPT", score: 47, cost: 2.0 },
-        BtBenchmark { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", family: "GPT", score: 54, cost: 4.0 },
-        BtBenchmark { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", family: "GPT", score: 61, cost: 16.0 },
-    ]
+// The default set is the original six-route wire format.
+priv fn bt_benchmarks(routes: str = "LDKTSA") -> Vec<BtBenchmark> {
+    let points: Vec<BtBenchmark> = []
+    if routes.contains("M") { points.push(BtBenchmark { id: "minimax-m3.1-flash", name: "MiniMax M3.1 Flash", family: "MiniMax", score: 29, cost: 0.035 }) }
+    if routes.contains("R") { points.push(BtBenchmark { id: "deepseek-v4.1-flash-1214", name: "V4.1 Flash 1214", family: "DeepSeek", score: 36, cost: 0.04 }) }
+    if routes.contains("L") { points.push(BtBenchmark { id: "gpt-6-luna", name: "GPT-6 Luna", family: "GPT", score: 28, cost: 0.20 }) }
+    if routes.contains("U") { points.push(BtBenchmark { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", family: "GPT", score: 24, cost: 0.45 }) }
+    if routes.contains("F") { points.push(BtBenchmark { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", family: "DeepSeek", score: 38, cost: 0.525 }) }
+    if routes.contains("D") { points.push(BtBenchmark { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash", family: "DeepSeek", score: 32, cost: 0.525 }) }
+    if routes.contains("K") { points.push(BtBenchmark { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", family: "Kimi", score: 47, cost: 0.8125 }) }
+    if routes.contains("P") { points.push(BtBenchmark { id: "deepseek-v4-pro", name: "DeepSeek-V4-Pro", family: "DeepSeek", score: 23, cost: 1.98 }) }
+    if routes.contains("T") { points.push(BtBenchmark { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", family: "GPT", score: 51, cost: 2.0 }) }
+    if routes.contains("S") { points.push(BtBenchmark { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", family: "GPT", score: 57, cost: 4.0 }) }
+    if routes.contains("C") { points.push(BtBenchmark { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", family: "GPT", score: 55, cost: 4.0 }) }
+    if routes.contains("E") { points.push(BtBenchmark { id: "gpt-6-sol", name: "GPT-6 Sol", family: "GPT", score: 44, cost: 4.0 }) }
+    if routes.contains("A") { points.push(BtBenchmark { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", family: "GPT", score: 64, cost: 16.0 }) }
+    if routes.contains("B") { points.push(BtBenchmark { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", family: "GPT", score: 62, cost: 16.0 }) }
+    if routes.contains("G") { points.push(BtBenchmark { id: "gpt-6-astra", name: "GPT-6 Astra", family: "GPT", score: 57, cost: 20.0 }) }
+    points
 }
 
 priv fn bt_omp_intelligence(label: str) -> str {
+    // A route is not interchangeable with another host's version of
+    // the same model. These two entries have no score in the 19.9 import.
+    let route = std.text.lower(label)
+    if route == "openai-codex/gpt-6.3-astra" || route == "refuseless/deepseek-v4.1-flash-1214" { return "" }
     let id = bt_benchmark_id(label)
-    for b in bt_benchmarks() { if id == b.id { return "${b.score}" } }
+    for b in bt_benchmarks("MRLUFDKPTSCEABG") { if id == b.id { return "${b.score}" } }
     match id {
-        "deepseek-v4.1-flash" => "38",
-        "deepseek-v4.1-flash-1214" => "36",
         "deepseek-v4.1-flash-1017" => "31",
         _ => "",
     }
 }
 
-/// Include available V4.1 routes (Fireworks and OpenRouter) in cost order.
-/// Only successive improvements in intelligence belong on the frontier.
-priv fn bt_frontier_series(panel: BtOmpPicker) -> Vec<BtBenchmark> {
-    let flash = false
-    let dated = false
+/// The faint dots include non-frontier models, including those outside
+/// the visible page. Each entry is ordered by price, highest score first
+/// for equal prices. The 19.9.0 catalog prices use a 3:1 token mix.
+priv fn bt_frontier_points(panel: BtOmpPicker) -> Vec<BtBenchmark> {
+    let routes = panel.frontier_routes.clone()
     for row in panel.rows {
-        // Prices belong to routes. A matching suffix on another host
-        // does not entitle it to the same quote.
-        let label = std.text.lower(row.label)
-        let id = bt_benchmark_id(label)
-        if label.starts_with("fireworks/") && id == "deepseek-v4.1-flash" { flash = true }
-        if label.starts_with("openrouter/") && id == "deepseek-v4.1-flash-1214" { dated = true }
+        let route = std.text.lower(row.label)
+        let id = bt_benchmark_id(route)
+        if route.starts_with("openai/") || route.starts_with("openai-codex/") {
+            let code = match id {
+                "gpt-5.6-luna" => "U", "gpt-6-luna" => "L", "gpt-6-sol" => "E",
+                "gpt-6.1-sol" => "C", "gpt-6.1-terra" => "T", "gpt-6.2-sol" => "S",
+                "gpt-6-astra" => "G", "gpt-6.2-astra" => "B",
+                "gpt-6.3-astra" => if route.starts_with("openai/") { "A" } else { "" },
+                _ => "",
+            }
+            routes.push(code)
+        } else if route.starts_with("deepseek/") && id == "deepseek-v4-flash" { routes.push("D") }
+        else if route == "deepseek/deepseek-v4-pro" { routes.push("P") }
+        else if route.starts_with("refuseless/") && id == "kimi-k3.1-pro" { routes.push("K") }
+        else if route == "refuseless/minimax-m3.1-flash" { routes.push("M") }
+        else if route.starts_with("fireworks/") && id == "deepseek-v4.1-flash" { routes.push("F") }
+        else if route.starts_with("openrouter/") && id == "deepseek-v4.1-flash-1214" { routes.push("R") }
     }
+    bt_benchmarks(routes)
+}
+
+priv fn bt_frontier_curve(points: [BtBenchmark]) -> Vec<BtBenchmark> {
     let series: Vec<BtBenchmark> = []
-    if dated { series.push(BtBenchmark { id: "deepseek-v4.1-flash-1214", name: "V4.1 Flash 1214", family: "DeepSeek", score: 36, cost: 0.04 }) }
-    for b in bt_benchmarks() {
-        if b.id == "deepseek-v4-flash" && flash {
-            series.push(BtBenchmark { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", family: "DeepSeek", score: 38, cost: 0.525 })
-        } else if series.is_empty() || series[series.len() - 1].score < b.score { series.push(b.clone()) }
+    for b in points {
+        if series.is_empty() || b.score > series[series.len() - 1].score { series.push(b.clone()) }
     }
     series
+}
+
+priv fn bt_frontier_series(panel: BtOmpPicker) -> Vec<BtBenchmark> {
+    bt_frontier_curve(bt_frontier_points(panel))
 }
 
 priv fn bt_frontier_color(pal: ChPalette, family: str) -> ui.Color {
     match family {
         "DeepSeek" => ch_tone(pal, 0xF2760A, 0xC45500),
+        "MiniMax" => ch_tone(pal, 0xE65799, 0xA72362),
         "Kimi" => ch_tone(pal, 0x00B995, 0x00856C),
         _ => ch_tone(pal, 0x987BFF, 0x704BC8),
     }
 }
 
 priv fn bt_frontier_x(cost: f32, low: f32, w: f32) -> f32 {
-    36.0 + (std.f32.log10(cost) - low) / (1.32 - low) * (w - 54.0)
+    37.0 + (std.f32.log10(cost) - low) / (1.46 - low) * (w - 53.0)
 }
 
 priv fn bt_frontier_y(score: f32, h: f32) -> f32 {
-    55.0 + (66.0 - score) / 45.0 * (h - 116.0)
+    56.0 + (67.25 - score) / 47.5 * (h - 118.0)
 }
 
-priv fn bt_frontier_paint(mut c: ui.canvas.Ctx, pal: ChPalette, series: [BtBenchmark], selected: str, low: f32, w: f32, h: f32) {
-    let edge = ch_tone(pal, 0x34333E, 0xC9CAD2)
-    let rule = ui.canvas.StrokeStyle { ink: edge, width: 0.85 }
-    let grid = ui.canvas.StrokeStyle { ink: edge, width: 0.65, dash_period: 6.0, dash_duty: 0.45 }
-    let pen = ui.canvas.StrokeStyle { ink: ch_tone(pal, 0xA7A5B9, 0x797988), width: 1.3 }
-    let bottom = h - 61.0
-    c.line(ui.canvas.Pt.new(36.0, 55.0), ui.canvas.Pt.new(36.0, bottom), rule)
-    c.line(ui.canvas.Pt.new(36.0, bottom), ui.canvas.Pt.new(w - 18.0, bottom), rule)
-    for cost in [1.0f32, 10.0f32] {
-        let x = bt_frontier_x(cost, low, w)
-        c.line(ui.canvas.Pt.new(x, 55.0), ui.canvas.Pt.new(x, bottom), grid)
+// Point sizes sampled from the 1.0.7 scatter at 2x.
+priv fn bt_frontier_radius(id: str) -> f32 {
+    match id {
+        "deepseek-v4-flash" => 8.0, "minimax-m3.1-flash" => 6.8,
+        "gpt-6.2-astra" => 3.25, "gpt-6-astra" => 3.6,
+        "deepseek-v4-pro" | "gpt-5.6-luna" => 6.0, "gpt-6-sol" => 6.5,
+        "gpt-6.1-terra" | "gpt-6.2-sol" => 5.1,
+        _ => 4.3,
     }
-    for score in [40.0f32, 60.0f32] {
-        let y = bt_frontier_y(score, h)
-        c.line(ui.canvas.Pt.new(36.0, y), ui.canvas.Pt.new(w - 18.0, y), grid)
+}
+
+/// Metal ignores the dash period unless the cap bit is also set.
+priv fn bt_frontier_grid(pal: ChPalette, scale: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle {
+        ink: ch_tone(pal, if pal.focused { 0x211F28 } else { 0x27262F }, 0xDADBE2), width: scale,
+        caps: ui.CAP_DASH, dash_period: 6.0 * scale, dash_duty: 0.5
     }
-    let prev = ui.canvas.Pt.new(0.0, 0.0)
-    for i in 0u64..series.len() {
-        let p = ui.canvas.Pt.new(bt_frontier_x(series[i].cost, low, w), bt_frontier_y(series[i].score.to_f32(), h))
-        if i > 0 { c.line(prev, p, pen) }
-        prev = p
+}
+
+/// Each segment consumes its share of the physical path. Even a filtered
+/// chart with one long segment and a short one moves at the same speed.
+priv fn bt_frontier_stroke(mut c: ui.canvas.Ctx, path: [ui.canvas.Pt], progress: f32, pen: ui.canvas.StrokeStyle) {
+    if path.len() < 2 || progress <= 0.0 { return }
+    let length: f32 = 0.0
+    for i in 1u64..path.len() {
+        length += ui.canvas.Pt.dist(path[i - 1], path[i])
     }
-    for b in series {
-        let dot = ui.canvas.Pt.new(bt_frontier_x(b.cost, low, w), bt_frontier_y(b.score.to_f32(), h))
+    let remaining = length * progress
+    for i in 1u64..path.len() {
+        let a = path[i - 1]
+        let b = path[i]
+        let span = ui.canvas.Pt.dist(a, b)
+        if span <= 0.0 { continue }
+        if remaining < span {
+            let t = remaining / span
+            if t > 0.0 { c.line(a, ui.canvas.Pt.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t), pen) }
+            break
+        }
+        c.line(a, b, pen)
+        remaining -= span
+    }
+}
+
+priv fn bt_frontier_paint(mut c: ui.canvas.Ctx, pal: ChPalette, points: [BtBenchmark], series: [BtBenchmark], selected: str, low: f32, w: f32, h: f32, scale: f32, ms: u64) {
+    let edge = ch_tone(pal, 0x31303A, 0xC9CAD2)
+    let rule = ui.canvas.StrokeStyle { ink: edge, width: scale }
+    let grid = bt_frontier_grid(pal, scale)
+    let pen = ui.canvas.StrokeStyle { ink: ch_tone(pal, 0xA7A5B9, 0x797988), width: 1.15 * scale }
+    // The empty plot has no legend. Its caption sits 16 pt above
+    // the card edge and the plot ends 7 pt above the caption.
+    let left = (if series.is_empty() { 37.19f32 } else { 36.0f32 }) * scale
+    let top = (if series.is_empty() { 56.3f32 } else { 55.0f32 }) * scale
+    let right = (w - (if series.is_empty() { 16.0 } else { 18.0 })) * scale
+    let bottom = (h - (if series.is_empty() { 37.0 } else { 61.0 })) * scale
+    c.line(ui.canvas.Pt.new(left, top), ui.canvas.Pt.new(left, bottom), rule)
+    c.line(ui.canvas.Pt.new(left, bottom), ui.canvas.Pt.new(right, bottom), rule)
+    if series.is_empty() { return }
+    for cost in [0.1f32, 1.0f32, 10.0f32] {
+        if cost < 1.0 && low > -1.0 { continue }
+        let x = bt_frontier_x(cost, low, w) * scale
+        c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, bottom), grid)
+    }
+    for score in [20.0f32, 40.0f32, 60.0f32] {
+        let y = bt_frontier_y(score, h) * scale
+        c.line(ui.canvas.Pt.new(left, y), ui.canvas.Pt.new(right, y), grid)
+    }
+    // Non-frontier points stay visible, but never bend the curve.
+    for b in points {
+        let on_curve = false
+        for point in series { if b.id == point.id { on_curve = true; break } }
+        if on_curve { continue }
+        let dot = ui.canvas.Pt.new(bt_frontier_x(b.cost, low, w) * scale, bt_frontier_y(b.score.to_f32(), h) * scale)
         let ink = bt_frontier_color(pal, b.family)
-        let r: f32 = if b.id == selected { 8.0 } else { 4.6 }
-        c.set_alpha(0.27)
-        c.arc(dot, (r + 1.8) * 0.5, 0.0, 6.283185, ui.canvas.StrokeStyle { ink, width: r + 1.8 })
+        let grow = bt_frontier_dot(ms, b.score)
+        if grow == 0.0 { continue }
+        let size = grow * (if selected == b.id { 8.0f32 } else { bt_frontier_radius(b.id) })
+        c.set_alpha(if selected == b.id { 1.0 } else { 0.11 })
+        c.arc(dot, size * scale * 0.5, 0.0, 6.283185, ui.canvas.StrokeStyle { ink, width: size * scale })
         c.set_alpha(1.0)
-        c.arc(dot, r * 0.5, 0.0, 6.283185, ui.canvas.StrokeStyle { ink, width: r + 0.5 })
+    }
+    let path: Vec<ui.canvas.Pt> = []
+    for b in series {
+        path.push(ui.canvas.Pt.new(bt_frontier_x(b.cost, low, w) * scale, bt_frontier_y(b.score.to_f32(), h) * scale))
+    }
+    bt_frontier_stroke(mut c, path, bt_frontier_path(ms), pen)
+    for i in 0u64..series.len() {
+        let b = series[i]
+        let grow = bt_frontier_dot(ms, b.score)
+        if grow == 0.0 { continue }
+        let dot = path[i]
+        let ink = bt_frontier_color(pal, b.family)
+        let r = grow * (if b.id == selected { 8.0f32 } else { bt_frontier_radius(b.id) })
+        c.set_alpha(0.085)
+        c.arc(dot, (r + 1.8) * scale * 0.5, 0.0, 6.283185, ui.canvas.StrokeStyle { ink, width: (r + 1.8) * scale })
+        c.set_alpha(1.0)
+        c.arc(dot, r * scale * 0.5, 0.0, 6.283185, ui.canvas.StrokeStyle { ink, width: (r + 0.5) * scale })
     }
 }
 
-priv fn bt_frontier_text(mut v: ui.View<BtMsg>, index: u64, text: str, ink: ui.Color, x: f32, y: f32, size: f32) {
-    v.row_ix(index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.text("label", text.clone(), ch_text_style(mut v, ink, size, ui.FACE_REGULAR))
+priv fn bt_frontier_text(mut v: ui.View<BtMsg>, index: u64, text: str, scale: f32, ink: ui.Color, x: f32, y: f32, size: f32) {
+    v.row_ix(index, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x * scale, top: y * scale, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.text("label", text.clone(), bt_omp_text(mut v, ink, size * scale, ui.FACE_REGULAR))
     }
 }
 
-priv fn bt_omp_frontier(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, w: f32, h: f32) {
-    let series = bt_frontier_series(panel)
-    let low: f32 = if series[0].cost < 0.1 { -1.55 } else { -0.82 }
+priv fn bt_frontier_flash_name(panel: BtOmpPicker) -> str {
+    for row in panel.rows {
+        if row.label == "deepseek/deepseek-flash" && !row.name.is_empty() { return row.name.clone() }
+    }
+    "DeepSeek V4 Flash"
+}
+
+priv fn bt_omp_frontier(mut v: ui.View<BtMsg>, pal: ChPalette, panel: BtOmpPicker, w: f32, h: f32, scale: f32) {
+    let points = bt_frontier_points(panel)
+    let series = bt_frontier_curve(points)
+    let low: f32 = if !series.is_empty() && series[0].cost < 0.1 { -1.64 } else { -0.82 }
     let selected = if panel.selected < panel.rows.len() { bt_benchmark_id(panel.rows[panel.selected].label) } else { "" }
-    let dim = ch_tone(pal, 0xABA8BF, 0x525465)
+    let dim = ch_tone(pal, 0xABA9C0, 0x6D6D6D)
     let small = w < 340.0 || h < 320.0
-    let size: f32 = if small { 10.0 } else { 11.5 }
+    let size: f32 = if small { 10.0 } else { 11.0 }
     v.stack("frontier", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.canvas("curve", ui.Size { w, h }, |mut c, _| { bt_frontier_paint(mut c, pal, series, selected, low, w, h) })
-        v.row("heading", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
-            v.text("title", "Frontier", ch_text_style(mut v, ch_ink(pal), 18.0, ui.FACE_SEMIBOLD))
+        let ms = bt_frontier_plot_time(panel.frontier_ms)
+        v.canvas("curve", ui.Size { w: w * scale, h: h * scale }, |mut c, _| { bt_frontier_paint(mut c, pal, points, series, selected, low, w, h, scale, ms) })
+        v.row("heading", ui.Box { w: .Fill, h: .Fixed { pt: 38.3 * scale }, align: .Center, pad: ui.Insets { left: 16.0 * scale, top: 14.0 * scale, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.text("title", "Frontier", bt_omp_text(mut v, ch_tone(pal, 0xD9D6ED, 0x3B3B3B), 18.0 * scale, ui.FACE_SEMIBOLD))
         }
-        bt_frontier_text(mut v, 0, "Int", dim, 15.0, 56.0, 10.5)
-        bt_frontier_text(mut v, 1, "60", dim, 15.0, bt_frontier_y(60.0, h) - 6.0, 10.5)
-        bt_frontier_text(mut v, 2, "40", dim, 15.0, bt_frontier_y(40.0, h) - 6.0, 10.5)
-        bt_frontier_text(mut v, 3, "$$1", dim, bt_frontier_x(1.0, low, w) - 7.0, h - 53.0, 10.5)
-        bt_frontier_text(mut v, 4, "$$10", dim, bt_frontier_x(10.0, low, w) - 11.0, h - 53.0, 10.5)
-        bt_frontier_text(mut v, 5, "$$/M", dim, w - 35.0, h - 53.0, 10.5)
-        for i in 0u64..series.len() {
-            let b = series[i]
-            let x = bt_frontier_x(b.cost, low, w)
-            let y = bt_frontier_y(b.score.to_f32(), h)
-            let extent = b.name.len().to_f32() * size * 0.55
-            let left = if x + extent + 14.0 > w { x - extent - 9.0 } else { x + 10.0 }
-            bt_frontier_text(mut v, i + 10, b.name, if b.id == selected { ch_ink(pal) } else { dim }, left, y - 7.0, size)
-        }
-        v.row("legend", ui.Box { w: .Fill, h: .Fill, align: .End, gap: 13.0, pad: ui.Insets.all(16.0) }) { mut v =>
-            let families = ["GPT", "DeepSeek", "Kimi"]
-            for i in 0u64..families.len() {
-                v.row_ix(i, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
-                    let color = bt_frontier_color(pal, families[i])
-                    v.rect("swatch", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(color), corners: .Circle }) })
-                    v.text("family", families[i].clone(), ch_text_style(mut v, dim, 10.5, ui.FACE_REGULAR))
+        bt_frontier_text(mut v, 0, "Int", scale, dim, 16.0, 59.3, 11.0)
+        let caption_w = v.measure_text("$$/M", bt_omp_font(11.0, ui.FACE_REGULAR))
+        let caption_y = if series.is_empty() { h - 27.0 } else { h - 53.0 }
+        bt_frontier_text(mut v, 5, "$$/M", scale, dim, w - 16.0 - caption_w, caption_y, 11.0)
+        if !series.is_empty() {
+            bt_frontier_text(mut v, 1, "60", scale, dim, 16.0, bt_frontier_y(60.0, h) - 6.0, 11.0)
+            bt_frontier_text(mut v, 7, "20", scale, dim, 16.0, bt_frontier_y(20.0, h) - 6.0, 11.0)
+            bt_frontier_text(mut v, 2, "40", scale, dim, 16.0, bt_frontier_y(40.0, h) - 6.0, 11.0)
+            if low < -1.0 { bt_frontier_text(mut v, 6, "$$0.1", scale, dim, bt_frontier_x(0.1, low, w) - 10.0, h - 53.0, 11.0) }
+            bt_frontier_text(mut v, 3, "$$1", scale, dim, bt_frontier_x(1.0, low, w) - 7.0, h - 53.0, 11.0)
+            bt_frontier_text(mut v, 4, "$$10", scale, dim, bt_frontier_x(10.0, low, w) - 11.0, h - 53.0, 11.0)
+            for i in 0u64..series.len() {
+                let b = series[i]
+                let x = bt_frontier_x(b.cost, low, w)
+                let y = bt_frontier_y(b.score.to_f32(), h)
+                let name = if b.id == "deepseek-v4-flash" { bt_frontier_flash_name(panel) } else { b.name.clone() }
+                let extent = v.measure_text(name, bt_omp_font(size, ui.FACE_REGULAR))
+                let gap = bt_frontier_radius(b.id) + 6.0
+                let left = if x + extent + gap + 4.0 > w { x - extent - gap } else { x + gap }
+                v.row_ix(i + 10, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (left - 2.0) * scale, top: (y - 7.0) * scale, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    let label = v.style(ui.Style { transition: .Snap, opacity: bt_frontier_trace(ms), bg: .Some(ch_tone(pal, 0x1E1D27, 0xE7E7ED).with_alpha(0.87)), radius: 3.0 * scale })
+                    v.row("tag", ui.Box { w: .Hug, h: .Fixed { pt: 14.0 * scale }, align: .Center, pad: ui.Insets.xy(2.0 * scale, 0.0), style: label }) { mut v =>
+                        v.text("name", name.clone(), bt_omp_text(mut v, if b.id == selected { ch_ink(pal) } else { dim }, size * scale, ui.FACE_REGULAR))
+                    }
+                }
+            }
+            v.row("legend", ui.Box { w: .Fill, h: .Fill, align: .End, gap: 13.0 * scale, pad: ui.Insets.all(16.0 * scale) }) { mut v =>
+                let families = ["GPT", "DeepSeek", "Kimi", "MiniMax"]
+                for i in 0u64..families.len() {
+                    let visible = false
+                    for point in points { if point.family == families[i] { visible = true; break } }
+                    if !visible { continue }
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 * scale }) { mut v =>
+                        let color = bt_frontier_color(pal, families[i])
+                        v.rect("swatch", ui.Box { w: .Fixed { pt: 6.0 * scale }, h: .Fixed { pt: 6.0 * scale }, style: v.style(ui.Style { bg: .Some(color), corners: .Circle }) })
+                        v.text("family", families[i].clone(), bt_omp_text(mut v, dim, 11.0 * scale, ui.FACE_REGULAR))
+                    }
                 }
             }
         }

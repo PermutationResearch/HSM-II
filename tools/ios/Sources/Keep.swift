@@ -332,3 +332,56 @@ final class Keep: Sendable {
     return result.text
   }
 }
+
+/// A negotiated screen response. Only submitted messages are visible here.
+/// Never infer authors or actions from terminal output or parsed message text.
+struct ChatTranscript: Equatable {
+  static let format = "blood-chat/1"
+  enum Role: String { case user, reply, tool, error }
+  struct Message: Identifiable, Equatable {
+    let id: Int
+    let role: Role
+    let text: String
+
+    var author: String {
+      switch role {
+      case .user: "You"
+      case .reply: "omp"
+      case .tool: "Tool"
+      case .error: "Error"
+      }
+    }
+  }
+  let messages: [Message]
+
+  init?(_ response: String) {
+    let prefix = Self.format + "\n"
+    guard response.hasPrefix(prefix),
+      let rows = try? JSONDecoder().decode([[String]].self, from: Data(response.dropFirst(prefix.count).utf8))
+    else { return nil }
+    var result: [Message] = []
+    for (index, row) in rows.enumerated() {
+      guard row.count == 2, let role = Role(rawValue: row[0]) else { return nil }
+      result.append(Message(id: index, role: role, text: row[1]))
+    }
+    messages = result
+  }
+
+  var plainText: String {
+    messages.map { "\($0.author)  \($0.text)" }.joined(separator: "\n")
+  }
+}
+
+/// These unsent drafts belong to one paired view, never UserDefaults or Keep.
+struct SessionDrafts {
+  private var byName: [String: String] = [:]
+
+  subscript(name: String) -> String {
+    get { byName[name, default: ""] }
+    set { byName[name] = newValue.isEmpty ? nil : newValue }
+  }
+
+  mutating func acknowledge(_ text: String, for name: String) {
+    if Keep.singleLine(self[name]) == text { self[name] = "" }
+  }
+}

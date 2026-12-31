@@ -1,0 +1,357 @@
+{
+  "agent/browser-relay.test.mjs": ["the person's Chrome is driven through our extension"],
+  "agent/browser.test.mjs": [
+    "the person's own browser is driven only when their settings and they say so"
+  ],
+  "agent/chat-more.test.mjs": ["settings: files, profiles, and what a project may not decide"],
+  "agent/chat.test.mjs": [
+    "claude is shown live, stopped with ctrl-c, and its talk goes on",
+    "search results are shown as places"
+  ],
+  "agent/cli.test.mjs": [
+    "Git settings the agent plants run nothing here",
+    "Tern is told how a run goes, and nothing else is",
+    "TypeScript is checked by the project's own compiler, for the changed file only",
+    "a busy model server is asked again",
+    "a change that breaks a file says so at once, and a sound one says nothing",
+    "a check at E2B sees the files as they are now, and no secrets",
+    "a check that passed all along does not vouch for a run that changed nothing",
+    "a claim of being done is checked, and the model is sent back",
+    "a fix that bends the test, or an issue of another project, is not ready to post",
+    "a formatter runs before each check, and its work is part of the change",
+    "a governed action needs leave before and a receipt after",
+    "a helper that fails is said to have failed, and nobody is offered help unasked",
+    "a papercut is one entry, and every action is on the record",
+    "a problem that cannot be shown ends in an answer, not in a change",
+    "a review sees the whole change, changes nothing, and lists the worst first",
+    "a review without a verdict or a change is a failure, not a pass",
+    "a run that passes prints the diff and leaves the folder alone",
+    "a run that was cut off goes on where it stopped",
+    "a run the second model does not accept fails, also when it gives no verdict",
+    "a second model must agree, and its doubts go back to the first",
+    "a sound change passes, against another branch too, and as JSON",
+    "all of a long output can be read afterwards",
+    "an issue is shown by a test, mended, and posted only after a typed yes",
+    "an issue run that was cut off goes on where it was",
+    "an issue run: branch, headings, folders taken along, and what runs first",
+    "another engine can take over a run",
+    "ask and review pass on how much to think",
+    "commands end: on time, when flooding, and with what they started",
+    "files can be read, edited and written",
+    "helpers work at the same time, look only, and have no helpers of their own",
+    "no tool reaches outside the checkout",
+    "omp gets our tools alone, and goes on with its session",
+    "the model starts from the failing check, and a check that passes already is called out",
+    "the newest Claude of the desktop app is found",
+    "the tools of an MCP server are offered beside ours, and it keeps its state",
+    "what is said on a pull request is done, and only that is sent after it",
+    "when E2B itself fails, the model is not blamed, and the run can go on"
+  ],
+  "agent/composer-bar.test.mjs": [
+    "composer.bar picks and orders, and composer.providerIcon leads with the provider",
+    "the bar says model, folder and branch, sent again only when it changes"
+  ],
+  "agent/composer.test.mjs": [
+    "each composer shape draws its own chrome around the line",
+    "the frame takes the chat's accent, and Vim's mode over it",
+    "tui.imeSafeCursor leaves nothing after the text that is typed"
+  ],
+  "agent/debug.test.mjs": [
+    "js-debug-adapter: JavaScript and TypeScript, with a session of its own",
+    "rdbg: Ruby"
+  ],
+  "agent/desktop-extra.test.mjs": [
+    "a decision model as the judge is asked typed questions, and auto offers it",
+    "a drag follows its path with keys held, and HTML is pasted",
+    "a ring shows where the agent points and is not in its pictures",
+    "a script drives the desktop and can do nothing else",
+    "a script in JavaScript drives the desktop the same way",
+    "act_on and expect on the desktop ask the judge",
+    "an element is clicked and typed at, and found by what it holds",
+    "marks are drawn over a window, and a gesture takes a yes of its own",
+    "menus run, elements are found by place and focus, text is selected and actions performed",
+    "the tree is narrowed and walked, and keys are held with the mouse",
+    "what the desktop can do, the focused window and what changed are asked"
+  ],
+  "agent/desktop-modes.test.mjs": [
+    "computer.display shows the focused window's display, all of them, or a named one",
+    "takeover refuse never takes the mouse; fallback stays behind where it can"
+  ],
+  "agent/desktop-more.test.mjs": [
+    "a click reaches a window that is behind; a display's picture is clicked and read",
+    "on Wayland the tree and the windows come from what programs tell screen readers",
+    "reads the tree and acts through it, reads text, one window, and in the background",
+    "running programs are listed, and one is started with a file"
+  ],
+  "agent/desktop.test.mjs": [
+    "sees the screen and drives the mouse and keyboard, once the person says yes"
+  ],
+  "agent/dsm.test.mjs": [
+    "Ghidra fetched from its real release decompiles and answers exec",
+    "Ghidra itself: decompiling, and its own objects in exec"
+  ],
+  "agent/embeds.test.mjs": [
+    "an SVG block is drawn, and the model is told it may",
+    "autoGraph draws a chart where pictures show, bars elsewhere, off neither"
+  ],
+  "agent/engines.test.mjs": [
+    "BloodTerminal completion ranking uses explicit picks in the active chat without sending",
+    "BloodTerminal context uses the latest measured omp counters without stale cache rows",
+    "BloodTerminal keeps a single TSP dock through omp tool output and streaming",
+    "BloodTerminal keeps the first local knowledge turn and unwrapped pinned follow-up in the dock",
+    "BloodTerminal streams a multiline tool beyond one APC without replaying it on each key"
+  ],
+  "agent/enums-omp.test.mjs": ["the reader of each enum knows each of its values"],
+  "agent/everyday.test.mjs": [
+    "BloodTerminal defers OMP tools and extensions and isolated jobs ignore an operator approval",
+    "another machine is reached with ssh, only one that was named"
+  ],
+  "agent/extensions.test.mjs": ["without bun and node the chat says so, and a run does not start"],
+  "agent/flags.test.mjs": ["find --hidden, --json and -q", "find judges passages with the model"],
+  "agent/guarded-files.integration.mjs": [
+    "a read-only session cannot write through the managed launcher",
+    "guarded tools keep text operations inside the workspace"
+  ],
+  "agent/inference-cache.test.mjs": [
+    "OpenAI Chat reuses a scoped routing key, keeps the suffix and accounts for reported hits",
+    "OpenAI Responses passes the key and records the server's cached token count",
+    "paired benchmark of the same four-turn loopback conversation with and without cache hints"
+  ],
+  "agent/login.test.mjs": [
+    "RPC reports local readiness and refuses unavailable clients or insecure OAuth",
+    "slash picker shows missing clients and reports command failures in chat",
+    "terminal login searches by vendor and does not probe clients before a choice"
+  ],
+  "agent/more-tools.test.mjs": ["a text is read aloud into a file"],
+  "agent/outer.test.mjs": [
+    "ask --schema and run take another maker's program",
+    "in a run it is given leave inside the copy, and none beyond it or without a cage"
+  ],
+  "agent/places-git.test.mjs": [
+    "ovnfs.path and isolation.backend: which program makes a copy, and how",
+    "worktree.base: a copy of /wt goes there",
+    "worktree.cleanSource: what was carried over is stashed in the original",
+    "worktree.onStart and onExit: a chat begins in its own copy, which is removed"
+  ],
+  "agent/screen-actions.test.mjs": [
+    "a follow-up waits for the answer, and can be taken back",
+    "tool calls go from detailed to concise to hidden"
+  ],
+  "agent/screen-extras.test.mjs": ["shimmer brightens a stretch of the working line"],
+  "agent/screen-rows.test.mjs": [
+    "display.requestStatusDelaySeconds also says of a stall after the first words",
+    "tui.motion reduced turns the spinner slower and leaves the title still",
+    "what is printed again holds the calls of a turn"
+  ],
+  "agent/screen.test.mjs": [
+    "--motion, --spinner-interval and --hide-thinking",
+    "the title, progress and spinner follow the settings"
+  ],
+  "agent/session-tree.test.mjs": ["Alt-Up moves to the place before, and Enter goes there"],
+  "agent/start-settings.test.mjs": [
+    "BloodTerminal account setup persists the selected model and keeps later picks local to chat",
+    "BloodTerminal keeps its native dock in a narrow pane below the ANSI cutoff",
+    "BloodTerminal keeps predictions and wrapped drafts in the native composer",
+    "BloodTerminal stays in omp after a model pick with an imported band composer"
+  ],
+  "agent/start-update.test.mjs": [
+    "session.worktreeScope repo lists the chats of the other worktrees too"
+  ],
+  "agent/think.test.mjs": [
+    "a goal shows its tokens, and goes on only in the modes named",
+    "omp's costlier choices are taken with one setting"
+  ],
+  "agent/tools-files.test.mjs": ["find judges passages and reports what reaches the threshold"],
+  "agent/tools-omp.test.mjs": ["write makes archive members and refuses what is no file"],
+  "agent/tools.test.mjs": [
+    "a language server finds, explains, renames and reports",
+    "files are formatted on change, and only the chosen tools are there",
+    "pictures, folders, archives, databases and documents can be read"
+  ],
+  "agent/voice.test.mjs": [
+    "/live with a server of one's own carries the sound over WebRTC",
+    "/live with live.echoCancellation carries the sound over WebRTC",
+    "live_start over a server of one's own mutes the browser's microphone"
+  ],
+  "agent/words.test.mjs": ["the next word comes from what the person wrote before"],
+  "checkout/bench.test.mjs": [
+    "bench reads and writes on a disk and on a mount, and leaves nothing",
+    "tune tries settings on mounts of its own and changes nothing unasked"
+  ],
+  "checkout/cli.test.mjs": [
+    "SIGHUP ends a throwaway run, what it started, and its checkout",
+    "SIGINT ends a throwaway run, what it started, and its checkout",
+    "SIGTERM ends a throwaway run, what it started, and its checkout"
+  ],
+  "checkout/fuse.test.mjs": ["a Git folder opens by FUSE, and nothing is copied"],
+  "checkout/linked.test.mjs": [
+    "--remote-bin says which checkout to run on the other machine",
+    "a search of a checkout that reads from here fetches only the files that match",
+    "send leaves a checkout that reads from here, only what was sent, while it lasts",
+    "the link that send keeps ends when its state folder goes",
+    "what the upstream has is fetched from there, and only the rest over the link"
+  ],
+  "checkout/links.test.mjs": [
+    "hard links, pipes and sockets can be made by FUSE",
+    "hard links, pipes and sockets can be made by NFSv3",
+    "hard links, pipes and sockets can be made by NFSv4.0"
+  ],
+  "checkout/mesh.test.mjs": [
+    "a client that leaves at once ends neither the relay nor a member's agent",
+    "behind two routers that rewrite addresses, members reach each other directly",
+    "machines join through a relay, see each other, and a token works once",
+    "members with an address need no relay, and use it first where there is one",
+    "send, pull, push and attach go to a member by its name",
+    "two machines that cannot reach each other meet at the relay"
+  ],
+  "checkout/options.test.mjs": [
+    "a FUSE mount leaves access times alone unless --atime",
+    "ovnfs cache sizes keep write-through independent of the read cache",
+    "the environment and the settings file set them too",
+    "with --fsync, a sync through nfs reaches the disk"
+  ],
+  "checkout/secrets.test.mjs": ["a mount by the ticket for another machine shows no secret"],
+  "checkout/serve.test.mjs": [
+    "a lazy checkout shows the source as it was, without copying it",
+    "a linked machine's checkouts are listed and opened without copying files",
+    "a mount in use is refused with who holds it",
+    "a mounted checkout takes reads, writes, renames, links and attributes",
+    "a snapshot mounts read-only",
+    "an NFS mount in use stops `serve stop` the first time and is forced the second",
+    "attach --lazy mounts a checkout on the other machine until it is stopped",
+    "ctl talks to the server, and its memory limit holds",
+    "diff, snapshot, apply, fork and rm work on a lazy checkout",
+    "grep, glob and ls --idle leave a lazy checkout unmounted",
+    "mount --proto nfs works on a Linux with no mount_nfs, for root",
+    "new mounts a Git folder without copying anything, and --copy copies",
+    "run --lazy runs a command in a mounted checkout and removes it",
+    "share goes by another port when the one picked cannot be had there",
+    "share shows a checkout to another machine, and the server refuses its writes",
+    "writes outlive a killed server, and the next command mounts again"
+  ],
+  "checkout/v4.test.mjs": [
+    "Linux mounts NFSv4.0 and works in it like a folder",
+    "one NFSv4 mount of @all holds every checkout"
+  ],
+  "desk/cli.test.mjs": [
+    "a broken source says why and leaves the other pages alone",
+    "a chat works in this checkout, new or gone on with",
+    "a search leaves its answer, or why there is none, for the window",
+    "an answer that is not understood is an error, not an empty list",
+    "company reads run one at a time, and expired approvals are only counted",
+    "each page shows what its source said",
+    "nothing company-wide is asked for until this computer is logged in",
+    "only --save touches the window's file",
+    "the headless daemon refreshes the board without a manual read"
+  ],
+  "flywheel/cli.test.mjs": [
+    "a closed epic no longer holds back what is under it",
+    "the graph and the brief are written where asked, with titles kept harmless"
+  ],
+  "issues/cli.test.mjs": [
+    "a merged mending of a release offers to move its tag, if nobody moved it",
+    "a signed delivery of a bug becomes a change, posted only after two typed yes",
+    "only somebody trusted gets a change by asking, and stop means stop",
+    "with the real code-agent behind its gateway, a bug is shown, mended and pushed",
+    "with the real code-agent, a bug is shown, mended and pushed"
+  ],
+  "issues/features.test.mjs": [
+    "`issues warm` builds what is missing, keys it by the sources and drops the old",
+    "a picture that may not go holds back the whole comment",
+    "a run gets saved output, shared and private folders, and what it leaves is cleared",
+    "with a proxy, only it holds the login, and it does only what is on its list"
+  ],
+  "knowledge/context.test.mjs": [
+    "OMP gets only the chosen passage and cannot inherit the local snapshot URL",
+    "OMP project mode orders the passage first and measures only the initial assistant usage",
+    "project workers share a bounded reference before distinct tasks, then split on a live edit"
+  ],
+  "knowledge/delta.test.mjs": [
+    "real Blood Web serves edits, invalidation, recovery and reversion with one staging directory and one launch"
+  ],
+  "look/look.test.mjs": [
+    "browses a database and records, and asks them things",
+    "commits with the agent's message, opens the difftool and fetches on its own",
+    "draws a code that a camera reads",
+    "outlines and updates records and cells, and plots a result",
+    "walks folders, reads a file, finds words and goes back up"
+  ],
+  "microvm/serve.test.mjs": [
+    "a sandbox ends by itself when its time is over",
+    "a sandbox is made, seen, paused, woken, copied, saved and ended",
+    "a template is built through the server, from files that are sent to it",
+    "serve settings prefer flags over both environment names and pass them to workers",
+    "signed uploads bind the template, archive and expiry without a client key",
+    "volumes and webhooks are made and used through the server",
+    "what a sandbox may reach is what its rules say, and all without rules"
+  ],
+  "microvm/standin/admin.mjs": [
+    "a build goes on with its parent's commands, and an old SDK builds as root",
+    "a build that runs too long is ended",
+    "a command left running is gone back to, given input, and left again",
+    "a deleted template leaves nothing, and old steps go",
+    "a message of a build's log is cut at 16 KiB, between characters",
+    "a sandbox paused to the store is gone here, and taken up from it",
+    "a service is waited for as vibemon waits for it",
+    "a step that skips the cache is done again, and those after it",
+    "an image for a firmware is told how it is made by its service",
+    "build steps through the API run as vibemon runs them",
+    "every file that is built into the program comes out whole",
+    "keys of a container or of a role, and an object sent in parts",
+    "one build and one start at a time, and lines of JSON",
+    "public templates, and a system team's bare names",
+    "template endpoints answer as vibemon's do",
+    "templates published to an object store, and brought back",
+    "two builds at once, their log, and cancelling"
+  ],
+  "microvm/standin/cluster.mjs": [
+    "a build runs on the node that is best for it",
+    "a build whose server is gone has failed",
+    "a drained node's sandbox goes on elsewhere with its disk",
+    "a member that is cut off refuses writes, and catches up when it is back",
+    "a member that is long gone is no longer told of",
+    "a sandbox is made, used, paused and moved by the published node routes",
+    "a sandbox that is about to end stays on a node that is drained",
+    "a server that is stopped has a minute to be back with its sandboxes",
+    "a team's sandboxes stay through the servers' upkeep",
+    "an image comes from another that has it when the first is gone",
+    "builds, their files and volumes by the published node routes",
+    "every server reaches it, and lists the sandboxes of all nodes",
+    "no more than two sandboxes move off one node at a time",
+    "placement keeps to what a node can run and has room for",
+    "the leader is killed during writes, and no acknowledged write is lost",
+    "the operator sees and moves the sandboxes of every server",
+    "the server that gives a sandbox goes in the middle, and it is given up",
+    "the server that takes a sandbox goes in the middle, and it stays",
+    "what one server holds is reached through every one"
+  ],
+  "microvm/standin/page.mjs": ["a team's key sees its sandboxes and no more"],
+  "term/browser.mac.test.mjs": [
+    "browser panes with the real view",
+    "profiles keep their cookies apart"
+  ],
+  "term/ctl.test.mjs": [
+    "Blood omp home accepts a real command row and Escape preserves the draft",
+    "Tab shows shell matches and accepts one without running the command",
+    "a Tern plugin asks for files and programs, hears clicks in its lens and draws a block",
+    "a command the agent proposes waits on the line until Enter",
+    "a pane floats in a window of its own, turns corners, hides and docks",
+    "a plugin written in Luau adds commands and lenses",
+    "after the keepers are killed the panes show their old lines",
+    "an agent's name opens its native chat, and a chat link reopens it",
+    "another machine over ssh: add, doctor, sessions, a pane, files",
+    "completion ranking learns Enter insertions in one folder and never executes them",
+    "direct ask prints one literal answer without a running terminal",
+    "direct commands resolve pane handles and only an exact daemon stop exits",
+    "each command in view is a block with its end and its time",
+    "pictures, PDFs, videos and sound are shown in a pane",
+    "settings catalog, plugin lifecycle, capabilities and registration",
+    "shot and film capture real headless frames, layouts and named stills",
+    "tmux -CC shows its windows as tabs and its panes as panes",
+    "trusted scenario files drive an isolated serve endpoint and stop at the first error",
+    "whoami carries the launch identity and window through a pane move"
+  ],
+  "term/film-edit.test.mjs": [
+    "film replays only Keep output, moves the camera and mixes delayed audio across cuts"
+  ]
+}

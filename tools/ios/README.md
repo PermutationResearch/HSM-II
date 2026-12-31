@@ -1,4 +1,4 @@
-# Blood Terminal for iPhone and iPad
+# Blood Chat for iPhone and iPad
 
 This SwiftUI app drives the sessions and plays the recordings offered by
 `keep serve`. It uses the same sealed requests as the web share page. The
@@ -6,7 +6,10 @@ computer runs the programs. Closing the app leaves them running.
 
 ## Pair a computer
 
-1. On a trusted network, run `keep serve --pair --listen 0.0.0.0:8477`.
+1. On a trusted network, use **Pair phone** in the Blood Chat session
+   manager with the Mac's LAN address and port. This selects the same keeper
+   profile as the desktop. Standalone Keep users can run
+   `keep serve --pair --listen LAN_ADDRESS:8477` with their own LAN address.
    The code works once for ten minutes. The bell shows the issued device ID
    for `keep mobile revoke ID`. Ordinary `keep serve` and `bterm ctl share`
    links still work as shared credentials. Binding a specific LAN address also
@@ -44,6 +47,43 @@ computer runs the programs. Closing the app leaves them running.
 6. **Disconnect and forget** removes the device's saved link and closes its
    connection. The computer's share and any other copies of the link stay
    active. Stop the server to stop sharing.
+
+## Chat and terminal behavior
+
+The bundled desktop keeper responds to a `screen` request with the
+`blood-chat/1` data field when the selected session has a committed OMP dock.
+It returns submitted user messages, replies, tool names with status, and
+errors. It omits private editor state, tool bodies and thinking. Older keepers
+and ordinary sessions still return terminal text. Recording playback uses the
+terminal view.
+
+Drafts are isolated by session while connected. They are discarded when
+the paired view closes. Type sends one sanitized line, leaving Return separate.
+The app asks for confirmation before sending Enter in chat. This can submit
+text already present in the desktop editor. Review that editor before sending.
+
+## Apple builds
+
+Open `BloodChat.xcodeproj` in Xcode and select the shared **BloodChat** scheme.
+It builds the iOS 17+ app and embeds the KeepWidget Live Activity extension.
+Both targets retain the existing identifiers and version 1.0 (1). The
+`build.sh` output is a local compiler smoke test. Its unsigned app cannot be
+installed via TestFlight.
+
+Before distributing, install the iOS platform and matching simulator runtime
+for Xcode. Confirm that the Apple Developer Program team owns
+`ca.hsm.bterm.ios` and `ca.hsm.bterm.ios.activity`. Set that team for both
+targets, confirm an App Store Connect app record, and choose an unused build
+number in both Info.plist files. Test on a signed device, including pairing,
+reconnect, foreground input, error recovery, VoiceOver and Dynamic Type.
+Verify privacy and encryption disclosures with the account owner. Remote
+notifications additionally require the push capability and a configured APNs
+sender. The project does not provision capabilities or credentials.
+
+For an internal beta, use Product → Archive for a generic iOS device.
+Validate the signed archive and choose TestFlight Internal Only in Organizer.
+Confirm processing status and the intended tester group in App Store Connect.
+No repository build script enrolls, signs in or uploads.
 
 ## Transport and storage
 

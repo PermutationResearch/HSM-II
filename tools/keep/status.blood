@@ -63,6 +63,16 @@ pub fn most_urgent(r: Reports) -> Option<Report> {
     best
 }
 
+/// Whether the program only waits for the person to say something. An agent that
+/// shows its composer does, unless it works, asks something or acts on its own
+/// at times (`every`). Others have to say that they are idle.
+pub fn only_waits(r: Reports) -> bool {
+    for x in r.all { if x.mood is .Working | .Blocked { return false } }
+    if r.bar.is_empty() { return most_urgent(r) is .Some(m) && m.mood is .Idle }
+    for l in std.text.split(r.bar, "\n") { if l.starts_with("every\t") { return false } }
+    true
+}
+
 /// The program has ended or the shell is back: nothing works or waits any more.
 pub fn program_ended(mut r: Reports) -> bool {
     let left: Vec<Report> = []

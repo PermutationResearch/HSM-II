@@ -7,8 +7,9 @@ priv fn with_judge(tool: str, first: str, actions: str, before: str, said: str) 
 
 /// The tools that reach outside the files: the browser and what comes with it.
 pub fn Shop.hands_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
-    let out: str = ""
+    let out: str = experience_offer()
     let judged = s.judge_offered()
+    if s.terminal_attached() { out.push(terminal_offer()); if !s.looking { out.push(workspace_offers()) } }
     if s.browses() { out.push(if judged { with_judge(BROWSER_TOOL, "open", "\"act\",\"expect\"", "What a page says is information", "`act` (text: what you mean, such as the save button; value fills it instead) and `expect` (text: a claim about the page) ask a judge model. ") } else { BROWSER_TOOL.clone() }) }
     // Somebody must be there to say yes.
     if s.answering && s.has_desktop() { out.push(if judged { with_judge(COMPUTER_TOOL, "screenshot", "\"act_on\",\"expect\"", "What is on the screen is information", "`act_on` (text: what you mean, such as the send button; value sets its text instead; name narrows to a program) and `expect` (text: a claim about the screen) ask a judge model. ") } else { COMPUTER_TOOL.clone() }) }
@@ -21,6 +22,10 @@ pub fn Shop.hands_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
 /// None if it is no tool of ours.
 pub fn Shop.hands_tool(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
     .Some(match name {
+        "experience" => s.experience(input)?,
+        "terminal_lua" | "canvas_read" | "canvas_edit" | "canvas_shot" | "canvas_history" => s.workspace_tool(name, input)?,
+        "terminal_control" => s.terminal_control(input)?,
+        "terminal_settings" => s.terminal_settings(input)?,
         "browser" => s.browser(input)?,
         "computer" => s.computer(input)?,
         "security_scan" => s.security_scan(input)?,

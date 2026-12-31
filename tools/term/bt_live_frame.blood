@@ -1,0 +1,120 @@
+namespace bterm
+
+/// Keep the whole app in step while macOS drags a window edge.
+///
+/// AppKit runs a drag inside one native event, so the poll that started it
+/// returns only when the button is released. Blood's stock callback re-places
+/// the last declaration meanwhile. That is not enough here: chat lines are
+/// wrapped, the composer is placed and terminal grids are sized from the window
+/// when `bt_draw_window` runs. So the app itself is lent to the callback, and
+/// each resize or display frame takes the same path as one between polls.
+priv struct BtLive {
+    app: BtApp,
+    mux: BtMux,
+    /// The window whose edge moved, for the settling frame after the drag.
+    resized: Option<u64> = .None,
+}
+
+priv extern service BtLiveSys {
+    @c_symbol("bterm_live_frame")
+    fn live_frame_sym() -> std.ffi.CFn<ui.LiveEventCAbi>
+}
+
+priv fn bt_mux_share(mux: view BtMux) -> BtMux {
+    match mux {
+        .Active { shared, waker } => BtMux.Active { shared: shared.share(), waker: waker.share() },
+        .None => BtMux.None,
+    }
+}
+
+@c_fn("bterm_live_frame")
+pub fn bt_live_frame(host: u64, ev: ui.engine.HostEvent, slot: u64) -> u64 {
+    if slot == 0u64 || (ev.kind != ui.engine.EV_RESIZE && ev.kind != ui.engine.EV_TICK) { return 0u64 }
+    provide {
+        std.sys.SystemEnv,
+        std.sys.FsSys,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.os.Libc,
+        pty.PtySys,
+        ui.terminal.KittyTransferSys,
+        ui.WindowHost,
+        ui.desktop.DesktopSys,
+        web.Web,
+    } {
+        provide { http.DnsLookup, ui.desktop.Host.Live } {
+            provide { std.Log.Null } {
+                let lent: BtLive = std.hot.box_take<BtLive>(slot)
+                let handled = bt_live_step(mut lent, host, ev, std.sys.Clock.now())
+                std.hot.box_put<BtLive>(slot, move lent)
+                handled
+            }
+        }
+    }
+}
+
+/// One frame of a drag. Events that end a program or a window wait for the
+/// main loop, since the native code still holds the window here.
+priv fn bt_live_step(mut live: BtLive, host: u64, ev: ui.engine.HostEvent, now_ns: u64) -> u64 needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let found: Option<u64> = .None
+    for i in 0u64..live.app.wins.len() {
+        if live.app.wins[i].sh.host_handle() == host { found = .Some(i) }
+    }
+    let wi = found ?? return 0u64
+    if live.app.quitting || !live.app.wins[wi].visible || !live.app.wins[wi].has_presented { return 0u64 }
+    let win_id = live.app.wins[wi].model.win_id
+    if ev.kind == ui.engine.EV_RESIZE {
+        live.resized = .Some(win_id)
+        live.app.wins[wi].live_resize = true
+        let _ = bt_handle_host_event(mut live.app, win_id, ev, "", live.mux, now_ns)
+    }
+    // A reply keeps streaming while the edge is held.
+    let events: Vec<BtMuxEvent> = match live.mux {
+        .Active { shared, waker } => bt_mux_drain_output(shared, waker),
+        .None => Vec.new<BtMuxEvent>(),
+    }
+    if events.len() > 0u64 { bt_apply_mux_events(mut live.app, move events, live.mux, now_ns) }
+    bt_tick_windows(mut live.app, live.mux, now_ns)
+    if bt_find_win_idx(live.app.wins.view_of(), win_id) is .Some(at) {
+        if !live.app.wins[at].motion_capture.enabled { bt_window_motion(mut live.app.wins[at], now_ns) }
+        bt_step_present_window(mut live.app.wins[at], now_ns, false, false)
+    }
+    1u64
+}
+
+/// `poll` for the window in front, with the app lent to the callback.
+priv fn bt_poll_live(
+    mut app: BtApp,
+    mux: view BtMux,
+    host: u64,
+    wait_ms: u64,
+    mut ev_buf: buf<ui.engine.HostEvent>,
+) -> (u64, Option<u64>) needs { BtLiveSys, pty.PtySys, std.sys.Poll, std.os.Libc, std.Log, ui.WindowHost } {
+    let lent = BtLive { app: move app, mux: bt_mux_share(mux) }
+    let slot = match std.hot.try_box_new<BtLive>(move lent) {
+        .Ok(id) => id,
+        .Err(back) => {
+            // No room to lend it: poll without live frames.
+            let BtLive { app: returned, mux: shared, .. } = move back
+            app = move returned
+            bt_mux_release(move shared)
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, dm_EVENT_BUF_CAP)
+            return (ui.WindowHost.poll(host, wait_ms, mut into), .None)
+        }
+    }
+    let count: u64 = {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, dm_EVENT_BUF_CAP)
+        ui.poll_live(host, wait_ms, mut into, BtLiveSys.live_frame_sym(), slot)
+    }
+    let BtLive { app: returned, mux: shared, resized } = std.hot.box_into_inner<BtLive>(slot)
+    app = move returned
+    bt_mux_release(move shared)
+    (count, resized)
+}

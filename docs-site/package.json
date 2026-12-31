@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "sync": "node sync-docs.mjs",
+    "knowledge": "node ../tools/knowledge/cli.mjs serve --root \"$PWD/..\" --docs-root \"$PWD/public\"",
     "predev": "node sync-docs.mjs",
     "dev": "vitepress dev",
     "prebuild": "node sync-docs.mjs",

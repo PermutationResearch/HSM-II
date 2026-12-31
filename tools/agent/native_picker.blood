@@ -17,6 +17,7 @@ struct OmpRow {
     title: str = ""
     provider: str = ""
     roles: Vec<str> = []
+    suggested: Vec<str> = []
     recent: bool = false
     effort: str = ""
 }
@@ -27,7 +28,7 @@ struct OmpScope {
     effort: str = "default"
 }
 
-const OMP_EFFORTS: [str; 6] = ["default", "minimal", "low", "medium", "high", "xhigh"]
+const OMP_EFFORTS: [str; 7] = ["default", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 fn omp_scope(rows: [OmpRow], effort: str) -> OmpScope {
     let scope = OmpScope {}
@@ -35,6 +36,8 @@ fn omp_scope(rows: [OmpRow], effort: str) -> OmpScope {
     for row in rows {
         if !row.provider.is_empty() && !scope.providers.contains(row.provider) { scope.providers.push(row.provider.clone()) }
     }
+    // Recent models reorder independently of the provider rail.
+    scope.providers.sort()
     scope
 }
 
@@ -64,6 +67,38 @@ priv fn omp_field(text: str) -> str {
     std.text.replace(std.text.replace(std.text.replace(plain(text), "\n", " "), "\t", " "), "|", "/")
 }
 
+// Scope metadata v1. A bit per supported benchmark route. Compute from the
+// whole provider rail, independently of the current query and visible window.
+// No endpoint, account, price or credential is sent to the renderer.
+fn omp_frontier_scope(rows: [OmpRow], scope: OmpScope) -> str {
+    let provider = if scope.active > 0 && scope.active <= scope.providers.len() { scope.providers[scope.active - 1].clone() } else { "" }
+    let codes = ""
+    for row in rows {
+        if !provider.is_empty() && row.provider != provider { continue }
+        let id = std.text.lower(row.label)
+        let key = match id {
+            "refuseless/minimax-m3.1-flash" => "M",
+            "openai/gpt-6-luna" | "openai-codex/gpt-6-luna" => "L",
+            "deepseek/deepseek-flash" | "deepseek/deepseek-v4-flash" | "deepseek/deepseek-v4-flash-vision-exp" => "D",
+            "refuseless/kimi-k3.1-pro" | "refuseless/moonshotai/kimi-k3.1-pro" => "K",
+            "openai/gpt-6.1-terra" | "openai-codex/gpt-6.1-terra" => "T",
+            "openai/gpt-6.2-sol" | "openai-codex/gpt-6.2-sol" => "S",
+            "openai/gpt-6.3-astra" => "A",
+            "openai/gpt-6.2-astra" | "openai-codex/gpt-6.2-astra" => "B",
+            "openai/gpt-6.1-sol" | "openai-codex/gpt-6.1-sol" => "C",
+            "openai/gpt-6-sol" | "openai-codex/gpt-6-sol" => "E",
+            "openai/gpt-6-astra" | "openai-codex/gpt-6-astra" => "G",
+            "openai/gpt-5.6-luna" | "openai-codex/gpt-5.6-luna" => "U",
+            "deepseek/deepseek-v4-pro" => "P",
+            "fireworks/deepseek-v4.1-flash" | "fireworks/accounts/fireworks/models/deepseek-v4.1-flash" => "F",
+            "openrouter/deepseek/deepseek-v4.1-flash-1214" => "R",
+            _ => "",
+        }
+        if !key.is_empty() && !codes.contains(key) { codes.push(key) }
+    }
+    if codes.is_empty() { "" } else { "|v1$codes!" }
+}
+
 fn omp_frame(mode: str, rows: [OmpRow], query: str, matches: [u64], at: u64, first: u64, count: u64, width: u64, scope: OmpScope = OmpScope {}) -> str {
     let lines: Vec<str> = ["omp · Blood | $mode | ${matches.len()}", "Search: ${last_columns(omp_field(query), width - 8)}"]
     for i in first..std.num.min(matches.len(), first + count) {
@@ -84,10 +119,11 @@ fn omp_frame(mode: str, rows: [OmpRow], query: str, matches: [u64], at: u64, fir
         let names: Vec<str> = []
         for i in first..std.num.min(matches.len(), first + count) {
             let row = rows[matches[i]]
-            roles.push(std.text.join(row.roles, ","))
+            let tags = [if row.suggested.contains(role) { "~$role" } else { role.clone() } for role in row.roles]
+            roles.push(std.text.join(tags, ","))
             names.push(omp_field(row.title))
         }
-        lines.push(first_columns("Scope: $recent|$first|${omp_field(scope.effort)}|${scope.active}|${std.text.join(scope.providers, ",")}", width))
+        lines.push(first_columns("Scope: $recent|$first|${omp_field(scope.effort)}|${scope.active}|${std.text.join(scope.providers, ",")}${omp_frontier_scope(rows, scope)}", width))
         lines.push(first_columns("Roles: ${std.text.join(roles, "|")}", width))
         lines.push(first_columns("Names: ${std.text.join(names, "|")}", width))
     } else if mode == "folder" {
@@ -121,7 +157,6 @@ fn omp_picker_index(key: str, code: str, size: u64) -> Option<u64> {
 /// Project imported aliases onto the slider without changing their
 /// provider value until the user explicitly adjusts it.
 fn omp_effort_tick(effort: str) -> u64 {
-    if effort == "max" { return 5 }
     if effort == "persistent" { return 4 }
     for i in 0u64..OMP_EFFORTS.len() { if OMP_EFFORTS[i] == effort { return i } }
     0
@@ -151,6 +186,13 @@ priv fn omp_selected(row: OmpRow, scope: OmpScope) -> OmpRow {
     let selected = row.clone()
     selected.effort = scope.effort.clone()
     selected
+}
+
+/// A first Escape clears a model search in place. A second leaves the sheet.
+fn omp_clear_query(mode: str, mut line: Line) -> bool {
+    if mode != "model" || line.text.is_empty() { return false }
+    line = Line.with([])
+    true
 }
 
 priv fn omp_pick(mode: str, rows: [OmpRow], initial: u64, effort: str = "") -> Option<OmpRow> needs { std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } {
@@ -184,6 +226,7 @@ priv fn omp_pick(mode: str, rows: [OmpRow], initial: u64, effort: str = "") -> O
                 .Ok(n) => if n == 0 { return .None },
                 .Err(e) => {
                     if !(e.kind is .TimedOut) { return .None }
+                    if pending.len() == 1 && pending[0] == 27 && omp_clear_query(mode, mut line) { pending = []; at = 0; continue }
                     if pending.len() == 1 && pending[0] == 27 { return .Some(OmpRow { label: "", detail: "", value: "", action: "back" }) }
                     pending = []
                     continue
@@ -196,6 +239,7 @@ priv fn omp_pick(mode: str, rows: [OmpRow], initial: u64, effort: str = "") -> O
         let key = picked_key(std.text.from_utf8_lossy(pending[0..n]))
         pending = [pending[i] for i in n..pending.len()]
         if key == "\x03" || key == "\x04" { return .None }
+        if key == "\x1b" && omp_clear_query(mode, mut line) { at = 0; continue }
         if key == "\x1b" { return .Some(OmpRow { label: "", detail: "", value: "", action: "back" }) }
         if key == "\t" && (mode == "providers" || mode == "models") { return .Some(OmpRow { label: "", detail: "", value: "", action: "skip" }) }
         if mode == "model" {
@@ -353,7 +397,20 @@ fn omp_promote(rows: [OmpRow], recent: [str]) -> Vec<OmpRow> {
     out
 }
 
-priv fn omp_tag(mut rows: Vec<OmpRow>, set: Settings) needs { std.sys.Env } {
+// Browser-only suggestions. They must never become agent routing decisions.
+fn omp_suggest(mut rows: Vec<OmpRow>, role: str, id: str) {
+    if id.is_empty() { return }
+    for row in rows { if row.roles.contains(role) { return } }
+    for i in 0..rows.len() {
+        if rows[i].value == id {
+            rows[i].roles.push(role.clone())
+            rows[i].suggested.push(role.clone())
+            return
+        }
+    }
+}
+
+priv fn omp_tag(mut rows: Vec<OmpRow>, set: Settings, imported: std.json.Value) needs { std.sys.Env } {
     let roles: Vec<str> = ["default", "smol", "slow", "tiny", "plan", "commit", "vision", "task", "judge", "advisor"]
     for source in [set.value("modelRoles", "modelRoles") ?? std.json.Value.Null, dig(set.preset(), ["modelRoles"])] {
         for role in names_in(source) { if !roles.contains(role) { roles.push(role.clone()) } }
@@ -365,6 +422,21 @@ priv fn omp_tag(mut rows: Vec<OmpRow>, set: Settings) needs { std.sys.Env } {
         for i in 0..rows.len() {
             if rows[i].value == id { rows[i].roles.push(role.clone()); break }
         }
+    }
+    if !dig(imported, ["models"]).is_array() { return }
+    // OMP 19.9 resolves smol and slow via the configured default, tiny
+    // via smol and advisor via a configured slow or the catalog chain.
+    let base = set.role("default")
+    let small = set.role("smol")
+    let slow = set.role("slow")
+    for role in ["smol", "slow", "tiny", "advisor"] {
+        if !set.role(role).is_empty() { continue }
+        let id = match role {
+            "advisor" => if slow.is_empty() { text_at(imported, "suggestedAdvisor") } else { slow.clone() },
+            "tiny" => if small.is_empty() { base.clone() } else { small.clone() },
+            _ => base.clone(),
+        }
+        omp_suggest(mut rows, role, id)
     }
 }
 
@@ -381,43 +453,82 @@ fn omp_import_models(imported: std.json.Value, provider: str, current: str, enab
     rows
 }
 
+// An OMP account describes the catalog, not permission to send a request
+// to the active gateway. Leave OMP-only choices visible but unselectable.
+fn omp_native_routes(mut rows: Vec<OmpRow>, native: [str], aliases: std.json.Value) {
+    for i in 0..rows.len() {
+        if one_of(native, maker_named(rows[i].provider)) || aliases.get_view(rows[i].value) is .Some(_) { continue }
+        rows[i].available = false
+        rows[i].detail = "Disabled · OMP only"
+    }
+}
+
+fn omp_rank(rows: [OmpRow], local: [str], imported: std.json.Value) -> Vec<OmpRow> {
+    let recent = [id.clone() for id in local]
+    for id in words_in(dig(imported, ["recent"])) { if !recent.contains(id) { recent.push(id.clone()) } }
+    // OMP's Recent section is the union of usage and assigned models.
+    // Keep this separate from actual last-used history.
+    for row in rows {
+        if !row.roles.is_empty() && !recent.contains(row.value) { recent.push(row.value.clone()) }
+    }
+    omp_promote(rows, recent)
+}
+
+fn Talk.native_catalog_enabled(t: Talk) -> bool needs { std.sys.Env } {
+    native_omp() && t.kept.engine is .Local && (t.set.value("ompImport", "models") ?? std.json.Value.Null).is_array()
+}
+
+fn omp_cycle_models(order: [str], available: [str]) -> Vec<str> {
+    let kept = [id.clone() for id in order if one_of(available, id)]
+    if kept.is_empty() { return [id.clone() for id in available] }
+    kept
+}
+
+// Disabled rows are informational and cannot replace local discovery.
+priv fn omp_has_choice(rows: [OmpRow]) -> bool {
+    for row in rows { if row.available { return true } }
+    false
+}
+
 fn Talk.omp_catalog(t: Talk, provider: str, setup: bool) -> Vec<OmpRow> needs { Machine } fails { Failed } {
     let rows: Vec<OmpRow> = []
     let current = if t.needs_login { "" } else { t.kept.model.clone() }
-    let enabled = scoped_list(own_part("enabledModels")?)
-    if t.kept.engine is .Omp {
-        let imported = own_part("ompImport")?
-        if dig(imported, ["models"]).is_array() {
-            let choices = omp_import_models(imported, provider, current, enabled, scoped_list(own_part("disabledProviders")?))
-            if setup { return choices }
-            omp_tag(mut choices, t.set)
-            let recent = omp_recent(current)
-            for id in words_in(dig(imported, ["recent"])) { if !recent.contains(id) { recent.push(id.clone()) } }
-            return omp_promote(choices, recent)
+    let settings = model_settings()?
+    let enabled = scoped_list(settings.section("enabledModels"))
+    let off = scoped_list(settings.section("disabledProviders"))
+    let imported = if t.kept.engine is .Omp || t.kept.engine is .Local { settings.section("ompImport") } else { std.json.Value.Null }
+    if dig(imported, ["models"]).is_array() {
+        rows = omp_import_models(imported, provider, current, enabled, off)
+        if t.kept.engine is .Omp {
+            if setup { return rows }
+            omp_tag(mut rows, t.set, imported)
+            return omp_rank(rows, omp_recent(current), imported)
         }
     }
     if t.kept.engine is .Local {
-        let providers = own_part("providers")?
-        for p in places()? {
+        let providers = settings.section("providers")
+        let aliases = settings.section("models")
+        let available = places_for(providers, off)?
+        omp_native_routes(mut rows, [maker_named(p.name) for p in available], aliases)
+        for p in available {
             if !provider.is_empty() && p.name != provider { continue }
             for m in parts_of(dig(providers, [p.name.clone(), "models"])) {
                 let id = m.as_str() ?? text_at(m, "id")
                 if id.is_empty() || !model_enabled(enabled, p.name, id) { continue }
                 omp_add_model(mut rows, "${p.name}/$id", current, "Configured", m)
             }
-            if !provider.is_empty() && rows.is_empty() && (try p.offered(3)) is .Ok(ids) {
+            if !provider.is_empty() && !omp_has_choice(rows) && (try p.offered(3)) is .Ok(ids) {
                 for id in ids {
                     if !id.is_empty() && model_enabled(enabled, p.name, id) { omp_add_model(mut rows, "${p.name}/$id", current, "Available", .Null) }
                 }
             }
         }
-        let aliases = own_part("models")?
         for n in names_in(aliases) {
             if (try choose(n, t.kept.url)) is .Ok(c) && (provider.is_empty() || provider == c.place.name) {
                 omp_add_model(mut rows, n, current, "Configured", dig(aliases, [n.clone()]))
             }
         }
-        if !setup && provider.is_empty() && !t.needs_login && rows.is_empty() && (try choose(current, t.kept.url)) is .Ok(c) && (try c.place.offered(3)) is .Ok(ids) {
+        if !setup && provider.is_empty() && !t.needs_login && !omp_has_choice(rows) && (try choose(current, t.kept.url)) is .Ok(c) && (try c.place.offered(3)) is .Ok(ids) {
             for id in ids {
                 if id.is_empty() || !model_enabled(enabled, c.place.name, id) { continue }
                 let name = if current.starts_with("${c.place.name}/") { "${c.place.name}/$id" } else { id.clone() }
@@ -426,13 +537,23 @@ fn Talk.omp_catalog(t: Talk, provider: str, setup: bool) -> Vec<OmpRow> needs { 
         }
     }
     if provider.is_empty() {
-        for name in t.set.list("chat", "cycle") { omp_add_model(mut rows, name, current, "Configured", .Null) }
-        omp_add_model(mut rows, t.set.role("default"), current, "Default", .Null)
-        omp_add_model(mut rows, current, current, "Current", .Null)
+        let extra = t.set.list("chat", "cycle")
+        let default_model = t.set.role("default")
+        extra.push(default_model.clone())
+        extra.push(current.clone())
+        for name in extra {
+            let span = std.text.splitn(name, "/", 2u64)
+            if t.kept.engine is .Local && span.len() == 2 {
+                // Imported entries were filtered above. A stale cycle or
+                // default must not bring a disabled account back.
+                if omp_imported_provider(imported, span[0]) || switched_off(off, span[0]) || !model_enabled(enabled, span[0], span[1]) { continue }
+            }
+            omp_add_model(mut rows, name, current, if name == default_model { "Default" } else { "Configured" }, .Null)
+        }
     }
     if !setup {
-        omp_tag(mut rows, t.set)
-        return omp_promote(rows, omp_recent(current))
+        omp_tag(mut rows, t.set, imported)
+        return omp_rank(rows, omp_recent(current), imported)
     }
     rows
 }
@@ -441,16 +562,38 @@ fn Talk.native_models(mut t: Talk, provider: str, setup: bool) -> bool needs { M
     let rows = t.omp_catalog(provider, setup)?
     let at: u64 = 0
     for i in 0..rows.len() { if rows[i].value == t.kept.model { at = i } }
-    let pick = omp_pick(if setup { "models" } else { "model" }, rows, at, t.kept.think) ?? return false
+    let effort = t.kept.think.clone()
+    if !setup && t.kept.engine is .Local && !t.needs_login && (try t.mind.choice()) is .Ok(c) && !c.think.is_empty() {
+        effort = if c.think == "none" { "off" } else { c.think.clone() }
+    }
+    if effort.is_empty() && !setup {
+        let level = t.set.word("", "ompImport", "defaultThinkingLevel", "")
+        for model in parts_of(t.set.value("ompImport", "models") ?? std.json.Value.Null) {
+            if text_at(model, "id") == t.kept.model && omp_model_levels(model).contains(level) { effort = level.clone(); break }
+        }
+    }
+    let pick = omp_pick(if setup { "models" } else { "model" }, rows, at, effort) ?? return false
     if pick.action == "back" { return true }
     if pick.action == "skip" { return false }
     let name = pick.value.clone()
     if pick.action == "typed" && !provider.is_empty() && !name.contains("/") { name = "$provider/$name" }
-    if t.kept.engine is .Local && !t.needs_login && name != t.kept.model { let _ = choose(name, t.kept.url)?.place.keys()? }
     t.select_model(name)?
-    if !setup && !pick.effort.is_empty() {
+    if !setup && !pick.effort.is_empty() && pick.effort != effort {
         let chosen = if pick.effort == "default" { "" } else { pick.effort.clone() }
-        if chosen != t.kept.think { t.kept.think = chosen.clone(); t.mind.think = chosen; t.settle()? }
+        let owner = ""
+        if t.kept.engine is .Local && !chosen.is_empty() {
+            for model in parts_of(t.set.value("ompImport", "models") ?? std.json.Value.Null) {
+                if text_at(model, "id") != name { continue }
+                if !omp_model_levels(model).contains(chosen) { return true }
+                owner = name.clone()
+                break
+            }
+        }
+        t.kept.picker_model = owner.clone()
+        t.mind.picker_model = owner
+        t.kept.think = chosen.clone()
+        t.mind.think = chosen
+        t.settle()?
     }
     if setup {
         try {

@@ -35,7 +35,7 @@ __bt_prompt() {
             dir) text=${PWD/#$HOME/\~} color=4 ;;
             git)
                 text=$(command git symbolic-ref --short HEAD 2>/dev/null || command git rev-parse --short HEAD 2>/dev/null)
-                [[ -n $text && -n $(command git status --porcelain 2>/dev/null) ]] && text+='*'
+                [[ -n $text && -z $(command git config --show-scope --get-regexp '^filter[.]' 2>/dev/null | command grep -E '^(local|worktree)') && -n $(command git --no-optional-locks -c core.fsmonitor=false status --porcelain --ignore-submodules=dirty 2>/dev/null) ]] && text+='*'
                 color=5 ;;
             status) (( code )) && text="✗ $code" color=1 ;;
             duration) (( took >= 1 )) && text="${took%.*}s" color=3 ;;
@@ -73,7 +73,7 @@ __bt_prompt() {
             dir) text=${PWD/#$HOME/\~} color=4 ;;
             git)
                 text=$(command git symbolic-ref --short HEAD 2>/dev/null || command git rev-parse --short HEAD 2>/dev/null)
-                [ -n "$text" ] && [ -n "$(command git status --porcelain 2>/dev/null)" ] && text+='*'
+                [ -n "$text" ] && [ -z "$(command git config --show-scope --get-regexp '^filter[.]' 2>/dev/null | command grep -E '^(local|worktree)')" ] && [ -n "$(command git --no-optional-locks -c core.fsmonitor=false status --porcelain --ignore-submodules=dirty 2>/dev/null)" ] && text+='*'
                 color=5 ;;
             status) [ "${__bt_code:-0}" -ne 0 ] && text="✗ $__bt_code" color=1 ;;
             host) [ -n "$SSH_CONNECTION" ] && text=${HOSTNAME%%.*} color=2 ;;
@@ -111,7 +111,7 @@ function fish_prompt
                 set text (string replace -- $HOME '~' $PWD); set color 4
             case git
                 set text (command git symbolic-ref --short HEAD 2>/dev/null; or command git rev-parse --short HEAD 2>/dev/null)
-                test -n "$text"; and test -n "$(command git status --porcelain 2>/dev/null)"; and set text "$text*"
+                test -n "$text"; and test -z "$(command git config --show-scope --get-regexp '^filter[.]' 2>/dev/null | command grep -E '^(local|worktree)')"; and test -n "$(command git --no-optional-locks -c core.fsmonitor=false status --porcelain --ignore-submodules=dirty 2>/dev/null)"; and set text "$text*"
                 set color 5
             case status
                 test $code -ne 0; and set text "✗ $code"; and set color 1

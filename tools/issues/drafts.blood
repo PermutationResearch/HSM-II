@@ -62,16 +62,18 @@ pub fn drafts() -> Vec<Draft> needs { Own } {
 
 pub fn Draft.keep(d: Draft) needs { Own } fails { Refused } { put(draft_file(d.id), std.json.encode(d))? }
 
-/// Older drafts for the same issue say what is no longer so.
+/// Older drafts for the same issue say what is no longer so. A finished change
+/// is so still, whatever is answered or said beside it.
 pub fn Draft.offer(d: Draft) needs { Own } fails { Refused } {
-    drop_drafts(d.repo, d.number, "replaced by ${d.id}")?
+    drop_drafts(d.repo, d.number, "replaced by ${d.id}", "", if d.kind == "run" { "" } else { "run" })?
     let x = d.clone()
     x.made = now()
     x.keep()?
 }
 
-pub fn drop_drafts(repo: str, number: u64, why: str, kind: str = "") needs { Own } fails { Refused } {
+pub fn drop_drafts(repo: str, number: u64, why: str, kind: str = "", but: str = "") needs { Own } fails { Refused } {
     for o in drafts() {
+        if !but.is_empty() && o.kind == but { continue }
         if o.state == "ready" && o.repo == repo && o.number == number && (kind.is_empty() || o.kind == kind) { let x = o.clone(); x.state = "dropped"; x.why = why.clone(); x.keep()? }
     }
 }
@@ -148,8 +150,26 @@ priv struct Inline { path: str, line: u64, side: str, body: str }
 @derive(std.Json)
 priv struct ReviewCall { commit_id: str, event: str, body: str, comments: Vec<Inline> }
 
+/// The yes was to what was shown. Meanwhile it may have been posted from another
+/// terminal, dropped, or replaced.
+priv fn Draft.unchanged(d: Draft) needs { Own } fails { Refused } {
+    let x = draft_named(d.id)?
+    if x.state != "ready" { fail Refused { why: "${d.id} was ${x.state} meanwhile; nothing was posted" } }
+    if std.json.encode(x) != std.json.encode(d) { fail Refused { why: "${d.id} was changed meanwhile; nothing was posted. Look at it again" } }
+}
+
+/// `code-agent` starts the upload after its own yes, with a word only that
+/// posting knows: without it anybody could put pictures up unasked.
+pub fn upload_after_yes(id: str, word: str) needs { Own } fails { Refused } {
+    let file = std.path.join(home(), "drafts/.${sound(id)?}.yes")
+    let kept = std.sys.Fs.read_text(file) ?? ""
+    if kept.is_empty() || kept != word { fail Refused { why: "pictures go up when their draft is posted: issues post $id" } }
+    let _ = try std.sys.Fs.remove(file)
+    draft_named(id)?.album.upload(id)?
+}
+
 /// Shows a draft and posts it after a typed yes. No option leaves that out.
-pub fn post(id: str, s: Settings, me: str) -> u8 needs { Own, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+pub fn post(id: str, s: Settings, me: str) -> u8 needs { Own, std.sys.Stdio, std.sys.Random } fails { Refused, std.sys.IoError } {
     let d = draft_named(id)?
     if d.state != "ready" { fail Refused { why: "$id was ${d.state} already${if d.url.is_empty() { "" } else { ": ${d.url}" }}${if d.why.is_empty() { "" } else { ": ${d.why}" }}" } }
     need_person()?
@@ -166,19 +186,26 @@ pub fn post(id: str, s: Settings, me: str) -> u8 needs { Own, std.sys.Stdio } fa
     let first = !d.notes.is_empty() || !d.body.is_empty() || !d.labels.is_empty() || !d.remove.is_empty() || !d.close.is_empty() || people || d.kind == "tag" || d.kind == "eyes" || d.kind == "refusal"
     if first {
         if !said_yes("Post it?")? { std.sys.Stdio.eprintln("nothing was posted"); return 1 }
+        d.unchanged()?
         if repo.forgejo.is_empty() { d.send_github(s)? } else { d.send_forgejo(repo)? }
     }
     if !d.run.is_empty() {
         // It shows the whole change and asks for its own yes at this terminal.
         let words: Vec<str> = [agent(), "post", d.run.clone()]
-        let env: Vec<str> = []
+        let env: Vec<str> = ["AGENT_PROJECT_MODE=isolated"]
         if !repo.forgejo.is_empty() {
             env.push("AGENT_FORGEJO=${repo.forgejo}")
             env.push("AGENT_FORGEJO_REPO=${repo.name}")
             env.push("AGENT_FORGEJO_HEADER=${repo.header_file()}")
         }
         // `code-agent` asks for the yes, so it starts the upload after it.
-        if !d.album.files.is_empty() { env.push("AGENT_AFTER_YES=${shell(me)} upload ${shell(d.id)}") }
+        let given = std.path.join(home(), "drafts/.${d.id}.yes")
+        defer { let _ = try std.sys.Fs.remove(given) }
+        if !d.album.files.is_empty() {
+            let word = std.text.to_hex(std.sys.Random.bytes(16) ?? fail Refused { why: "no random numbers" })
+            put(given, word)?
+            env.push("AGENT_AFTER_YES=${shell(me)} upload ${shell(d.id)} $word")
+        }
         if !d.author.is_empty() {
             let p = std.text.split_once(d.author, " <") ?? fail Refused { why: "`author` must be written as Name <mail>" }
             // Git takes these before what your own settings say.
@@ -196,6 +223,7 @@ pub fn post(id: str, s: Settings, me: str) -> u8 needs { Own, std.sys.Stdio } fa
         d.url = posted_of(d.run)
         t.pr = pull_in(d.url)
         t.keep()?
+        repo.notes(d.number, "Posted: ${d.url}")
         d.run = ""; d.keep()?
     }
     if people {

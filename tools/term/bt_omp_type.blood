@@ -1,0 +1,40 @@
+namespace bterm
+
+// These slots follow the terminal's four configurable faces and the two
+// dedicated thinking faces. Never replace the PTY font or a user font.
+priv const BT_OMP_REGULAR: u8 = ui.FACE_USER + 6u8
+priv const BT_OMP_MEDIUM: u8 = ui.FACE_USER + 7u8
+priv const BT_OMP_SEMIBOLD: u8 = ui.FACE_USER + 8u8
+
+priv fn bt_omp_bind_fonts(mut sh: ui.Window) needs { ui.WindowHost, std.os.Libc, std.sys.Fs } {
+    let me = std.os.self_path() ?? return
+    let dir = std.path.parent(me) ?? return
+    let resources = if dir.ends_with("/Contents/MacOS") {
+        std.path.join(std.path.parent(dir) ?? dir, "Resources")
+    } else { dir.clone() }
+    let fonts = std.path.join(resources, "bterm-fonts")
+    for (slot, style) in [(BT_OMP_REGULAR, "Regular"), (BT_OMP_MEDIUM, "Medium"), (BT_OMP_SEMIBOLD, "SemiBold"), (BT_THOUGHT_FACE, "Italic"), (BT_THOUGHT_BOLD, "BoldItalic")] {
+        let path = std.path.join(fonts, "Geist-$style.ttf")
+        // A window owns these descriptors. No system registration is needed.
+        if std.sys.Fs.exists(path) ?? false { let _ = sh.font(slot, path, 0u8) }
+    }
+}
+
+priv fn bt_omp_font(size: f32, face: u8) -> ui.Font {
+    let slot = if face == ui.FACE_REGULAR { BT_OMP_REGULAR }
+        else if face == ui.FACE_MEDIUM { BT_OMP_MEDIUM }
+        else if face == ui.FACE_SEMIBOLD { BT_OMP_SEMIBOLD }
+        else { face }
+    ui.Font.sized(size, slot)
+}
+
+priv fn bt_omp_text(mut v: ui.View<BtMsg>, ink: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { font: bt_omp_font(size, face), color: .Some(ink), text_trim: .Cap })
+}
+
+/// The ANSI output in Tern advances by 16 px at 1× and 33 px at 2×.
+/// Snap to a physical pixel without rounding up the half-point at 1×.
+priv fn bt_shell_pitch(backing: f32) -> f32 {
+    let scale = std.f32.max(1.0, backing)
+    (16.5 * scale).to_u64().to_f32() / scale
+}

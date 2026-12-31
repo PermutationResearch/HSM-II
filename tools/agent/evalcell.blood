@@ -286,6 +286,7 @@ pub fn tool_words(root: str, group: str, key: str) -> Vec<str> needs { std.sys.F
 
 priv fn tool_names_a_key(name: str) -> bool {
     let upper = std.text.upper(name)
+    if upper == "BLOOD_KNOWLEDGE_URL" { return true }
     for word in ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "COOKIE", "AUTH"] { if upper.contains(word) { return true } }
     false
 }

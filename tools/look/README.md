@@ -7,10 +7,12 @@ with ⌘⇧F (files) and ⌘⇧G (changes); it works in any other terminal too.
     look FILE               read a file
     look changes [FOLDER]   what has changed in its Git repository
     look find [FOLDER]      open a file by its name
-    look pick [FOLDER]      choose a file whose path is typed into Blood Terminal
-    look processes          what runs on this machine, the busiest first
-    look board FILE         a Markdown task list as cards
-    look db FILE            an SQLite database, through `sqlite3`
+
+look search [FOLDER] lines of a folder's files that hold some words
+look pick [FOLDER] choose a file whose path is typed into Blood Terminal
+look processes what runs on this machine, the busiest first
+look board FILE a Markdown task list as cards
+look db FILE an SQLite database, through `sqlite3`
 
 Arrows, Page Up and Down, the wheel, a click to choose and a second to open. The
 line at the bottom names the other keys: `e` opens your editor (`VISUAL`,
@@ -21,7 +23,8 @@ that have what you type; `t` and Enter with nothing shows all again), `.` shows 
 In the changes, `s` stages or unstages the chosen file, `c` runs `git commit` as
 you would, with your editor and the project's hooks, `l` shows the last 200
 commits as a graph, and `b` the branches: Enter switches, `a` makes a new one.
-Lists are read again every two seconds, so what an agent does shows up.
+Lists are read again every two seconds, so what an agent does shows up. A folder
+on another machine is read once, when you open it.
 
 In the changes of a file, `space` marks lines and `s` stages (or unstages) the
 marked ones, or the whole hunk under the cursor when none is marked. `x`

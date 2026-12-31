@@ -237,6 +237,8 @@ test("a busy server is asked again for the same sandbox", async (t) => {
   assert.equal((await l.run("run", "--", "x")).status, 0);
   assert.equal(l.orders.length, 2);
   assert.equal(l.orders[0].once, l.orders[1].once);
+  // All that the microVM server takes, as vibemon does.
+  assert.match(l.orders[0].once, /^[a-z0-9]{1,255}$/);
   l.clean();
 });
 

@@ -4,7 +4,7 @@ namespace look
 
 priv enum Press {
     Up, Down, Left, Right, Home, End, PgUp, PgDn, Del, Enter, Rub, Tab, Esc,
-    Ctrl(u8), Alt(str), Text(str), F2, F12, NextChange, PrevChange, Other,
+    Ctrl(u8), Alt(str), Text(str), Command(str), F2, F12, NextChange, PrevChange, Other,
     Pointer { button: u64, x: i64, y: i64, up: bool },
 }
 
@@ -141,8 +141,8 @@ priv fn Ed.picture(mut e: Ed, g: Grammars) -> str {
     if at < e.top { e.top = at }
     if at >= e.top + room { e.top = at + 1 - room }
     if e.top >= shown.len() { e.top = shown.len() - 1 }
-    let wide = "${e.lines.len()}".len()
-    let width = if e.width > wide + 3 { e.width - wide - 3 } else { 1 }
+    let wide = if e.line_numbers == "off" { 0u64 } else { "${e.lines.len()}".len() + 1 }
+    let width = if e.width > wide + 2 { e.width - wide - 2 } else { 1 }
     // How far down its own line the cursor is, and what of it cannot be shown.
     let down: u64 = 0
     let skip: u64 = 0
@@ -183,8 +183,7 @@ priv fn Ed.picture(mut e: Ed, g: Grammars) -> str {
             text = as_read
             inks = its
         }
-        let n = "${r + 1}"
-        while n.len() < wide { n = " $n" }
+        let n = editor_gutter(e.line_numbers, r, main.row, wide)
         let folds = if e.folded.contains(r) { "  ⋯ ${e.block_end(r) - r - 1} lines" } else { "" }
         let starts: Vec<u64> = [0]
         if e.wrap {
@@ -208,7 +207,7 @@ priv fn Ed.picture(mut e: Ed, g: Grammars) -> str {
             for x in inks { if x.hi > from && x.lo < to { cut_inks.push(Ink { lo: if x.lo > from { x.lo - from } else { 0 }, hi: std.num.min(x.hi, to) - from, scope: x.scope.clone() }) } }
             let cut_marks: Vec<u64> = []
             for m in marks { if m >= from && (m < to || last) { cut_marks.push(m - from) } }
-            let gutter = if s == 0 { "$n " } else { " ".repeat(wide + 1) }
+            let gutter = if s == 0 { n.clone() } else { " ".repeat(wide) }
             let fold = if s == 0 && e.folded.contains(r) { "▸" } else { " " }
             row_out(mut out, screen + 2, "\u{1b}[90m$gutter\u{1b}[0m$fold ${painted(text[from..to], cut_inks, cut_marks, width)}\u{1b}[90m${if last { folds.clone() } else { "" }}")
             if i == at && s == down { under = screen + 3 }
@@ -488,6 +487,7 @@ priv fn Ed.on_key(mut e: Ed, key: Press, mut server: Vec<Lsp>, mut pending: Vec<
         .Del => { e.keep_step(); e.cut_ahead() },
         .Tab => { e.keep_step(); e.insert("    ") },
         .Esc => e.curs = [e.curs[e.curs.len() - 1].clone()],
+        .Command(action) => e.line_action(action),
         .F2 => { e.asks = "Rename to"; e.words = "" },
         .F12 => e.follow(mut server),
         .NextChange => e.to_change(true),
@@ -565,7 +565,9 @@ pub fn edit(path: str, line: u64) -> u8 needs { All } fails { Failed, std.sys.Io
     let before = std.sys.Tty.raw_mode(tty)?
     std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[?2004l")?
     let server: Vec<Lsp> = []
-    if lsp_for(e.path, e.text()) is .Some(l) { server.push(l) }
+    if look_prefs().editor_lsp {
+        if lsp_for(e.path, e.text()) is .Some(l) { server.push(l) }
+    }
     let went = try edit_loop(mut e, mut server, tty)
     for l in move server { l.stop() }
     std.sys.Stdio.write_out("\u{1b}[?25h\u{1b}[?7h\u{1b}[?1049l")?
@@ -577,6 +579,8 @@ pub fn edit(path: str, line: u64) -> u8 needs { All } fails { Failed, std.sys.Io
 priv fn edit_loop(mut e: Ed, mut server: Vec<Lsp>, tty: std.os.Fd) needs { All } fails { std.sys.IoError } {
     let pending: Vec<(str, Vec<Change>)> = []
     let drawn = ""
+    let prefs = look_prefs()
+    let bindings = editor_bindings(prefs.editor_keys.view_of())
     let written = e.text()
     let sources = grammar_sources()
     let g = grammars(sources)
@@ -596,11 +600,48 @@ priv fn edit_loop(mut e: Ed, mut server: Vec<Lsp>, tty: std.os.Fd) needs { All }
         if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { break }
         e.said = ""
         let stay = true
-        for key in presses(into.view_of()) { if stay { stay = e.on_key(key, mut server, mut pending) } }
+        for key in presses(into.view_of()) {
+            if !stay { break }
+            let press = if e.asks.is_empty() && e.menu is .None { editor_key(key, bindings.view_of()) } else { key.clone() }
+            stay = e.on_key(press, mut server, mut pending)
+        }
         // What is not saved yet outlives a quit or a crash.
         let text = e.text()
         if text != written { e.remember(); written = text }
         if !stay { break }
     }
     if e.auto && e.changed() { e.save(false) }
+}
+
+
+priv fn editor_gutter(mode: str, row: u64, cursor: u64, wide: u64) -> str {
+    if mode == "off" { return "" }
+    let relative = mode == "relative" || (mode == "hybrid" && row != cursor)
+    let number = if !relative { row + 1 } else if row < cursor { cursor - row } else { row - cursor }
+    let label = "$number "
+    while label.len() < wide { label = " $label" }
+    label
+}
+
+test "editor gutters distinguish relative from hybrid at the cursor" {
+    assert editor_gutter("absolute", 10, 10, 4) == " 11 "
+    assert editor_gutter("relative", 10, 10, 4) == "  0 "
+    assert editor_gutter("relative", 4, 10, 4) == "  6 "
+    assert editor_gutter("hybrid", 10, 10, 4) == " 11 "
+    assert editor_gutter("hybrid", 12, 10, 4) == "  2 "
+    assert editor_gutter("off", 10, 10, 4).is_empty()
+}
+
+test "opening Markdown honors reading preferences without changing its text" {
+    let e = Ed { path: "fixture.md", lines: ["# title"], curs: [Cur { row: 0, col: 0 }] }
+    editor_preferences(mut e, LookPrefs {})
+    assert e.formed && !e.wrap && e.line_numbers == "absolute"
+    let prefs = LookPrefs { wrap_text: true, markdown_rendered: false, line_numbers: "relative" }
+    editor_preferences(mut e, prefs)
+    assert !e.formed && e.wrap && e.line_numbers == "relative"
+    e.path = "fixture.blood"
+    editor_preferences(mut e, prefs)
+    assert !e.wrap && e.lines[0] == "# title"
+    editor_preferences(mut e, LookPrefs { wrap_code: true })
+    assert e.wrap && e.lines[0] == "# title"
 }

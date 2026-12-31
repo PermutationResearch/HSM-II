@@ -90,6 +90,7 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
                 if has { std.sys.Stdio.write_out("$n ${if is_open(n) { "●" } else if k.pinned { "*" } else { " " }} ${padded(short(all.len()), 4)} ${padded(plain(std.path.file_name(k.root) ?? k.root), 24)} ${plain(title_of(n))}\n")? }
             }
         },
+        "owners" | "daemon" | "snapshot" => session_daemon(what, name)?,
         "render" => render_chat(wanted(name)?, words)?,
         // Which of these chats a running program has open.
         "lease" | "lease-json" => {
@@ -184,7 +185,7 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
             let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
             return match child.wait()? { .Code { code } => code, _ => 1 }
         },
-        _ => fail Failed { why: "it is sessions list, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, render, lease, moved, record or play" },
+        _ => fail Failed { why: "it is sessions list, owners, daemon, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, render, lease, moved, record or play" },
     }
     0
 }
@@ -193,8 +194,7 @@ priv fn say_where(name: str, me: str) needs { std.sys.Stdio } fails { std.sys.Io
 
 /// Whether a chat is going on in some terminal.
 pub fn is_open(name: str) -> bool needs { Machine } {
-    let pid = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(desk_of(name), "open")) ?? "0") ?? 0
-    pid > 0 && Posix.alive(pid.to_i32())
+    !name.contains("/") && session_owner_at(desk_of(name)) > 0
 }
 
 /// Deletes what is older than `days`: chats that are not pinned, runs whose
@@ -203,7 +203,7 @@ priv fn clean(days: u64, yes: bool) -> u8 needs { Machine, std.sys.Stdio } fails
     let line = std.sys.Clock.wall().ns - days.to_i64() * 86_400_000_000_000
     let n: u64 = 0
     for e in std.sys.Fs.list(desk_of("")) ?? [] {
-        if !(e.kind is .Dir) || e.hidden || e.name == "archive" { continue }
+        if !(e.kind is .Dir) || e.hidden || e.name == "archive" || e.name == "daemon" { continue }
         let at = desk_of(e.name)
         let newest = std.sys.Fs.stat(at)?.modified.ns
         for f in std.sys.Fs.list(at) ?? [] { let s = std.sys.Fs.stat(std.path.join(at, f.name)) ?? continue; newest = std.num.max(newest, s.modified.ns) }

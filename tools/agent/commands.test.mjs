@@ -143,8 +143,8 @@ test(
       );
       child.stdin.write("codex\n");
     });
-    assert.match(out, /sign in to which\?/);
-    assert.match(readFileSync(log, "utf8"), /^login status\nlogin\n/);
+    assert.match(out, /Sign in to a provider/);
+    assert.match(readFileSync(log, "utf8"), /^(login status\n)?login\n$/);
   },
 );
 

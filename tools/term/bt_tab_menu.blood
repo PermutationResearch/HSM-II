@@ -1,0 +1,80 @@
+namespace bterm
+
+priv fn bt_tab_color(name: str) -> Option<u32> {
+    match name {
+        "Red" => .Some(0xE76767), "Orange" => .Some(0xDC8947),
+        "Yellow" => .Some(0xE0BD53), "Green" => .Some(0x48AD81),
+        "Teal" => .Some(0x39B3AB), "Blue" => .Some(0x6497E7), "Purple" => .Some(0xA08AF0),
+        "Pink" => .Some(0xDD76AD), _ => .None,
+    }
+}
+
+priv fn bt_tab_options(m: BtWinModel, tab: u64, chat: bool) -> Vec<str> {
+    let options: Vec<str> = ["Rename tab…"]
+    if chat { options.push("Copy link to chat") }
+    let current = m.ws.tabs[tab].tint.clone()
+    for color in ["None", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"] {
+        let tick = if color == current || (current.is_empty() && color == "None") { "✓  " } else { "" }
+        options.push("Color\t$tick$color")
+    }
+    options.push("-")
+    bt_budget_options(mut options, m.ws.tabs[tab])
+    if m.platform is .MacOs && !m.ws.tabs[tab].scope_budget && (m.ws.tabs[tab].cpu_budget != 0 || m.ws.tabs[tab].ram_budget != 0) {
+        options.push(if m.ws.tabs[tab].live_budget { BT_LIVE_OFF.clone() } else { BT_LIVE_ON.clone() })
+    }
+    options.push("-")
+    options.push("New tab")
+    if tab > 0 { options.push("Move\tLeft") }
+    if tab + 1 < m.ws.tabs.len() { options.push("Move\tRight") }
+    if m.ws.tabs.len() > 1 { options.push("Move\tNew window") }
+    options.push(if m.locked { "Unlock session" } else { "Lock session" })
+    options.push("-")
+    options.push("Close tab")
+    options
+}
+
+priv fn bt_tab_context_menu(mut app: BtApp, win_id: u64, x: f32, y: f32, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let tab = bt_context_tab(app.wins[wi], x, y) ?? return
+    let m = app.wins[wi].model
+    let pane = m.ws.tabs[tab].focused
+    let chat = false
+    if bt_find_pane_idx(m.panes.view_of(), pane) is .Some(pi) {
+        chat = m.panes[pi].state.term.sink.tsp_editor("omp.editor", "input") is .Some(_) || app.extra.chats.contains(m.panes[pi].kept)
+    }
+    let options = bt_tab_options(m, tab, chat)
+    let rows: Vec<str> = []
+    for label in options {
+        let act: Option<BtAction> = match label {
+            "Rename tab…" => .Some(.RenameTab), "Copy link to chat" => bt_do_named("copy_chat_link"),
+            "New tab" => .Some(.NewTab), "Close tab" => .Some(.CloseTab), _ => .None,
+        }
+        let keys = match act { .Some(a) => km_find_action_shortcut(app.keymap.bindings.view_of(), a, app.platform), .None => "" }
+        rows.push(if keys.is_empty() { label.clone() } else { "$label\x0b$keys" })
+    }
+    let picked = web.context_choice(app.wins[wi].sh.host_handle(), x, y, rows)
+    match picked {
+        "Rename tab…" | "Copy link to chat" => {
+            bt_exec_action(mut app, win_id, .SelectTab(tab), mux, now_ns)
+            if picked == "Rename tab…" { bt_exec_action(mut app, win_id, .RenameTab, mux, now_ns) }
+            else if bt_copy_chat_link(mut app, win_id) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        },
+        "New tab" => bt_exec_action(mut app, win_id, .NewTab, mux, now_ns),
+        "Move\tNew window" => {
+            if bt_move_tab_to_window(mut app, win_id, tab, .None, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        },
+        "Move\tLeft" | "Move\tRight" => {
+            let dest = if picked == "Move\tLeft" { tab.saturating_sub(1u64) } else { tab + 1 }
+            if ly_move_tab(mut app.wins[wi].model.ws, tab, dest) { app.wins[wi].model.dirty = true }
+        },
+        "Lock session" | "Unlock session" => bt_exec_action(mut app, win_id, .LockSession, mux, now_ns),
+        "Close tab" => bt_request_close_tab(mut app, win_id, tab, mux, now_ns),
+        _ => if bt_live_menu(mut app, wi, tab, picked, now_ns) { return } else if picked.starts_with("Color\t") {
+            let color = picked[6..picked.len()].clone()
+            if color == "None" || bt_tab_color(color) is .Some(_) {
+                app.wins[wi].model.ws.tabs[tab].tint = if color == "None" { "" } else { color.clone() }
+                app.wins[wi].model.dirty = true
+            }
+        },
+    }
+}

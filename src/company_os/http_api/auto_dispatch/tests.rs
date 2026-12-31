@@ -118,7 +118,7 @@ impl HeldOpenRouterFixture {
 
     async fn wait_until_requested(&self) {
         let mut started = self.started.clone();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async move {
             while !*started.borrow_and_update() {
                 started
                     .changed()

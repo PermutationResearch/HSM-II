@@ -49,7 +49,7 @@ test "omp multi-line chat tracks the caret without turning the draft into conver
     let .Some(chat) = bt_omp_chat(t, bar, 1000.0, 600.0) else { assert false; return }
     assert chat.rows.len() == 2 && chat.editor.lines.len() == 3
     assert chat.editor.caret == 1 && chat.editor.before == "café猫" && chat.editor.after == "!"
-    assert chat.box.rise == 40.0
+    assert chat.box.rise == 44.0
     assert bt_omp_chat_press(chat, 160.0, 550.0, 1000.0, 600.0) == "\x1bp"
     assert bt_omp_chat_press(chat, 840.0, 550.0, 1000.0, 600.0) == "\r"
     t.feed_str("\x1b[B\r\x1b[7C")
@@ -93,8 +93,82 @@ test "omp dock holds one complete editor across reads without a painted prompt" 
 
 test "effort clicks and drags snap to the nearest painted tick and clamp at both ends" {
     assert bt_effort_index(-25.0, 222.0) == 0
-    for i in 0u64..6u64 {
-        assert bt_effort_index(11.0 + i.to_f32() * 40.0, 222.0) == i
+    for i in 0u64..7u64 {
+        assert bt_effort_index(11.0 + i.to_f32() * 40.0, 262.0) == i
     }
-    assert bt_effort_index(280.0, 222.0) == 5
+    assert bt_effort_index(280.0, 262.0) == 6
+}
+
+test "omp composer uses the same 22 point pitch for draft wrapping and pointer targets" {
+    let home = BtOmp { dock: true, lines: ["one", "two", "three"], caret: 2, before: "three" }
+    let .Some(box) = bt_omp_layout(home, 860.0, 556.0) else { assert false; return }
+    assert box.rise == 44.0
+    let (start, end) = bt_draft_window(home, box)
+    assert start == 0 && end == 3
+    let shell = ui.Window.headless(.Dark)
+    let x = box.left + 19.0
+    provide { ui.WindowHost } {
+        assert bt_draft_click(shell, home, box, x, box.top + 35.5) == "\x1b[94;0;0~"
+        assert bt_draft_click(shell, home, box, x, box.top + 36.0) == "\x1b[94;1;0~"
+        assert bt_draft_click(shell, home, box, x, box.top + 57.5) == "\x1b[94;1;0~"
+        assert bt_draft_click(shell, home, box, x, box.top + 58.0) == "\x1b[94;2;0~"
+    }
+}
+
+test "picker marks preserve the whale fill and draw both sides of stroked icons within canvas capacity" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 16.0, 16.0), 0u64)
+    let ink = ui.Color.from_rgb(0x4D6BFE, 1.0)
+    bt_mark_whale(mut c, ink)
+    // Four independent contour fans, a fin and the open belly stroke.
+    assert c.tri_len() == 49 && c.len() >= 1 && c.dropped() == 0
+    c.begin()
+    bt_mark_infinity(mut c, ink)
+    assert c.tri_len() == 0 && c.len() >= 8 && c.dropped() == 0
+    c.begin()
+    bt_mark_lobes(mut c, ink)
+    assert c.tri_len() == 0 && c.len() >= 13 && c.dropped() == 0
+}
+
+test "welcome wave converges to the lockup and hands off to a ten Hz ambient sky" {
+    let start = bt_sky_frame(0, 0, 390.0)
+    assert start.radius == 0.0 && start.band == 0.0 && start.mark_alpha == 1.0
+    assert start.size == 8.0 && start.mark_x == 0.0 && start.head > 460.0
+    assert bt_sky_mark(start, 0.0, start.mark_y + 100.0, 0.0)
+    assert !bt_sky_mark(start, 0.0, start.mark_y, 0.0)
+    let landing = bt_sky_frame(690, 199, 390.0)
+    assert landing.mark_x == -47.0 && landing.mark_y == 186.0
+    assert landing.band > 0.0 && landing.mark_alpha > 0.0 && landing.mark_alpha < 1.0
+    assert landing.drift == bt_sky_frame(700, 100, 390.0).drift
+    let settled = bt_sky_frame(2300, 200, 390.0)
+    assert settled.burst == 0.0 && settled.band == 1.0 && settled.mark_alpha == 0.0
+    assert settled.drift > landing.drift
+    assert bt_sky_band(0.0, -1.0, settled.drift) == 0.0
+    assert bt_sky_band(700.0, 0.0, settled.drift) == 0.0
+    assert bt_sky_ramp(0.0) == 0 && bt_sky_ramp(0.15) == 1 && bt_sky_ramp(1.0) == 7
+}
+
+test "dot matrix hills drift while the ordered lattice stays fixed" {
+    let hills = bt_sky_hills(35.0, 0.0)
+    let later = bt_sky_hills(35.0, 1.0)
+    assert hills[0] != later[0] && hills[2] != later[2]
+    assert bt_sky_density(hills, hills[0] - 1.0, 1.0) == 1.0
+    assert bt_sky_density(hills, 161.0, 2.4) == 0.0
+    assert bt_sky_threshold(2, 3) == bt_sky_threshold(10, 11)
+    assert bt_sky_threshold(2, 3) != bt_sky_threshold(3, 3)
+    assert bt_sky_ellipse(0.0, 0.0) == 1.0 && bt_sky_ellipse(0.0, -10.0) == 0.0
+}
+
+test "Reader shader integrates partial cells and keeps native clock and dither boundaries" {
+    assert bt_sky_overlap(0.0, 0.0, 4.5, 9.0) == 1.0
+    assert bt_sky_overlap(4.5, 0.0, 4.5, 9.0) == 0.5
+    assert bt_sky_overlap(9.0, 0.0, 4.5, 9.0) == 0.0
+    assert bt_sky_overlap(0.0, 0.0, 2.25, 4.5) == 0.25
+    let middle = bt_sky_frame(800, 800, 390.0)
+    assert (middle.time - 1.52).abs() < 0.0001
+    assert (middle.size * 44.0 - 52.0).abs() < 0.001
+    assert (bt_sky_frame(1030, 1000, 390.0).time - 1.75).abs() < 0.0001
+    assert bt_sky_threshold(0, 0) == 0.5 / 64.0
+    assert bt_sky_threshold(1, 0) == 48.5 / 64.0
+    assert bt_sky_threshold(2, 3) != bt_sky_threshold(6, 7)
+    assert bt_sky_life(0.1, 0.0) == 1.0 && bt_sky_life(1.35, 1.0) == 0.0
 }

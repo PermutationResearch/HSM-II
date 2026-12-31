@@ -22,16 +22,17 @@ pub fn memories(root: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
 
 pub fn Shop.memory(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<Remember>("memory", input)?
+    let root = s.memory_root()
     match a.action {
         "keep" => {
             let fact = one_line(hidden(a.text), 1_000)
             if fact.is_empty() { fail Failed { why: "say what to keep in `text`" } }
-            if memories(s.root).contains(fact) { return "that is known already" }
-            keep_fact(s.root, a.everywhere, fact)?
+            if memories(root).contains(fact) { return "that is known already" }
+            keep_fact(root, a.everywhere, fact)?
             "kept"
         },
         "find" => {
-            let all = memories(s.root)
+            let all = memories(root)
             let out: str = ""
             for k in 0..all.len() {
                 let hit = std.text.trim(a.text).is_empty()
@@ -40,7 +41,7 @@ pub fn Shop.memory(s: Shop, input: str) -> str needs { Machine } fails { Failed 
             }
             if out.is_empty() { "nothing is known about that" } else { out }
         },
-        "drop" => { drop_fact(s.root, a.number)?; "dropped" },
+        "drop" => { drop_fact(root, a.number)?; "dropped" },
         "reflect" => s.reflect(a.text)?,
         _ => fail Failed { why: "action is keep, find, drop or reflect" },
     }
@@ -91,7 +92,10 @@ pub fn Talk.learn(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.
         if !line.starts_with("- ") || n >= 5 { continue }
         let fact = one_line(hidden(line[2..line.len()].clone()), 1_000)
         if known.contains(fact) { continue }
-        t.keep_known(fact)?
+        if !experience_helper().is_empty() {
+            let receipt = t.shop.suggest_lesson("{\"memory\":${std.json.encode(fact)}}", "learn")?
+            v.say("${plain(receipt)}\n")?
+        } else { t.keep_known(fact)? }
         v.say("$DIM  + ${plain(fact)}$OFF\n")?
         n += 1
     }

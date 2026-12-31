@@ -8,7 +8,7 @@
     </dict></array>
     <key>NSSupportsLiveActivities</key><true/>
     <key>CFBundleIdentifier</key><string>ca.hsm.bterm.ios</string>
-    <key>CFBundleDisplayName</key><string>Blood Terminal</string>
+    <key>CFBundleDisplayName</key><string>Blood Chat</string>
     <key>CFBundleName</key><string>BloodTerminal</string>
     <key>CFBundleExecutable</key><string>BloodTerminal</string>
     <key>CFBundlePackageType</key><string>APPL</string>

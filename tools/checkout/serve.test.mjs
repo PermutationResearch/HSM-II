@@ -166,7 +166,7 @@ test("a snapshot mounts read-only", (t) => {
 
 test("the server mounts nothing without the ticket of the mount command", (t) => {
   const l = mounts(t);
-  l.ok("new", ".", "--name", "c");
+  l.ok("new", ".", "--name", "c", "--lazy");
   const { port } = JSON.parse(l.ok("--json", "serve", "start"));
   mkdirSync(l.at);
   const options = `vers=3,tcp,port=${port},mountport=${port},noresvport,locallocks,soft,retrycnt=0`;
@@ -612,7 +612,7 @@ test("a folder without Git opens as a copy, and so does one that cannot be mount
   assert.equal(readFileSync(join(plain.work, "a"), "utf8"), "hello\n");
 
   // The path of this state folder is too long for the server's socket.
-  const l = mounts(t);
+  const l = mounts(t, { ...FILES, ...BIG });
   l.env.CHECKOUTS_STATE = join(l.root, "s".repeat(100));
   const made = l.run("new", ".", "--name", "c");
   assert.equal(made.status, 0, made.stderr);
@@ -748,7 +748,7 @@ test("smb serves a checkout to smbclient, with a password", { skip: !hasSmb }, a
 
 test("smb gives a lazy checkout, and writes no snapshot", { skip: !hasSmb }, async (t) => {
   const l = lab(t, FILES);
-  l.ok("new", ".", "--name", "c");
+  l.ok("new", ".", "--name", "c", "--lazy");
   l.ok("snap", "c");
   const live = await smb(l, "c");
   assert.equal(live("get d\\b lazy").status, 0);
@@ -1028,7 +1028,7 @@ test("smb does not list the ._ files a Mac writes there", { skip: !hasSmb }, asy
 
 test("extended attributes stay with a file that is moved or copied", { skip: !onMac }, (t) => {
   const l = mounts(t);
-  l.ok("new", ".", "--name", "c");
+  l.ok("new", ".", "--name", "c", "--lazy");
   const sh = (line) => {
     const r = spawnSync("/bin/sh", ["-c", line], { cwd: l.work, encoding: "utf8" });
     assert.equal(r.status, 0, `${line}: ${r.stderr}`);
@@ -1445,7 +1445,7 @@ for (const how of ["is killed", "is restarted"]) {
   // A FUSE mount ends with its server, so only an NFS one keeps open files.
   test(`a file open in a mount stays open when the server ${how}`, needsNfs, (t) => {
     const l = lab(t, { "d/a": "first\nsecond\n" });
-    const path = l.ok("new", ".", "--name", "c").split("\n")[1].trim();
+    const path = l.ok("new", ".", "--name", "c", "--lazy").split("\n")[1].trim();
     const reading = openSync(join(path, "d/a"), "r");
     const writing = openSync(join(path, "d/b"), "w");
     renameSync(join(path, "d"), join(path, "e"));
@@ -1618,3 +1618,48 @@ exec smbclient "//$host/\${rest#*/}" -p "\${rest%%/*}" -U "\${who%%:*}%\${who#*:
     assert.deepEqual(server(), []);
   },
 );
+
+test("repeated opens notice tracked edits, rules and newly untracked files", needsNfs, (t) => {
+  const l = lab(t, { "d/a": "base\n", "d/b": "old\n", other: "same\n" });
+  const open = (name, ...args) => {
+    l.ok("new", ".", "--name", name, "--lazy", ...args);
+    return join(l.root, "work", name);
+  };
+  const first = open("first");
+  const second = open("second");
+  l.put("d/a", "new!\n");
+  // First read after a same-size source change must use the frozen bytes.
+  assert.equal(readFileSync(join(first, "d/a"), "utf8"), "base\n");
+  assert.equal(readFileSync(join(second, "d/a"), "utf8"), "base\n");
+  const third = open("third");
+  assert.equal(readFileSync(join(third, "d/a"), "utf8"), "new!\n");
+  assert.ok(!existsSync(join(open("filtered", "--rule", "hidden /d/b"), "d/b")));
+  assert.equal(readFileSync(join(open("again"), "d/b"), "utf8"), "old\n");
+  l.put("d/new", "untracked\n");
+  l.put("d/.env", "private\n");
+  const dirty = open("dirty");
+  assert.equal(readFileSync(join(dirty, "d/new"), "utf8"), "untracked\n");
+  assert.ok(!existsSync(join(dirty, "d/.env")));
+  l.git("add", "d/new");
+  l.put("extra", "root\n");
+  const staged = open("staged");
+  assert.equal(readFileSync(join(staged, "extra"), "utf8"), "root\n");
+  assert.equal(
+    execFileSync("git", ["-C", staged, "show", ":d/new"], { encoding: "utf8" }),
+    "untracked\n",
+  );
+});
+
+test("a YAML secret predicate stays distinct from a literal checkout rule", needsNfs, (t) => {
+  const l = lab(t, {
+    ".o2/ovnfs.yml": "rules: |\n  hidden secret\n",
+    ".env": "private\n",
+    secret: "ordinary\n",
+  });
+  l.ok("new", ".", "--name", "c", "--lazy");
+  assert.ok(!existsSync(join(l.work, ".env")));
+  assert.equal(readFileSync(join(l.work, "secret"), "utf8"), "ordinary\n");
+  l.put(".checkout-rules", "hidden secret\n");
+  l.ok("new", ".", "--name", "literal", "--lazy");
+  assert.ok(!existsSync(join(l.root, "work/literal/secret")));
+});

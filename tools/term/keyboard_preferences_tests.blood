@@ -1,0 +1,61 @@
+namespace bterm
+
+test "Keyboard search opens the page for an active shortcut without recording a key" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .General)
+    bt_settings_focus(mut m, true)
+    bt_settings_append(mut m, "CMD+K")
+    assert m.overlay == BtOverlay.Settings { tab: .Keybindings }
+    assert m.settings_recorder.action.is_empty() && m.settings_search
+    assert m.settings_query == "CMD+K"
+}
+
+test "Keyboard search uses the effective shortcut after an override and unbind" {
+    let m = cht_model()
+    let row = BtSettingsBinding { title: "New Tab", name: "new_tab", group: "Tabs", action: .NewTab }
+    m.cfg = BtConfig { key_preset: "tern", keys: [BtKeybind { chord: "primary+y", action: "new_tab" }] }
+    m.settings_query = "cmd+y"
+    let km = bt_keymap_for(.MacOs, m.cfg)
+    assert bt_settings_assigned_matches(row, m, km, [])
+    m.cfg.keys = [BtKeybind { chord: "primary+y", action: "unbind" }]
+    let changed = bt_keymap_for(.MacOs, m.cfg)
+    assert !bt_settings_assigned_matches(row, m, changed, [])
+    m.settings_query = "cmd+t"
+    assert bt_settings_assigned_matches(row, m, changed, [])
+}
+
+test "Shortcut search matches displayed keycaps and sequences in order" {
+    let mac = ui.terminal.HostPlatform.MacOs
+    let .Some(first) = km_parse_chord("ctrl+b", mac) else { assert false; return }
+    let .Some(next) = km_parse_chord("c", mac) else { assert false; return }
+    let .Some(tap) = km_parse_chord("tap:cmd", mac) else { assert false; return }
+    let label = bt_settings_key_title([first, next], mac)
+    assert bt_settings_chord_matches([first, next], label, mac)
+    assert bt_settings_chord_matches([first, next], "ctrl+b>c", mac)
+    assert !bt_settings_chord_matches([next, first], "ctrl+b>c", mac)
+    assert bt_settings_chord_matches([tap, tap], "tap:cmd>tap:cmd", mac)
+}
+
+test "Global shortcut search targets the matching Mac control only" {
+    let m = cht_model()
+    m.settings_query = "cmd+y"
+    assert bt_settings_global_matches(m, "show_hotkey", "cmd+y")
+    assert !bt_settings_global_matches(m, "quick_terminal_hotkey", "cmd+u")
+    m.platform = .Other
+    assert !bt_settings_global_matches(m, "show_hotkey", "cmd+y")
+}
+
+test "Custom terminal text is searchable by binding but not its payload" {
+    let m = cht_model()
+    let km = bt_keymap_for(.MacOs, BtConfig { keys: [BtKeybind { chord: "cmd+y", action: "text:fixture-payload" }] })
+    let found = false
+    for i in 0u64..km.send_texts.len() {
+        if km.send_texts[i] != "fixture-payload" { continue }
+        m.settings_query = "cmd+y"
+        assert bt_settings_custom_matches(km, i, m)
+        m.settings_query = "fixture-payload"
+        assert !bt_settings_custom_matches(km, i, m)
+        found = true
+    }
+    assert found
+}

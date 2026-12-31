@@ -1,0 +1,148 @@
+namespace agent
+
+priv const HEX_DIGITS: str = "0123456789abcdef"
+
+// Only the literal loopback address and the random snapshot path printed by
+// blood-knowledge. Never pass these URLs through a proxy, DNS or redirects.
+priv fn knowledge_allowed(word: str, alphabet: str) -> bool {
+    if word.is_empty() { return false }
+    for i in 0..word.len() {
+        if word.byte(i) >= 128 || !alphabet.contains(word[i..i + 1]) { return false }
+    }
+    true
+}
+
+priv fn knowledge_address(url: str) -> (u16, str) fails { Failed } {
+    let prefix = "http://127.0.0.1:"
+    let bad = Failed { why: "expected BLOOD_KNOWLEDGE_URL from the local server" }
+    if !url.starts_with(prefix) || url.len() > prefix.len() + 39 { fail bad }
+    let at = std.text.splitn(url[prefix.len()..url.len()].clone(), "/", 2u64)
+    if at.len() != 2 || at[0].len() > 5 || at[0].starts_with("0") || !knowledge_allowed(at[0], "0123456789") { fail bad }
+    let port = std.num.parse_u64(at[0]) ?? fail bad
+    let key = at[1].clone()
+    if key.ends_with("/") { key = key[0..key.len() - 1].clone() }
+    if port == 0 || port > 65_535 || key.len() != 32 || !knowledge_allowed(key, HEX_DIGITS) { fail bad }
+    (port.to_u16(), key)
+}
+
+// Keep in step with routePath in tools/knowledge/snapshot.mjs.
+priv fn knowledge_route(route: str) -> bool {
+    if one_of(["/", "/guide", "/checkout", "/roboomp", "/handbook"], route) { return true }
+    if route.len() > 512 || route.ends_with("/") || route.contains("//") { return false }
+    let lower = "abcdefghijklmnopqrstuvwxyz0123456789"
+    if route.starts_with("/guide/") {
+        return knowledge_allowed(route[7..route.len()], "${lower}ABCDEFGHIJKLMNOPQRSTUVWXYZ_-/")
+    }
+    if route.starts_with("/flywheel/") {
+        let id = route[10..route.len()].clone()
+        return !id.starts_with(".") && !id.ends_with(".") && !id.contains("..") &&
+            !id.ends_with(".md") && !id.ends_with(".html") && knowledge_allowed(id, "${lower}_.-")
+    }
+    if route.starts_with("/skills/") {
+        let slug = route[8..route.len()].clone()
+        return slug.len() <= 96 && !slug.starts_with("-") && !slug.starts_with("_") && knowledge_allowed(slug, "${lower}_-")
+    }
+    false
+}
+
+priv fn knowledge_length(head: str, accept: str) -> u64 fails { Failed } {
+    let bad = Failed { why: "unexpected Blood Web response" }
+    let fields = std.text.split(head, "\r\n")
+    if fields.is_empty() || !fields[0].starts_with("HTTP/1.1 200 ") { fail bad }
+    let length: Option<u64> = .None
+    let typed = false
+    for i in 1..fields.len() {
+        let pair = std.text.splitn(fields[i], ":", 2u64)
+        if pair.len() != 2 { fail bad }
+        let name = std.text.lower(pair[0])
+        let value = std.text.trim(pair[1])
+        if name == "transfer-encoding" || name == "content-encoding" { fail bad }
+        if name == "content-type" {
+            if typed || std.text.splitn(value, ";", 2u64)[0] != accept { fail bad }
+            typed = true
+        }
+        if name == "content-length" {
+            if length is .Some(_) || !knowledge_allowed(value, "0123456789") { fail bad }
+            let n = std.num.parse_u64(value) ?? fail bad
+            if n > 1_048_576 { fail Failed { why: "knowledge response exceeds 1 MiB" } }
+            length = .Some(n)
+        }
+    }
+    if !typed { fail bad }
+    length ?? fail bad
+}
+
+// Blood Web sends a fixed-size response. Bound both the header and the body
+// before accepting it. Wait only on a would-block result, never on socket EOF.
+priv fn knowledge_get(port: u16, path: str, accept: str) -> str needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.now() + 3_000_000_000u64
+    let bad = Failed { why: "cannot read the local Blood Web snapshot" }
+    let ip = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail bad
+    let opened = try std.sys.Net.connect(std.sys.SocketAddr.v4(ip, port), .Some(std.os.Timespec { sec: 3, nsec: 0 }))
+    let .Ok(fd) = move opened else { fail bad }
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(_) { std.sys.Net.close_quiet(move fd); fail bad }
+    let sock = std.os.into_raw(move fd)
+    defer shut(sock)
+    let send = std.bytes.Bytes.new()
+    send.push_str("GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAccept: $accept\r\nConnection: close\r\n\r\n")
+    let sent: u64 = 0
+    let got = std.bytes.Bytes.new()
+    let start: u64 = 0
+    let length: u64 = 0
+    while true {
+        if std.sys.Clock.now() >= until || Halt.asked() { fail bad }
+        if sent < send.len() {
+            let n = gave(sock, send, sent) ?? fail bad
+            sent += n
+            if n == 0 { std.sys.Clock.sleep(std.time.nanos(100_000)) }
+            continue
+        }
+        match came(sock, mut got) {
+            .Nothing => { std.sys.Clock.sleep(std.time.nanos(100_000)); continue },
+            .End => fail bad,
+            .Some => {},
+        }
+        if start == 0 {
+            let span = std.num.min(got.len(), 16_384u64)
+            let end = std.bytes.find(got.view_of(), 0, span, std.bytes.of_str("\r\n\r\n"))
+            if end >= span {
+                if got.len() >= 16_384 { fail bad }
+                continue
+            }
+            let head = std.text.from_utf8_slice(got.view_range(0, end)) ?? fail bad
+            length = knowledge_length(head, accept)?
+            start = end + 4
+        }
+        if got.len() > start + length { fail bad }
+        if got.len() == start + length { break }
+    }
+    std.text.from_utf8_slice(got.view_range(start, got.len())) ?? fail bad
+}
+
+priv fn knowledge_native(url: str, root: str, route: str) -> str needs { Machine } fails { Failed } {
+    if !knowledge_route(route) { fail Failed { why: "invalid knowledge route" } }
+    let (port, key) = knowledge_address(url)?
+    let listing = knowledge_get(port, "/$key/snapshot.json", "application/json")?
+    let catalog = std.json.Value.parse(listing) ?? fail Failed { why: "invalid knowledge manifest" }
+    let folders = parts_of(dig(catalog, ["workspaces"]))
+    let folder = root.clone()
+    let other = Failed { why: "knowledge snapshot belongs to a different project" }
+    if surface_kind(folder, ".") != "directory" { fail other }
+    while true {
+        let tag = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$key\0$folder")))
+        let accepted = false
+        for item in folders { if (item.as_str() ?? "") == tag { accepted = true; break } }
+        if accepted { break }
+        if !surface_kind(folder, ".git").is_empty() { fail other }
+        let up = std.path.parent(folder) ?? fail other
+        if up == folder { fail other }
+        folder = up.clone()
+    }
+    let expected = text_at(dig(catalog, ["pages"]), route)
+    if expected.len() != 64 { fail Failed { why: "page is not in the selected snapshot" } }
+    let page = knowledge_get(port, "/$key$route", "text/markdown")?
+    if std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(page))) != expected {
+        fail Failed { why: "knowledge page differs from selected snapshot" }
+    }
+    plain(page)
+}

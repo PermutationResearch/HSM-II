@@ -1,0 +1,119 @@
+namespace agent
+
+/// Apply the terminal's audio preferences only inside the live voice worker.
+/// Endpoint, credentials, executable commands and unrelated settings never
+/// come from this transport. A device label is a literal, even with spaces.
+fn terminal_live_settings(base: Settings, text: str, devices: bool = true) -> Settings {
+    let prefs = std.json.Value.parse(text) ?? return base.clone()
+    let run = base.run.clone()
+    for key in ["echoCancellation", "noiseSuppression", "autoGain"] {
+        let value = dig(prefs, [key.clone()]).as_bool() ?? continue
+        run = std.json.Value.parse(changed_in(run, ["live", key.clone()], .Some("$value"))) ?? continue
+    }
+    let set = Settings { run, ..base.clone() }
+    // Native labels are not ALSA names, PulseAudio IDs or AV device indices.
+    // On the command backend retain the user's recorder and playback routing.
+    if !devices { return set }
+    let input = text_at(prefs, "inputDevice")
+    let output = text_at(prefs, "outputDevice")
+    if !input.is_empty() { set = set.held("voice", "input", input) }
+    if !output.is_empty() { set = set.held("live", "outputDevice", output) }
+    set
+}
+
+fn live_prefers_peer(set: Settings) -> bool {
+    if !set.word("", "voice", "record", "").is_empty() || !set.word("", "voice", "play", "").is_empty() { return false }
+    if !set.word("", "live", "endpoint", "").is_empty() || set.yes("live", "echoCancellation") { return true }
+    for choice in [("voice", "input"), ("live", "outputDevice")] {
+        let value = set.for_run(choice.0, choice.1) ?? continue
+        let device = value.as_str() ?? continue
+        if !device.is_empty() && device != "default" { return true }
+    }
+    false
+}
+
+/// Only explicit actions from the call surface. Ordinary composer keys,
+/// even Space, I, O, M and Escape, retain their usual editing semantics.
+fn live_panel_keys(mut line: Line) {
+    for i in 1u64..13u64 { line.keys.push(("\x1b[92;$i~", "omp-live:$i")) }
+}
+
+struct LivePanel {
+    menu: str = "", labels: Vec<str> = [], start: u64 = 0, note: str = ""
+}
+
+@derive(std.Json)
+struct LiveCard {
+    model: str, route: str, muted: bool, menu: str, note: str,
+    rows: Vec<str> = [], more: bool = false, previous: bool = false, pending: bool = false
+}
+
+fn LivePanel.visible(p: LivePanel, model: str, route: str, muted: bool) -> LiveCard {
+    let view = LiveCard { model: model.clone(), route: route.clone(), muted, menu: p.menu.clone(), note: p.note.clone() }
+    if route != "peer" || p.menu.is_empty() { view.menu = ""; return view }
+    let end = std.num.min(p.labels.len(), p.start + 5u64)
+    for i in p.start..end { view.rows.push(first_columns(plain(p.labels[i]), 64u64)) }
+    view.previous = p.start > 0
+    view.more = end < p.labels.len()
+    view
+}
+
+/// The local audio loop reads the mute flag for each buffer. A WebRTC sender
+/// acknowledges the change separately after it has updated the active track.
+fn LivePanel.status(p: LivePanel, model: str, route: str, requested: bool) -> LiveCard {
+    if route != "peer" && route != "peer-muted" { return p.visible(model, route, requested) }
+    let card = p.visible(model, "peer", route == "peer-muted")
+    card.pending = requested != card.muted
+    card
+}
+
+fn LivePanel.card(p: LivePanel, desk: str) -> str needs { Machine } {
+    if Addons.noted("local_voice") != desk || !file_there(std.path.join(desk, "voice")) { return "" }
+    let route = file_text(std.path.join(desk, "voice-route")) ?? "starting"
+    let muted = file_there(std.path.join(desk, "live-mute"))
+    std.json.encode(p.status(Addons.noted("local_voice_model"), route, muted))
+}
+
+fn LivePanel.index(p: LivePanel, action: u64) -> Option<u64> {
+    if p.menu.is_empty() || action < 8 || action > 12 { return .None }
+    let index = p.start + action - 8
+    if index < p.labels.len() { .Some(index) } else { .None }
+}
+
+fn LivePanel.press(mut p: LivePanel, desk: str, action: u64) needs { Machine } {
+    let flag = std.path.join(desk, "voice")
+    if Addons.noted("local_voice") != desk || !file_there(flag) { return }
+    p.note = ""
+    if action == 2 {
+        if (try std.sys.Fs.remove(flag)) is .Err(_) { p.note = "Couldn’t end this call" }
+        return
+    }
+    let route = file_text(std.path.join(desk, "voice-route")) ?? return
+    if action == 1 {
+        let mute = std.path.join(desk, "live-mute")
+        if route != "local" && file_there(mute) != (route == "peer-muted") { return }
+        if file_there(mute) {
+            if (try std.sys.Fs.remove(mute)) is .Err(_) { p.note = "Couldn’t unmute" }
+        } else if (try std.sys.Fs.write_atomic(mute, "")) is .Err(_) { p.note = "Couldn’t mute" }
+        return
+    }
+    if route != "peer" && route != "peer-muted" { return }
+    if action == 3 || action == 4 {
+        let input = action == 3
+        let text = live_peer_request(desk, "window.liveDevices($input)") ?? "[]"
+        p.labels = std.json.decode<Vec<str>>(text) ?? []
+        p.start = 0
+        p.menu = if input { "Microphone" } else { "Speaker" }
+        if p.labels.is_empty() { p.note = "No available devices"; p.menu = "" }
+    } else if action == 5 { p.menu = ""; p.labels = []; p.start = 0 }
+    else if action == 6 { p.start = p.start.saturating_sub(5u64) }
+    else if action == 7 && p.start + 5 < p.labels.len() { p.start += 5 }
+    else if p.index(action) is .Some(index) {
+        let input = p.menu == "Microphone"
+        let changed = live_peer_request(desk, "window.livePick($input, $index)") ?? ""
+        p.note = if changed == "ok" { if input { "Microphone switched" } else { "Speaker switched" } } else { "Couldn’t switch device" }
+        p.menu = ""
+        p.labels = []
+        p.start = 0
+    }
+}

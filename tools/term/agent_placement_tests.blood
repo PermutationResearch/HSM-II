@@ -1,0 +1,29 @@
+namespace bterm
+
+test "agent placement persists per profile and unknown engines never become commands" {
+    for action in ["split", "tab", "replace"] {
+        let cfg = BtConfig { agent_opens: action.clone(), agent_engine: "omp" }
+        let .Ok(got) = cfg_parse_toml(cfg_render_toml(cfg)) else { assert false; return }
+        assert got.config.agent_opens == action && got.config.agent_engine == "omp"
+    }
+    let .Ok(bad) = cfg_parse_toml("agent_opens = \"bad\"\nagent_engine = \"untrusted\"\n") else { assert false; return }
+    assert bad.config.agent_opens == "split" && bad.config.agent_engine == "profile" && bad.warnings.len() == 2
+    assert bt_agent_chat_words("profile").len() == 1 && bt_agent_chat_words("untrusted").len() == 1
+    for engine in ["omp", "local", "codex", "claude"] {
+        let words = bt_agent_chat_words(engine)
+        assert words.len() == 3 && words[0] == "chat" && words[1] == "--engine" && words[2] == engine
+    }
+}
+
+test "replace requires an idle marked prompt and preserves unsent shell text" {
+    let term = bt_marked_term()
+    assert bt_idle_prompt(mut term)
+    term.feed_str("work in progress")
+    assert !bt_idle_prompt(mut term)
+    term.feed_str("\x1b]133;C\x07")
+    assert !bt_idle_prompt(mut term)
+    term.feed_str("\x1b]133;D;0\x07\r\n\x1b]133;A\x07$$ \x1b]133;B\x07")
+    assert bt_idle_prompt(mut term)
+    term.feed_str("\x1b[?1049h")
+    assert !bt_idle_prompt(mut term)
+}

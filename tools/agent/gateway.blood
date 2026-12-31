@@ -47,7 +47,7 @@ priv fn Gate.who(g: Gate, c: Caller) -> Client needs { Machine } fails { Wrong }
         return Client {}
     }
     let shown = c.bearer()
-    if shown.is_empty() { fail Wrong { status: 401, why: "send `Authorization: Bearer TOKEN`; `agent gateway token` prints it" } }
+    if shown.is_empty() { fail Wrong { status: 401, why: "send `Authorization: Bearer TOKEN`; `code-agent gateway token` prints it" } }
     if same_secret(shown, g.token) { return Client {} }
     if !g.clients.is_empty() {
         let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(shown)))
@@ -302,7 +302,7 @@ priv fn Caller.translate(mut c: Caller, move f: Far, pick: Choice, t: Tongue, li
         f.end()
         let read = try whole_answer(pick.place.tongue, pick.model, text)
         match read {
-            .Ok(a) => { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0); c.answer(200, v.whole(a)) },
+            .Ok(a) => { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0); if a.short() { v.end = "length" }; c.answer(200, v.whole(a)) },
             .Err(x) => { v.end = early(x.why); c.answer(if v.end.is_empty() { 502 } else { 200 }, if v.end.is_empty() { trouble_as(t, 502, x.why) } else { v.whole(Answer {}) }) },
         }
         return
@@ -439,7 +439,7 @@ priv fn Gate.spotlight(g: Gate, mut c: Caller, k: Client) needs { Serving } fail
         url = "${std.text.trim_matches(cloud, "/")}/v1/spotlight"
         key = std.sys.Env.var("STENCIL_API_KEY") ?? ""
     }
-    if key.is_empty() { fail Wrong { status: 401, why: "no `stencil` key here: `agent key add stencil`, or STENCIL_API_KEY" } }
+    if key.is_empty() { fail Wrong { status: 401, why: "no `stencil` key here: `code-agent key add stencil`, or STENCIL_API_KEY" } }
     let a = aside("gateway", "/", .Local, "", "", g.me) ?? fail Wrong { status: 500, why: "cannot write in our own folder" }
     let file = if get { "" } else { std.path.join(a.mind.desk, "request") }
     let wrote = get || (try std.sys.Fs.write_atomic(file, c.body.view_of())) is .Ok(_)
@@ -783,7 +783,7 @@ pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, trust: bool, a
             let ran = listen(cmd, 10)?
             let up = ran.status is .Code { code: 0 }
             let held: str = match broker { .None => "null", .Some(ok) => "$ok" }
-            std.sys.Stdio.write_out(if json { "{\"token\":$token,\"tokenPresent\":$token,\"tokenFile\":${std.json.encode(std.path.join(settings_folder(), "gateway.token"))},\"broker\":$held,\"brokerConfigured\":${broker != .None},\"running\":$up,\"at\":${std.json.encode(bind)}}\n" } else { "token: ${if token { "kept" } else { "none; `agent gateway token` makes one" }}\n${match broker { .None => "", .Some(ok) => if ok { "broker: answers and takes our token\n" } else { "broker: does not give us its accounts\n" } }}${if up { "running at http://$bind\n" } else { "nothing answers at http://$bind\n" }}" })?
+            std.sys.Stdio.write_out(if json { "{\"token\":$token,\"tokenPresent\":$token,\"tokenFile\":${std.json.encode(std.path.join(settings_folder(), "gateway.token"))},\"broker\":$held,\"brokerConfigured\":${broker != .None},\"running\":$up,\"at\":${std.json.encode(bind)}}\n" } else { "token: ${if token { "kept" } else { "none; `code-agent gateway token` makes one" }}\n${match broker { .None => "", .Some(ok) => if ok { "broker: answers and takes our token\n" } else { "broker: does not give us its accounts\n" } }}${if up { "running at http://$bind\n" } else { "nothing answers at http://$bind\n" }}" })?
             return if token && broker != .Some(false) { 0 } else { 1 }
         },
         "check" => {

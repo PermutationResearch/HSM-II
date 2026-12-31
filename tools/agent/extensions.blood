@@ -4,16 +4,19 @@ namespace agent
 /// has them. `EXT_HOST` runs them in one program of its own, with the person's
 /// rights, like hooks. What must be kept or done, we do here.
 priv struct Running { child: std.sys.IoChild, got: std.bytes.Bytes, err: std.bytes.Bytes }
-pub struct Hosted { priv run: Vec<Running> = [], priv notes: std.Map<str, str> = std.Map.new(), priv back: Vec<str> = [] }
+pub struct Hosted { priv omp: Vec<std.sys.IoChild> = [], priv run: Vec<Running> = [], priv notes: std.Map<str, str> = std.Map.new(), priv back: Vec<str> = [] }
 
 /// Ends a host that is still there.
 pub fn ext_drop(move h: Hosted) needs { std.sys.Process } {
-    let Hosted { run, .. } = move h
+    let Hosted { run, omp, .. } = move h
+    for child in move omp { child.abort() }
     for r in move run { let Running { child, .. } = move r; child.abort() }
 }
 
 /// The one host of a chat: its pipes, and a few words that outlive a turn.
 pub service Addons {
+    /// Transfer the chat's idle OMP process. Never hold the host mutex during a turn.
+    fn exchange_omp(mut slot: Vec<std.sys.IoChild>);
     /// Starts the host in place of an earlier one; empty, or why not.
     fn start(cmd: std.sys.Command) -> str;
     fn on() -> bool;
@@ -30,6 +33,7 @@ pub service Addons {
 }
 
 pub layer Addons.Nobody: Addons {
+    fn exchange_omp(mut slot: Vec<std.sys.IoChild>) {}
     fn start(cmd: std.sys.Command) -> str { "this is not a chat" }
     fn on() -> bool { false }
     fn send(line: str) -> bool { false }
@@ -42,6 +46,13 @@ pub layer Addons.Nobody: Addons {
 }
 
 pub layer Addons.Held(cell: view std.sync.Shared<std.sync.Mutex<Hosted>>): Addons needs { std.sys.Process, std.sys.Clock } {
+    fn exchange_omp(mut slot: Vec<std.sys.IoChild>) {
+        std.sync.Shared.with_mutex(cell) { mut h => {
+            if slot.is_empty() {
+                if (try h.omp.pop()) is .Ok(child) { slot.push(move child) }
+            } else if (try slot.pop()) is .Ok(child) { h.omp.push(move child) }
+        } }
+    }
     fn start(cmd: std.sys.Command) -> str {
         let said: str = ""
         std.sync.Shared.with_mutex(cell) { mut h => {
@@ -469,34 +480,50 @@ priv fn modules_of(folders: [str]) -> Vec<str> needs { std.sys.Fs } {
 }
 
 /// What the project's own folders hold, to see whether it changed.
-priv fn folder_mark(root: str, folders: [str]) -> str needs { std.sys.Fs } {
+priv fn folder_mark(folders: [str]) -> Option<str> needs { std.sys.Fs } {
     let all: Vec<str> = []
     let left: Vec<str> = [f.clone() for f in folders]
-    while left.len() > 0 && all.len() < 200 {
-        let at = left.remove(0) ?? break
-        for e in std.sys.Fs.list(at) ?? [] {
+    // Never issue a reusable approval for an incomplete inventory. Include
+    // dependencies too; a changed import is just as executable as the entry.
+    while !left.is_empty() {
+        let at = left.pop() ?? return .None
+        let entries = std.sys.Fs.list(at) ?? return .None
+        for e in entries {
             let path = std.path.join(at, e.name)
-            if e.kind is .Dir { if e.name != "node_modules" { left.push(path) } } else { all.push("$path ${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(file_text(path) ?? "")))}") }
+            match e.kind {
+                .Dir => left.push(path.clone()),
+                .File => {
+                    let bytes = std.sys.Fs.read(path) ?? return .None
+                    all.push("${std.json.encode(path)} ${std.enc.hex_str(std.crypto.sha256(bytes))}")
+                },
+                _ => return .None,
+            }
         }
     }
     all.sort()
-    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(all, "\n"))))
+    .Some(std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(all, "\n")))))
 }
 
 /// A project may bring extensions, but they run with the person's rights, so
 /// none is loaded before the person has said yes; and again when they change.
 priv fn project_extensions(root: str, again: bool) -> Vec<str> needs { Machine } fails { Failed } {
+    if isolated_project() { return [] }
     let there: Vec<str> = []
-    for f in PROJECT_FOLDERS { let at = std.path.join(root, f); if std.sys.Fs.exists(at) ?? false { there.push(at) } }
+    for f in PROJECT_FOLDERS {
+        let kind = surface_kind(root, f)
+        if kind.is_empty() { continue }
+        if kind != "directory" { Addons.note("untrusted", f); return [] }
+        there.push(std.path.join(root, f))
+    }
     if there.is_empty() { return [] }
     let file = std.path.join(settings_folder(), "trusted-extensions.json")
     let known = std.json.Value.parse(file_text(file) ?? "{}") ?? std.json.Value.Null
     let before = dig(known, [root.clone()])
-    let mark = folder_mark(root, there)
+    let mark = folder_mark(there) ?? { Addons.note("untrusted", std.text.join(there, ", ")); return [] }
     if text_at(before, "mark") == mark && !again { return if dig(before, ["yes"]).as_bool() ?? false { there } else { [] } }
-    if !Person.there() { Addons.note("untrusted", std.text.join(there, ", ")); return [] }
+    if !Person.there() || (native_omp() && !again) { Addons.note("untrusted", std.text.join(there, ", ")); return [] }
     let list: str = ""
-    for f in there { for e in std.sys.Fs.list(f) ?? [] { list.push("\n  ${std.path.join(f, e.name)}") } }
+    for f in there { for e in std.sys.Fs.list(f) ?? [] { list.push("\n  ${std.json.encode(std.path.join(f, e.name))}") } }
     let said = Person.ask(Ask { kind: "ask", text: "This project has extensions. They run with your rights, not with the limits of the tools:$list", choices: ["load them", "leave them out"] }) ?? return []
     if said != "load them" && said != "leave them out" { return [] }
     try {
@@ -529,6 +556,7 @@ priv fn names_off(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Fa
 
 priv fn ext_sources(root: str, given: [str], again: bool) -> Vec<str> needs { Machine } fails { Failed } {
     let out: Vec<str> = []
+    if isolated_project() { return [] }
     // `--no-extensions` leaves only what was named.
     if Addons.noted("no_extensions") == "on" {
         let at = std.sys.Fs.resolve(".") ?? root.clone()
@@ -639,7 +667,7 @@ priv fn sources_mark(sources: [str]) -> str needs { std.sys.Fs } {
     let all: Vec<str> = []
     for s in sources {
         let at = if s.starts_with("tool:") { s[5..s.len()].clone() } else if s.starts_with("command:") { s[8..s.len()].clone() } else { s.clone() }
-        all.push("$s ${match file_text(at) { .Some(t) => std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(t))), .None => folder_mark("", [at.clone()]) }}")
+        all.push("$s ${match file_text(at) { .Some(t) => std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(t))), .None => folder_mark([at.clone()]) ?? return "" }}")
     }
     std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(all, "\n"))))
 }
@@ -654,6 +682,7 @@ priv fn keep_load(desk: str, sources: [str], set: [str], registry: str) needs { 
 /// Loads, for work done in `desk`, what `from` had loaded. Where a module that
 /// guards tool calls cannot be had, the calls are refused.
 pub fn ext_join(desk: str, from: str, root: str, agent: str) needs { Machine } fails { Failed } {
+    if isolated_project() { return }
     let text = desk_file(from, "ext-load.json")
     if text.is_empty() { return }
     let v = std.json.Value.parse(text) ?? fail Failed { why: "the record of the extensions is not understood" }
@@ -662,7 +691,7 @@ pub fn ext_join(desk: str, from: str, root: str, agent: str) needs { Machine } f
     let sources: Vec<str> = []
     for s in parts_of(dig(v, ["sources"])) { sources.push(s.as_str() ?? "") }
     // Nobody was asked about what a module became since it was loaded.
-    if sources_mark(sources) != text_at(v, "mark") {
+    if text_at(v, "mark").is_empty() || sources_mark(sources) != text_at(v, "mark") {
         ext_say(desk, "! the extensions have changed since the chat loaded them; /restart")?
         return
     }
@@ -718,7 +747,7 @@ pub fn ext_check(sources: Vec<str>, root: str) -> str needs { Machine } fails { 
 pub fn ext_missing(desk: str) -> str needs { Machine } {
     let out: Vec<str> = [x.as_str() ?? "" for x in ext_named(desk, "failed")]
     let untrusted = Addons.noted("untrusted")
-    if !untrusted.is_empty() { out.push("$untrusted (not trusted yet; a chat in the project asks)") }
+    if !untrusted.is_empty() { out.push("$untrusted (not trusted yet; use /trust in the project)") }
     std.text.join(out, ", ")
 }
 

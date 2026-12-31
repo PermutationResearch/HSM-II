@@ -23,7 +23,7 @@ priv fn bt_thought_mark(mut v: ui.View<BtMsg>, running: bool, ink: ui.Color, pac
 }
 
 priv fn bt_thought_header(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRow, detail: BtOmpEvent) {
-    let muted = ch_tone(pal, 0xABA9BE, 0x666477)
+    let muted = ch_tone(pal, if bt_is_cosmos(pal) { 0xA8A4BF } else { 0xABA9BE }, 0x666477)
     let failure = detail.state == "error"
     let running = detail.state == "running" || detail.state == "pending"
     let accent = if failure { ch_tone(pal, 0xFF918A, 0xA42C2D) } else { ch_tone(pal, 0xB6A0FC, 0x6743B3) }
@@ -35,16 +35,16 @@ priv fn bt_thought_header(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: B
         if !detail.id.is_empty() { bt_omp_button(mut v, .Fold) }
         let status = if running { "Running" } else if failure { "Failed" } else { "Done" }
         let elapsed = if !running { "" } else { bt_event_duration(detail.ms) }
-        v.describe(ch_selection(row.open), "${row.text} · $status $elapsed")
+        v.describe(bt_omp_expansion(row.open), "${row.text} · $status $elapsed")
         let hot = v.hover_within(v.scope_id())
         bt_thought_mark(mut v, running, if running || failure { accent } else { muted }, detail.pace, detail.ms)
-        v.text_box("title", row.text.clone(), .Fill, .Hug, ch_text_style(mut v, if failure { accent } else if hot { ch_ink(pal) } else { muted }, 13.0, BT_THOUGHT_FACE))
+        v.text_box("title", row.text.clone(), .Fill, .Hug, bt_omp_text(mut v, if failure { accent } else if hot { ch_ink(pal) } else { muted }, 13.0, BT_THOUGHT_FACE))
         if hot && detail.tokens > 0 {
-            v.text("tokens", "${detail.tokens} tokens", ch_text_style(mut v, muted, 11.0, ui.FACE_MONO))
+            v.text("tokens", "${detail.tokens} tokens", bt_omp_text(mut v, muted, 11.0, ui.FACE_MONO))
         } else if running && detail.rate >= 0.05 {
-            v.text("rate", "${std.text.fmt_f64_fixed(detail.rate, 1)} tok/s", ch_text_style(mut v, muted, 11.0, ui.FACE_MONO))
+            v.text("rate", "${std.text.fmt_f64_fixed(detail.rate, 1)} tok/s", bt_omp_text(mut v, muted, 11.0, ui.FACE_MONO))
         }
-        if !elapsed.is_empty() { v.text("elapsed", elapsed, ch_text_style(mut v, muted, 11.0, ui.FACE_MONO)) }
+        if !elapsed.is_empty() { v.text("elapsed", elapsed, bt_omp_text(mut v, muted, 11.0, ui.FACE_MONO)) }
         if !detail.id.is_empty() {
             bt_event_disclosure(mut v, pal, row.open, hot, muted)
         }
@@ -64,7 +64,7 @@ priv fn bt_thought_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
     }
 }
 
-priv struct BtThoughtRun { end: u64, face: u8, href: str = "" }
+priv struct BtThoughtRun { end: u64, face: u8, href: str = "", file: str = "" }
 priv struct BtThoughtLine { dot: bool, runs: Vec<BtThoughtRun> = [] }
 
 /// Each run ends on a byte boundary in the display text. Leave unpaired
@@ -100,8 +100,8 @@ priv fn bt_thought_inline(raw: str) -> (str, Vec<BtThoughtRun>) {
     (text, runs)
 }
 
-/// Pagination and pointer hit testing run without a View. Approximate
-/// 13-point proportional advances there, including both code chip insets.
+/// Approximate 13-point advances for pagination and headless hit testing.
+/// The live renderer and pointer handler use native font metrics.
 priv fn bt_thought_advance(text: str, i: u64, next: u64, face: u8) -> f32 {
     let mono = face == ui.FACE_MONO
     if next > i + 1 {
@@ -118,15 +118,15 @@ priv fn bt_thought_advance(text: str, i: u64, next: u64, face: u8) -> f32 {
     if face == BT_THOUGHT_BOLD { width * 1.08 } else { width }
 }
 
-priv fn bt_thought_wrap(mut rows: Vec<BtOmpRow>, raw: str, state: str, width: f32, dot: bool, gap: bool) {
+priv fn bt_thought_wrap(mut rows: Vec<BtOmpRow>, raw: str, state: str, width: f32, dot: bool, gap: bool, limit: u64) {
     let (text, runs) = bt_thought_inline(raw)
-    bt_wrap_runs(mut rows, text, runs, state, width, "reasoning", dot, gap)
+    bt_wrap_runs(mut rows, text, runs, state, width, "reasoning", dot, gap, limit)
 }
 
-priv fn bt_wrap_runs(mut rows: Vec<BtOmpRow>, text: str, runs: Vec<BtThoughtRun>, state: str, width: f32, kind: str, dot: bool, gap: bool) {
+priv fn bt_wrap_runs(mut rows: Vec<BtOmpRow>, text: str, runs: Vec<BtThoughtRun>, state: str, width: f32, kind: str, dot: bool, gap: bool, limit: u64, size: f32 = 13.0) {
     let start = 0u64
     let first = 0u64
-    while start < text.len() {
+    while start < text.len() && (limit == 0 || rows.len() < limit) {
         let i = start
         let run = first
         let used: f32 = 0.0
@@ -135,9 +135,9 @@ priv fn bt_wrap_runs(mut rows: Vec<BtOmpRow>, text: str, runs: Vec<BtThoughtRun>
             let next = i + 1
             while next < text.len() && text.byte(next) & 192u8 == 128u8 { next += 1 }
             let face = runs[run].face
-            if face == ui.FACE_MONO && (i == start || (run > 0 && i == runs[run - 1].end)) { used += 8.0 }
+            if face == ui.FACE_MONO && (i == start || (run > 0 && i == runs[run - 1].end)) { used += bt_md_inset(runs[run]) }
             if text.byte(i) == ' ' { space = i }
-            used += bt_thought_advance(text, i, next, face)
+            used += bt_thought_advance(text, i, next, face) * bt_md_run_size(size, face) / 13.0
             if used > width && i > start {
                 if space > start { i = space }
                 break
@@ -148,7 +148,7 @@ priv fn bt_wrap_runs(mut rows: Vec<BtOmpRow>, text: str, runs: Vec<BtThoughtRun>
         let line = BtThoughtLine { dot: dot && start == 0 }
         for n in first..runs.len() {
             let end = std.num.min(i, runs[n].end)
-            line.runs.push(BtThoughtRun { end: end - start, face: runs[n].face, href: runs[n].href.clone() })
+            line.runs.push(BtThoughtRun { end: end - start, face: runs[n].face, href: runs[n].href.clone(), file: runs[n].file.clone() })
             if end == i { break }
         }
         let detail = BtOmpEvent { kind: kind.clone(), state: state.clone() }
@@ -166,50 +166,83 @@ priv fn bt_thought_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, 
     if !running && empty { return }
     let title = bt_thought_title(event.ms, running)
     let id = if empty { "" } else { event.id.clone() }
-    let open = !empty && (id.is_empty() || bt_fold_open(folds, id, running || event.expanded))
+    let open = !empty && (id.is_empty() || bt_fold_open(folds, id, running || event.expanded || !folds.fold_thinking))
     let head = BtOmpEvent { pace: event.pace, kind: "thought", id, title: title.clone(), state: event.state.clone(), ms: event.ms, tokens: event.tokens, rate: event.rate }
-    rows.push(BtOmpRow { role: .Event, text: title, height: 32.0, event: .Some(head), open })
-    if !open { return }
+    // In Reader, the first line of an expanded, completed thought owns
+    // the disclosure. Live, failed and folded thoughts retain their header.
+    let compact_reader = folds.mcp_files && open && event.state == "done"
+    if !compact_reader { rows.push(BtOmpRow { role: .Event, text: title, height: 32.0, event: .Some(head.clone()), open }) }
+    // Limit only the folded preview, measured after wrapping. Keep the source
+    // intact so opening a step or resizing the pane reveals the complete text.
+    if !open && (running || folds.thought_lines == 0 || !folds.fold_thinking) { return }
     let first = rows.len()
+    let limit = if open { 0u64 } else { first + folds.thought_lines }
     let dot = true
     let width = std.num.max(cols, 4u64).to_f32() * 8.5
     for raw in std.text.lines(event.text) {
         if raw.trim().is_empty() { dot = true; continue }
         let gap = dot && rows.len() > first
-        bt_thought_wrap(mut rows, std.text.replace(raw, "\t", "    "), event.state, width, dot, gap)
+        bt_thought_wrap(mut rows, std.text.replace(raw, "\t", "    "), event.state, width, dot, gap, limit)
+        if limit > 0 && rows.len() >= limit { break }
         dot = false
+    }
+    if compact_reader && rows.len() > first {
+        // The rail connects separate paragraphs. A tool immediately before
+        // a single paragraph is not a second step in that paragraph.
+        let rail = false
+        let second = first + 1
+        for i in second..rows.len() {
+            if rows[i].thought is .Some(part) && part.dot { rail = true; break }
+        }
+        for i in first..rows.len() { rows[i].thought_rail = rail }
+        head.kind = "reasoning"
+        rows[first].event = .Some(head)
+        rows[first].open = true
+        let last = rows.len() - 1
+        rows[last].last = true
     }
 }
 
 priv fn bt_thought_row(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRow, line: BtThoughtLine, caret: bool) {
-    let muted = ch_tone(pal, 0xABA9BE, 0x646170)
-    let rail = ch_tone(pal, 0x514C66, 0xC2BCD3)
-    let node = ch_tone(pal, 0x978BB9, 0x79649E)
+    let muted = ch_tone(pal, if bt_is_cosmos(pal) { 0xA8A4BF } else { 0xABA9BE }, 0x646170)
+    let rail = ch_tone(pal, 0x514F5A, 0xC2BCD3)
+    let node = ch_tone(pal, 0xA7A4B8, 0x79649E)
     let height = row.height
     v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: height }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        v.canvas("rail", ui.Size { w: 20.0, h: height }, |mut c, _| {
-            let y = height - 10.0
-            let top: f32 = if line.dot && height == 20.0 { y } else { 0.0 }
-            ui.canvas.Ctx.line(mut c, bt_mark_pt(5.0, top), bt_mark_pt(5.0, height), bt_mark_pen(rail, 1.0))
-            if line.dot {
-                ui.canvas.Ctx.line(mut c, bt_mark_pt(5.0, y), bt_mark_pt(5.0, y + 0.1), bt_mark_pen(node, 5.5))
-            }
-        })
+        let detail = row.event ?? BtOmpEvent {}
+        let fold = row.open && !detail.id.is_empty()
+        if fold {
+            bt_omp_button(mut v, .Fold)
+            v.describe(bt_omp_expansion(true), "Collapse · ${detail.title}")
+        }
+        let hot = fold && v.hover_within(v.scope_id())
+        if row.thought_rail {
+            v.canvas("rail", ui.Size { w: 22.0, h: height }, |mut c, _| {
+                let y = height - 10.0
+                let top: f32 = if line.dot && height == 20.0 { y } else { 0.0 }
+                let end = if row.last { y } else { height }
+                if end > top { ui.canvas.Ctx.line(mut c, bt_mark_pt(7.0, top), bt_mark_pt(7.0, end), bt_mark_pen(rail, 1.0)) }
+                if line.dot {
+                    ui.canvas.Ctx.line(mut c, bt_mark_pt(7.0, y), bt_mark_pt(7.0, y + 0.1), bt_mark_pen(node, 7.0))
+                }
+            })
+        }
         v.row("body", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: height - 20.0, left: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             let start = 0u64
             for n in 0u64..line.runs.len() {
                 let run = line.runs[n]
                 let code = run.face == ui.FACE_MONO
-                let ink = if code || run.face == BT_THOUGHT_BOLD { ch_tone(pal, 0xC5C2D6, 0x514B63) } else { muted }
-                let chip = v.style(ui.Style { bg: if code { .Some(ch_tone(pal, 0x292831, 0xE6E4EC)) } else { .None }, radius: 4.0 })
-                v.row_ix(n, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, style: chip, align: .Center, pad: ui.Insets.xy(if code { 4.0 } else { 0.0 }, 0.0) }) { mut v =>
-                    v.text("run", row.text[start..run.end].clone(), ch_text_style(mut v, ink, if code { 12.0 } else { 13.0 }, run.face))
+                let ink = if code || run.face == BT_THOUGHT_BOLD { ch_tone(pal, 0xDBD8EC, 0x514B63) } else { muted }
+                let chip = v.style(ui.Style { bg: if code { .Some(ch_tone(pal, 0x2C2B32, 0xE6E4EC)) } else { .None }, radius: 4.0 })
+                v.row_ix(n, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, style: chip, align: .Center, pad: ui.Insets.xy(if code { BT_MD_CODE_PAD } else { 0.0 }, 0.0) }) { mut v =>
+                    v.text("run", row.text[start..run.end].clone(), bt_omp_text(mut v, ink, if code { 12.75 } else { 13.0 }, run.face))
                 }
                 start = run.end
             }
             if caret {
-                v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0xA28AFD, 0x6C49C4)) }) })
+                v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, if bt_is_cosmos(pal) { 0x977BFF } else { 0xA28AFD }, 0x6C49C4)) }) })
             }
         }
+        if hot { bt_event_disclosure(mut v, pal, true, hot, muted) }
     }
 }

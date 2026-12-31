@@ -57,6 +57,11 @@ priv fn bt_plugin_home() -> str needs { std.sys.Env } {
 }
 
 priv fn bt_plugin_names() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if !bt_plugins_enabled() { return [] }
+    bt_installed_plugins()
+}
+
+priv fn bt_installed_plugins() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<str> = []
     for f in std.sys.Fs.list(bt_plugin_home()) ?? [] { if !f.name.starts_with(".") { out.push(f.name.clone()) } }
     out.sort_by { a, b => std.Ord.cmp(a, b) }
@@ -391,6 +396,7 @@ priv fn bt_plugin_title(title: str) -> str needs { std.sys.Env, std.sys.Fs, std.
 
 /// The plugin and the entry that `NAME.ENTRY` names.
 priv fn bt_plugin_part(which: str) -> Result<(str, str, BtPlugin), str> needs { std.sys.Env, std.sys.Fs } {
+    if !bt_plugins_enabled() { return .Err("Load plugins is off in Settings") }
     let at: u64 = std.text.find(which, ".") ?? return .Err("say NAME.ENTRY")
     let dir: str = std.path.join(bt_plugin_home(), which[0u64..at].clone())
     let p: BtPlugin = bt_plugin_read(dir)?

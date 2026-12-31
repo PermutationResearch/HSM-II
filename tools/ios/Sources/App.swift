@@ -78,8 +78,8 @@ private struct PairView: View {
       VStack(alignment: .leading, spacing: 22) {
         Image(systemName: "terminal.fill").font(.system(size: 54)).foregroundStyle(.mint)
         Text("Pair a computer").font(.largeTitle.bold())
-        Text("Run this on your computer, then scan the code or paste the full link.")
-        Text("keep serve --pair --listen 0.0.0.0:8477")
+        Text("In the Blood Chat session manager on your Mac, choose Pair phone. Use a trusted network, then scan the code or paste the full link.")
+        Text("6  Pair phone")
           .font(.system(.callout, design: .monospaced))
           .textSelection(.enabled).padding().frame(maxWidth: .infinity, alignment: .leading)
           .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
@@ -123,7 +123,7 @@ private struct PairView: View {
       .frame(maxWidth: .infinity)
     }
     .scrollDismissesKeyboard(.interactively)
-    .navigationTitle("Blood Terminal").navigationBarTitleDisplayMode(.inline)
+    .navigationTitle("Blood Chat").navigationBarTitleDisplayMode(.inline)
     .sheet(isPresented: $scanning) {
       NavigationStack {
         Scanner { code in

@@ -158,7 +158,7 @@ pub fn written_down(set: Settings, desk: str, samples: [u8]) -> str needs { Mach
     let own = set.word("", "voice", "transcribe", "")
     let word = set.word("", "voice", "listener", "")
     let (cmd, input) = if !own.is_empty() { (with_env(own, [("FILE", file.clone()), ("LANGUAGE", language)]), "") } else if word.contains("/") && !word.starts_with("/") && !word.starts_with("whisper/") { asking_server(word, file, language)? } else {
-        let program = std.sys.which("whisper-cli", .AllowScripts) ?? fail Failed { why: "nothing here writes down speech: install whisper.cpp and run `agent voice get base`, or set voice.listener to a server's model such as openai/gpt-4o-mini-transcribe, or voice.transcribe to a command" }
+        let program = std.sys.which("whisper-cli", .AllowScripts) ?? fail Failed { why: "nothing here writes down speech: install whisper.cpp and run `code-agent voice get base`, or set voice.listener to a server's model such as openai/gpt-4o-mini-transcribe, or voice.transcribe to a command" }
         let model = whisper_file(word) ?? fail Failed { why: "whisper-cli has no model yet: agent voice get base" }
         let c = std.sys.command(program)
         for a in ["-m", model, "-f", file.clone(), "-nt", "-np", "-l", language] { std.sys.arg(mut c, a) }

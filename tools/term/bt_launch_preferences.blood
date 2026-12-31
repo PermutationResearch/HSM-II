@@ -1,0 +1,50 @@
+namespace bterm
+
+priv fn bt_start_folder_ok(path: str) -> bool {
+    !path.contains("\n") && !path.contains("\r") && (path.is_empty() || path == "~" || path.starts_with("~/") || path.starts_with("/"))
+}
+
+priv fn bt_start_folder(path: str, home: str) -> str {
+    if path.is_empty() || path == "~" { return home.clone() }
+    if path.starts_with("~/") { return std.path.join(home, path[2u64..path.len()].clone()) }
+    path.clone()
+}
+
+priv fn bt_start_folder_exists(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) ?? return false
+    let got = try std.sys.Fs.stat(real)
+    got is .Ok(stat) && stat.kind is .Dir
+}
+
+priv fn bt_agent_model_ok(model: str) -> bool {
+    !model.starts_with("-") && !model.contains(" ") && !model.contains("\t") && !model.contains("\r") && !model.contains("\n")
+}
+
+/// Keep the default profile's model selection unless a new omp pane has
+/// an explicit override. Existing sessions retain their own model.
+priv fn bt_agent_launch_words(cfg: BtConfig) -> Vec<str> {
+    let args = bt_agent_chat_words(cfg.agent_engine)
+    if cfg.agent_engine == "omp" && !cfg.agent_model.is_empty() && bt_agent_model_ok(cfg.agent_model) {
+        args.push("--model")
+        args.push(cfg.agent_model.clone())
+    }
+    args
+}
+
+priv fn bt_ask_close(cfg: BtConfig, running: bool) -> bool {
+    cfg.confirm_close && (running || cfg.confirm_always)
+}
+
+priv fn bt_close_choices(mut v: ui.View<BtMsg>, pal: ChPalette, cfg: BtConfig) {
+    let current = if !cfg.confirm_close { "false" } else if cfg.confirm_always { "always" } else { "true" }
+    v.row("confirm_close", ch_row_box()) { mut v =>
+        ch_row_labels(mut v, pal, "Confirm before closing", "")
+        for (key, label) in [("false", "Never"), ("true", "Running programs"), ("always", "Always")] {
+            let selected = current == key
+            let st = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+            let width: f32 = if key == "true" { 136.0 } else { 65.0 }
+            v.button_box(key, label, .Fixed { pt: width }, .Fixed { pt: 28.0 }, st, .SetPreference("confirm_close", key.clone(), key == "always"))
+            v.describe(ch_selection(selected), "Confirm before closing · $label")
+        }
+    }
+}

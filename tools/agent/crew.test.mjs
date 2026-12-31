@@ -504,8 +504,8 @@ test("tui.mouse: a click on a pinned helper's row opens it, outside fullscreen",
   const r = await l.screen([
     ["› ", "go\r"],
     ["under way", "", 3],
-    // The terminal says the cursor is on row 5; the helper's row is below it.
-    ["◆ eye at work", "\x1b[5;3R\x1b[<0;4;6M", 1],
+    // The terminal says the cursor is on row 5; below it are the frame and the helper's row.
+    ["◆ eye at work", "\x1b[5;3R\x1b[<0;4;7M", 1],
     // The click opens less. Leave the pager before closing the chat.
     ["greet.txt", "q"],
     ["› ", "\x04", 0.5],

@@ -315,6 +315,7 @@ pub fn Talk.next_model(t: Talk, back: bool) -> str needs { Machine } fails { Fai
         if !model.is_empty() && !roles.contains(model) { roles.push(model) }
     }
     let round = if !more.is_empty() { more } else if roles.len() > 1 { roles } else { all }
+    if t.native_catalog_enabled() { round = omp_cycle_models(round, t.models_here()?) }
     if round.is_empty() { fail Failed { why: "name some first: {\"chat\": {\"cycle\": [\"fast\", \"deep\"]}}" } }
     let n = round.len()
     for k in 0..n { if round[k] == t.kept.model { return round[(k + if back { n - 1 } else { 1 }) % n].clone() } }

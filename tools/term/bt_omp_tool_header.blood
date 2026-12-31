@@ -1,0 +1,93 @@
+namespace bterm
+
+// The installed tool head keeps a 16 pt disclosure, 8 pt gap and 22 pt
+// Copy target in the layout even when the two icons have faded away.
+priv const BT_TOOL_COPY: f32 = 22.0
+
+priv fn bt_tool_entrance(detail: BtOmpEvent, body: bool) -> f32 {
+    // The transcript clock advances running events only. Pending calls may
+    // remain at zero until approval and must still be readable.
+    if detail.state != "running" || detail.pace == 0 || detail.pace >= 250 { return 1.0 }
+    let tool = bt_rail_out(detail.ms, 220)
+    // The body sits inside the fading tool in Tern. Blood draws sibling rows.
+    if body { tool * bt_rail_out(detail.ms, 350) } else { tool }
+}
+
+/// View.spring owns the refresh clock and honours instant and reduced motion.
+/// Recover elapsed ms from Blood's critical step 1 - (1 + u) exp(-u) so the
+/// control follows Tern's cubic rather than applying a second spring to it.
+priv fn bt_tool_action_progress(sample: f32, active: bool, turn: bool) -> f32 {
+    if sample <= 0.0 { return 0.0 }
+    if sample >= 1.0 { return 1.0 }
+    let duration = if turn { 200u64 } else { 150u64 }
+    let distance = if active { sample } else { 1.0 - sample }
+    let low = 0u64
+    let high = duration
+    while low < high {
+        let middle = (low + high) / 2
+        let u = (middle.to_f32() + 0.5) * 6.2831853 / duration.to_f32()
+        if 1.0 - (1.0 + u) * (-u).exp() < distance { low = middle + 1 } else { high = middle }
+    }
+    let progress = if turn { bt_rail_out(low, duration) } else { bt_rail_ease(low, duration) }
+    if active { progress } else { 1.0 - progress }
+}
+
+priv fn bt_tool_turn(mut v: ui.View<BtMsg>, open: bool) -> f32 {
+    let curve = ui.motion.Token { enter: ui.motion.SWIFT.enter, exit: ui.motion.SWIFT.enter }
+    bt_tool_action_progress(v.spring("disclosure", if open { 1.0 } else { 0.0 }, curve), open, true)
+}
+
+priv fn bt_tool_actions(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, detail: BtOmpEvent, hot: bool) {
+    if !row.tool_copy && detail.id.is_empty() { return }
+    let sample = v.spring("tool_hover", if hot { 1.0 } else { 0.0 }, ui.motion.LEAD)
+    let alpha = bt_tool_action_progress(sample, hot, false)
+    let muted = ch_tone(pal, 0x8D94A3, 0x636170)
+    if !detail.id.is_empty() {
+        let turn = bt_tool_turn(mut v, row.open)
+        v.canvas("chevron", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
+            c.set_alpha(alpha)
+            let center = bt_mark_pt(8.0, 8.0)
+            let angle = turn * 1.5707963
+            let pen = bt_mark_pen(muted, 1.25)
+            let tip = bt_mark_pt(9.5, 8.0).rotate(center, angle)
+            ui.canvas.Ctx.line(mut c, bt_mark_pt(6.5, 5.0).rotate(center, angle), tip, pen)
+            ui.canvas.Ctx.line(mut c, tip, bt_mark_pt(6.5, 11.0).rotate(center, angle), pen)
+            c.set_alpha(1.0)
+        })
+    }
+    if row.tool_copy {
+        let st = v.style(ui.Style {
+            radius: 5.0, opacity: alpha, hover_bg: .Some(ch_tone(pal, 0x30323C, 0xDADCE5)),
+        })
+        v.row("copy_tool", ui.Box { w: .Fixed { pt: BT_TOOL_COPY }, h: .Fixed { pt: BT_TOOL_COPY }, style: st, align: .Center, justify: .Center }) { mut v =>
+            bt_omp_button(mut v, .Content)
+            v.describe(ch_selection(false), "Copy tool text")
+            let ink = if v.hover_within(v.scope_id()) { ch_ink(pal) } else { muted }
+            if std.os.target() is .MacOs { ch_symbol(mut v, "doc.on.doc", 13.0, 11.0, ink, false) }
+            else { v.text("copy", "⧉", ch_text_style(mut v, ink, 13.0, ui.FACE_REGULAR)) }
+        }
+    }
+}
+
+/// Retrieve the original display-safe event, not the clipped preview, its
+/// synthetic line numbers, or a copy of every tool body in the header.
+priv fn bt_tool_copy_at(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<str> {
+    let right = (w + bt_omp_chat_width(w, chat.style)) * 0.5
+    if x < right - BT_TOOL_COPY || x >= right || y >= chat.box.top - 40.0 { return .None }
+    if chat.box.count > 0 && y >= chat.box.top - chat.box.count.to_f32() * 32.0 - 18.0 { return .None }
+    let (logo, space) = bt_thread_origin(chat)
+    let top = if logo { 56.0 + 2.0 * space } else { space }
+    for i in chat.start..chat.end {
+        let row = chat.rows[i]
+        if y >= top && y < top + row.height {
+            if !row.tool_copy || row.compact || row.source == 0 || row.source > chat.editor.events.len() { return .None }
+            let offset = (row.height - BT_TOOL_COPY) * 0.5
+            if y < top + offset || y >= top + offset + BT_TOOL_COPY { return .None }
+            let event = chat.editor.events[row.source - 1]
+            if event.kind != "tool" || event.text.is_empty() { return .None }
+            return .Some(event.text.clone())
+        }
+        top += row.height
+    }
+    .None
+}

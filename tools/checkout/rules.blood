@@ -111,6 +111,25 @@ pub fn deciding(rules: Vec<Rule>, path: str, dir: bool) -> Option<Rule> {
     let n = rules.len()
     while n > 0 {
         n -= 1
+        // This predicate depends only on path components. Evaluate it
+        // here instead of walking the whole project at rule load time.
+        let pattern = rules[n].pattern.clone()
+        if pattern == "secret" && rules[n].from != ".checkout-rules" {
+            if is_secret(path) || parts.contains("credentials") || parts.contains("credentials.toml") { return .Some(rules[n].clone()) }
+            continue
+        }
+        // A literal name or anchored path needs no per-prefix glob parsing.
+        if !pattern.contains("*") && !pattern.contains("?") {
+            let plain = std.text.trim_matches(pattern, "/")
+            if pattern.starts_with("/") || plain.contains("/") {
+                if path.starts_with("$plain/") || (path == plain && (dir || !pattern.ends_with("/"))) { return .Some(rules[n].clone()) }
+            } else {
+                for k in 0..parts.len() {
+                    if parts[k] == plain && (dir || k + 1 < parts.len() || !pattern.ends_with("/")) { return .Some(rules[n].clone()) }
+                }
+            }
+            continue
+        }
         let upto: str = ""
         for k in 0..parts.len() {
             if k > 0 { upto.push("/") }
@@ -166,10 +185,19 @@ priv const LARGE: u64 = 100_000_000
 /// The rules that the folder's own content calls for, and what Git is to leave
 /// out for them: Python environments, folders with a `CACHEDIR.TAG`, and files
 /// over 100 MB.
-pub fn found_rules(source: str) -> (Vec<Rule>, str) needs { Disk } fails { Refused } {
+pub fn found_rules(source: str, mut known: Map<str, bool>) -> (Vec<Rule>, str) needs { Disk } fails { Refused } {
     let rules: Vec<Rule> = []
     let excluded: str = ""
-    for path in items(ask(source, ["ls-files", "-z", "--others", "--exclude-standard"])? ?? "") {
+    // -t prefixes each NUL-delimited path with a status and a space.
+    // Only '?' is untracked. All other entries come from the index.
+    let listing = ask(source, ["ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard"])? ?? fail Refused { why: "cannot list files in $source" }
+    for entry in items(listing) {
+        let path = entry[2..entry.len()].clone()
+        if !entry.starts_with("? ") {
+            known.insert(path.clone(), true)
+            if large(std.path.join(source, path)) { rules.push(large_rule(path)) }
+            continue
+        }
         let name = std.path.file_name(path) ?? ""
         let above = std.path.parent(path) ?? ""
         if name == "pyvenv.cfg" && !above.is_empty() {
@@ -181,11 +209,10 @@ pub fn found_rules(source: str) -> (Vec<Rule>, str) needs { Disk } fails { Refus
             excluded.push("/${literal(path)}\n")
         }
     }
-    for path in items(ask(source, ["ls-files", "-z", "--cached"])? ?? "") {
-        if large(std.path.join(source, path)) { rules.push(Rule { class: "local", pattern: "/${literal(path)}", from: BUILT_IN }) }
-    }
     (rules, excluded)
 }
+
+pub fn large_rule(path: str) -> Rule { Rule { class: "local", pattern: "/${literal(path)}", from: BUILT_IN } }
 
 priv fn large(path: str) -> bool needs { Disk } {
     let s = try std.sys.Fs.lstat(path)

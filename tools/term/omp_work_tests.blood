@@ -68,3 +68,19 @@ test "unfinished answers, failed tools and intermediate thoughts keep the origin
     bt_event_rows(mut rows, events, 64u64, BtOmpFolds {})
     assert rows[0].text == "Read" && rows[4].text == "Thinking…"
 }
+
+test "showing a finished group preserves short shell disclosure and output" {
+    let events: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "tool", id: "shell", title: "Shell", state: "done", text: "$$ printf fixture\nfixture" },
+        BtOmpEvent { kind: "reply", state: "done", text: "finished" },
+    ]
+    let rows: Vec<BtOmpRow> = []
+    let folds = BtOmpFolds { fold_finished: false }
+    for open in [false, true, false] {
+        rows.clear()
+        bt_event_rows(mut rows, events, 64u64, folds)
+        assert rows[0].open && rows[1].open == open && rows[1].tool_copy
+        assert rows[3].text == "fixture"
+        bt_fold_set(mut folds, "shell", !open)
+    }
+}

@@ -70,7 +70,7 @@ priv fn start_keep(program: str, hex: str) needs { Machine } fails { Failed } {
 }
 
 /// Why `auth key` has nothing to give where the keychain keeps the secrets.
-priv const NO_MASTER: str = "the keychain holds each key itself here, so there is no master key of ours to show or change; `agent auth export` writes the keys for a backup, and `agent auth import` takes them in on another machine"
+priv const NO_MASTER: str = "the keychain holds each key itself here, so there is no master key of ours to show or change; `code-agent auth export` writes the keys for a backup, and `code-agent auth import` takes them in on another machine"
 
 /// `agent auth key`: the master key, made if there is none yet.
 pub fn start_master_hex() -> str needs { Machine } fails { Failed } {

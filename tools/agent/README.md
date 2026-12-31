@@ -16,6 +16,69 @@ extensions for this kind of work.
 
 Cursor also has a program named `agent`, so ours is installed as `code-agent`.
 
+### Change the running Blood Chat display
+
+In an interactive Blood Chat pane, try “Show me the current chat style and
+themes” or “Use Spine, fold completed work and show three lines of thinking.”
+The `terminal_settings` tool reads the running profile. Changes take effect
+across that profile and persist. A successful change returns the values read
+back and an `undo` object the agent can pass back to the same tool.
+
+- Call with `{}` to inspect supported display settings and installed themes.
+- Call with `{"patch":{"chat_style":"spine","fold_finished_work":true,"thought_lines":3}}`
+  to change several fields. The tool checks the full request first, then
+  sends one `ctl configure` request. The terminal edits the TOML in memory,
+  checks it, saves it once and reloads the profile. The agent reads back
+  the values and includes a recovery patch if verification fails.
+- Plan mode allows inspection only. Unattended tasks and isolated projects
+  have no access. The tool cannot run shell commands or change permissions.
+
+Use `terminal_control` for windows and tabs. Pass `{"words":["help"]}` to
+discover terminal syntax, or `{"words":["settings","catalog"]}` for the list
+of settings. The tool accepts a subset of the CLI. Use `settings get KEY` to read one
+value or `configure KEY VALUE` for an advanced scalar. Each workspace action or
+pane read requires your confirmation, including `{"words":["split","right"]}`.
+The agent sends arguments directly to the attached terminal. The OMP auto
+policy keeps both tools when they were available to the chat.
+
+Use `terminal_lua` for an approved script in this chat's window. Start with
+`return help()`. Globals, functions and captured values survive until this
+profile closes, the worker stops or it has been idle for 15 minutes. Use
+`return cx:configure({Appearance={pane_gap=10}})` for a live change with
+an undo patch. The script runs outside the Agent sandbox. Review the whole
+request before approving it, including any calls to files, processes or
+installed plugins. Approval is per request.
+
+Use `canvas_read`, `canvas_edit`, `canvas_shot` and `canvas_history` with
+an absolute board path. For example, pass this to `canvas_edit` to create
+a board or add a label to an existing one.
+
+```json
+{
+  "file": "/tmp/demo.canvas",
+  "open": true,
+  "ops": [{ "op": "add", "shape": { "kind": "text", "x": 60, "y": 80, "text": "Starting point" } }]
+}
+```
+
+Each batch adds one entry to the board's shared undo history. Use
+`{"file":"/tmp/demo.canvas","action":"undo"}` with `canvas_history`.
+A failed edit leaves the file untouched. A refresh error after an edit
+means the file was saved and the viewer needs to be reopened.
+
+Use `bterm ctl tsp 1 state input` to inspect the draft. The command
+`bterm ctl tsp 1 edit input 0 0 "Draft text"` inserts text in pane 1.
+Offsets count UTF-16 units in the original unwrapped draft. The Agent
+handles structured edits, selections, undo and redo in its editor. Submission
+is separate. The send operation requires an empty, ready composer.
+
+Use `TERN_TSP=0 code-agent chat` to keep the conversation in terminal text
+for that session. For the integration tests, set `BTERM` to the absolute
+path of Blood Chat's `bterm` binary, `BINDIR` to its containing directory
+and `AGENT_BIN` to the Agent binary. Run
+`node --test terminal-settings.test.mjs live-workspace.test.mjs launch.test.mjs`.
+The tests use disposable profiles, sockets and settings.
+
 ### Managed macOS launchers
 
 The OMP/Blood privacy launcher applies its network sandbox before starting
@@ -62,6 +125,19 @@ matching engine image with the original guard before switching wrappers.
 Keep guard.py, the policy marker, the run directory and the original TLS
 relay intact. This companion does not change other OMP applications.
 
+For a standalone Blood preview with one pinned `originals/omp-*` image,
+install `managed-mac/preview-omp.sh` as `bin/omp` (mode 700) and place
+`managed-mac/blood-omp.yml` beside it. The preview's `omp-blood-privacy`
+directory sits next to `bin`. A shell tab can inherit the preview's
+`OMP_BIN` while starting the installed agent. Keep the same pinned OMP
+image in both guards so the installed guard can launch it in that tab.
+The wrapper keeps MCP servers in the guarded chat process tree. A shared
+daemon would start tools outside the chat's sandbox and relay session.
+The overlay applies only to guarded print runs and leaves OMP's saved
+settings alone.
+
+    node --test managed-mac/preview-omp.test.mjs
+
 Run the boundary tests with a guarded launcher.
 
     AGENT_BIN="$(command -v blood-agent)" node --test guarded-files.integration.mjs
@@ -85,6 +161,15 @@ or, for TypeScript, no longer compiles. This uses what is installed: `ruff` or
 Python, Node, the project's own `tsc`, `bash`, Ruby, `gofmt` and `rustfmt`. It
 gets 20 seconds; a file that cannot be checked is passed over in silence.
 
+`run --issue ID` takes the task from the [Flywheel](../flywheel/README.md)
+ledger of the project; words after it are added to the issue's text. The issue is
+claimed before the checkout is made. A blocked or closed issue, or one that
+somebody else has, is refused. A run that could not begin gives it back. At the
+end the issue gets a comment with the outcome and the checkout's name. It stays
+open and records no gate, because the change is not in the project until you
+apply it. The claim is direct: a project that wants its claims made through a
+script of its own should have that script claim, and get the task as words.
+
 A run that stopped early, say at a usage limit, goes on in the same checkout
 with `agent resume NAME`. `--engine`, `--model` and
 `--url` go on with another model, which is told the whole task.
@@ -94,11 +179,97 @@ inbox when it is done or has stopped. In other terminals, such as Blood Terminal
 the title says how it goes, and a notification comes when it ends. A chat does
 the same, with a notification only after more than 10 seconds.
 
+## Before opening an unfamiliar project
+
+Treat starting an agent as running project code. From a trusted directory with
+a trusted executable and search path, inspect the target first.
+
+    code-agent project --dir /path/to/clone
+    code-agent project --dir /path/to/clone --next
+
+The first command lists potential launch files from the target up to its Git
+boundary without starting a provider, Git, MCP or the extension host. It flags
+links and unreadable entries. It cannot certify the repository. Read the actual
+code in `.omp/extensions`, `.omp/tools`, hooks and their imports, plus each MCP
+definition and executable. Check `.agent`, language servers, debuggers and
+checkout rules too. Do this before introducing write credentials.
+
+`--next` asks Flywheel for a suggestion: `FLYWHEEL_BIN` (absolute), the binary
+beside the agent, or `~/.local/bin/flywheel`. It never claims the issue or submits its text to a model.
+`BEADS_DIR` takes precedence. In a Blood checkout, the external
+`CHECKOUTS_STATE/NAME/record.json` must match the exact path and name before
+the source ledger can be used. Otherwise the nearest ledger within the project
+is used. Set `CHECKOUTS_STATE` if your checkout settings use a custom state path.
+Inside chat, `/project` and `/project next` show the same information.
+`/flywheel` lists the ready issues, `/flywheel ID` claims one and starts on it,
+`/flywheel drop ID` gives it back and `/flywheel close ID WHY` closes it.
+
+Use `AGENT_PROJECT_MODE=isolated` for an unattended Blood job. This disables
+the Blood extension loader and project MCP approvals, including approvals saved
+by a human, and ignores project language server and debugger settings. It does
+not sandbox arbitrary commands, provider programs or the credentials of the
+parent process. Keep write credentials out of untrusted checkouts and review
+their diffs before applying or posting anything.
+
+## Read a local knowledge snapshot
+
+Use the loopback URL printed by your trusted `blood-knowledge` launcher as
+`BLOOD_KNOWLEDGE_URL` in this shell. Keep it out of project files and shared
+logs. Agent reads directly in Blood. Set `BLOOD_KNOWLEDGE_BIN` only to
+request the trusted external helper by absolute path.
+
+    code-agent knowledge
+    code-agent knowledge /guide/operator-handbook
+
+The first command lists the published routes. The second reads a page if
+the operator included it. The reader checks the working directory against
+the snapshot's approved workspaces. Neither command opens a chat.
+
+In a trusted chat, use `/knowledge` or `/knowledge /guide/operator-handbook`.
+The report appears as local text in the current editor. Reading a page
+does not submit it to the model or grant permission to run its contents.
+The commands are disabled for `AGENT_PROJECT_MODE=isolated` jobs.
+
+To send a bounded passage to your model, type `/knowledge ask /route QUESTION`.
+Use `/knowledge feedback useful` or `/knowledge feedback miss` to rate it.
+External engines may retain submitted content. See [project knowledge](../knowledge/README.md)
+for the byte budget, live refresh, inference cache controls and Flywheel reports.
+
+In the composer, enter `/knowledge pin /guide/operator-handbook` to preview
+a stable excerpt. Read it before sending an ordinary prompt. The pin uses
+the first passage by default, or ranks by `BLOOD_KNOWLEDGE_FOCUS` if set.
+Enter `/knowledge unpin` to cancel. A changed excerpt or model requires a
+fresh pin. The pin stays in memory for this chat only.
+
+The built-in adapter attaches pinned input as quoted user data on the first
+request of each typed turn. OMP receives it once and retains its own history.
+Clearing a pin leaves existing conversation history intact. To measure shared
+prefixes, start fresh sessions with the same model, instructions and tools.
+
+To forward a reviewed Rust hint, supply `HSM_PROJECT_CACHE_KEY` (hsm- and 40
+lowercase hexadecimal digits), the absolute `HSM_PROJECT_ROOT`, a qualified
+`HSM_PROJECT_MODEL` and the matching `HSM_PROJECT_ENDPOINT`. For OMP, set
+`--url` to the same endpoint as the selected OMP model. OMP still chooses
+the actual connection from its own profile. A fresh OMP session receives
+`--prompt-cache-key` only for a shared passage and a matching scope. The OMP
+model normally needs `compat.supportsPromptCacheKey` to forward the key.
+For compatible endpoints where OMP omits the field, the opt-in
+[scoped adapter](../knowledge/omp/README.md) forwards it on the matching
+project request. A key alone cannot guarantee a cache hit.
+
 ## Chat
 
 Run `code-agent` with no arguments in a terminal to open a chat in the current
 folder. Input and output must both be terminals. Scripts still need an explicit
 command such as `code-agent chat`.
+
+In the Blood Terminal composer, Tab or a click fills a command or file
+reference. The agent remembers up to 64 eligible picks in memory for this
+project. It moves a built-in command or project file to the top after at
+least two picks and a two-thirds share among visible matches. Exact
+matches keep their place. Enter on a reordered menu fills the draft.
+Press Enter again to submit. Changing project roots or ending the editor
+session clears the ranking history.
 
 In a plain terminal without a configured provider, press Enter to connect later
 or select a provider and model now. If the selected provider has models in
@@ -567,6 +738,9 @@ refused).
 The MCP servers a project names (`.mcp.json`, and the files of Cursor, VS Code,
 OpenCode and Codex) start only after you have seen them and said yes, and you are
 asked again when they change (`/trust`). They run with your rights.
+In Blood Terminal’s OMP view and with the OMP engine, new or changed project
+servers stay off at launch. Run `/trust` to review their definitions before
+allowing them. An unchanged, previously saved decision still applies.
 
 The tools have the settings of omp, under its names, such as
 `agent config bash.gitGuard true`:
@@ -1211,9 +1385,14 @@ answer (`turn.time`, `turn.tokens`, `turn.cost`) and a row under each request
 paste of `paste.largeMenuThreshold` (100) lines asks whether to wrap it in a
 code block or XML tags or put it in a file; over `paste.autoFileThreshold`
 (2000) it goes to a file at once, which is sent with the message.
-`composer.predictions` asks the model for your next message after each answer
-and shows it in the empty line; it is off here unless set, since each one is a
-request more. `composer.tokenRate` adds the rate to the working and status
+Blood Chat enables `composer.predictions` and `composer.predictionAlternatives`
+by default. After a reply, one extra request sends the active conversation
+to the active model for up to four suggested follow-ups. Tab or Right Arrow accepts the
+suggestion. Press Tab again to cycle through alternatives. Type a matching prefix to narrow
+the choice. Enter sends the draft. Set `composer.predictionAlternatives` to
+`false` to request just one suggestion, or `composer.predictions` to `false`
+to disable these requests. Standalone Blood Agent keeps predictions opt-in.
+`composer.tokenRate` adds the rate to the working and status
 lines. `composer.bar` and `composer.providerIcon` only change Tern's own bar
 and do nothing here. The status line has omp's `vim` and `pr` segments; `pr`
 asks `gh` once for each branch.
@@ -1452,6 +1631,11 @@ Where it differs from omp, because this agent works differently:
 - `steer` goes in while a tool runs; with no tool left it starts the next turn.
 - Under `--no-ui` nothing that needs leave is done. Our approval default is ours,
   not omp's.
+- In OMP 19.9.0 RPC mode, `get_state` includes `modelPresets` with the known
+  names and active selection. `compactionBoundaries` reports threshold and
+  speculation percentages against the same window as `contextUsage`. A null
+  boundary means no known active trigger. A null speculation percentage
+  means the current route has no look-ahead trigger.
 - `get_state` has no system prompt or tool list, and its counts of tokens are
   those of the context. Subagents send `subagent_lifecycle` frames only.
 - `login` covers the makers' own
@@ -1487,6 +1671,10 @@ asking is held only by the cage. It gets the variable its maker names for a key,
 and those in `acp.env`; more folders it may write are in `acp.keep`. Sign in
 with the program itself first.
 
+`/compact`, `/handoff`, `/move`, `/btw` and `/learn` work with it: each asks it
+once, in a talk of its own where it may only look. After `/compact` it is told the
+summary and what came later.
+
 ## Use your existing omp accounts in Blood
 
 With Bun and omp installed, run these commands from `tools/agent`.
@@ -1499,6 +1687,14 @@ Open a fresh chat. Use `/model` to search by name or `@role`, Tab to change
 provider, Ctrl-T to change effort and Enter to select. Use `/login` to see
 account counts and sign in through omp. Run the import again after changing
 accounts or models. Existing conversations retain their original engine.
+
+To refresh the model list while keeping the local engine and your existing
+preferences, use `bun import-omp.mjs --refresh`. The native Blood picker
+combines that inventory with local routes. It shows the imported display
+names, context sizes, reasoning levels and recent models. OMP-only models
+without a configured native route or alias are unavailable in local mode.
+Selecting a model checks the route before saving it. The catalog contains
+no API keys and an OMP sign-in alone cannot authenticate a native request.
 
 The importer reads the chat catalog from `omp models --json --no-extensions`,
 counts accounts and looks up recent model IDs in the read-only omp database.
@@ -2150,6 +2346,18 @@ without blaming the model, and `code-agent resume` goes on with it.
   turned off.
 - `--engine omp` does the same with omp and its models. In a chat all three show
   their words and tool calls as they come.
+  Blood Chat sets `BLOOD_OMP_OPTIMIZE=1`. With its managed `blood-omp`
+  adapter and a provider-qualified model, normal chat prompts share a single
+  OMP RPC process. A local command, changed tool scope, changed budget,
+  cancellation or chat exit retires it. The next turn can resume the journal.
+  A keyed first request still uses print mode. Set `BLOOD_OMP_REUSE=0` before
+  launching to use print mode throughout. After a disconnect, check the files
+  and history before retrying. The agent never automatically resends the turn.
+
+  Run `AGENT_BIN=/absolute/path/to/agent node --test omp_reuse.test.mjs`
+  from this directory to check the lifecycle against a local protocol fixture
+  without a model account.
+
 - `--engine local --model NAME --url URL` talks to an OpenAI-style server such
   as Ollama, and runs the loop itself. `$AGENT_API_KEY` is its key.
 
@@ -2206,6 +2414,9 @@ agent cannot change.
 `agent sessions` lists the chats of all folders; a chat is named by its name,
 `last`, or words of its title.
 
+    agent sessions owners [FOLDER]       live session leases and supervised jobs
+    agent sessions daemon [FOLDER]       stream committed registry changes as JSON lines
+    agent sessions snapshot [FOLDER]     last committed board after the daemon stops
     agent sessions list WORD             also looks in what was said
     agent sessions show|export CHAT      as text; export writes a page or .md
     agent sessions import claude|codex   the newest session, or `ID` or a file
@@ -2216,6 +2427,41 @@ agent cannot change.
     agent sessions record FILE           a whole chat in the terminal, with its timing
     agent play [FILE] [-s N] [-i SECONDS]  show it again; space pauses, q quits
     agent sessions move|delete|clean     delete and clean do it only with --yes
+
+### Native sessions and the OMP interface
+
+The native engine (`chat --engine local`) accepts steering at model and tool
+boundaries. The OMP engine keeps its existing launcher and provider accounts.
+Both use the Blood session lock. RPC and ACP clients also acquire this lock.
+Opening the same writable session twice fails while the first owner is live.
+After a crash, reopening acquires the released kernel lock and refreshes
+the registration. The PID marker alone is only used for legacy clients.
+
+Run `agent sessions daemon` in the foreground to follow the whole profile or
+supply a project folder to limit its view. The registry is private to the
+agent state directory. One writer handles a profile. Each changed batch of
+session and keeper records commits in a single SQLite transaction with WAL
+and synchronous FULL before stdout receives a line. The watcher polls at
+250 ms and describes the latest state. It can miss a job shorter than one
+poll. Transcript writes, tool execution and RPC replies remain independent
+of this optional watcher. No network listener or system service is installed.
+
+After the writer stops, `sessions snapshot` reads the last committed board
+for that scope. Use `sessions owners` to check who is live right now. A failed
+write stops publication. Restart the watcher to rebuild from live leases.
+The snapshot contains session IDs, process IDs and job metadata. It excludes
+transcripts, command lines and provider credentials.
+
+This integration adapts the agent loop, session handling and service
+registration from [OMB 9293030](https://github.com/ericjuta/omb/tree/9293030355816e6a5ad5a77cbaecc980a6022c3d)
+under its [MIT license](OMB-LICENSE). It uses the Blood CLI and existing
+keeper processes. OMB daemon socket clients cannot connect to this watcher.
+
+For a shared count of sessions and keeper units, see the optional
+[Blood grouped-commit server](../grouped-commit/README.md). Its adapter
+reads the foreground daemon stream and publishes only counts. Treat its
+loopback API as accessible to all local processes. No listener starts
+when you open a chat.
 
 An unpacked chat keeps none of the rights it had: no network, no other folders,
 and no server that is not already one of yours. `agent chat --restore` goes on

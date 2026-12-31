@@ -242,23 +242,56 @@ pub fn words_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fail
 /// Starts it, at the first key of a line.
 pub fn words_begin(me: str, name: str, root: str) needs { Machine } { memory_begin(me, ["words", name.clone(), "${Posix.pid()}"]) }
 
-priv fn next_ask_rules(how_many: str) -> str { "You are shown the end of a talk between a person and a coding agent. Write what the person may well ask next, as they would type it: short, concrete, in their language. Give $how_many, one on each line, and nothing else. If nothing suggests itself, answer NONE." }
+priv fn next_ask_rules(how_many: str) -> str { "You are shown a talk between a person and a coding agent. Write what the person may well ask next, as they would type it: short, concrete, in their language. Give $how_many, one distinct suggestion on each line, without numbering or commentary. If nothing suggests itself, answer NONE." }
 
-/// What the person may ask next, by a small model, for the empty line.
+/// Use the active transcript (including any compaction) for the native chat
+/// model. Request text only, without tools or a continuation of the live turn.
+priv fn predict_transcript(name: str, root: str, w: Worker, rules: str, patience_ms: u64, fallback: str) -> str needs { Machine } fails { Failed } {
+    let transcript = file_text(std.path.join(desk_of(name), "talk.jsonl")) ?? ""
+    let messages: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(rules)}}"]
+    for row in std.text.lines(hidden(transcript)) {
+        if std.text.trim(row).is_empty() { continue }
+        if (try std.json.Value.parse(row)) is .Err(_) { return "" }
+        messages.push(row.clone())
+    }
+    let question = if messages.len() == 1 { fallback.clone() } else { "Predict the person's next message now. Return only the suggestions or NONE." }
+    messages.push("{\"role\":\"user\",\"content\":${std.json.encode(question)}}")
+    let a = aside("predict", root, w.engine, w.model, w.url, w.me)?
+    let got = try a.mind.post(messages, "", std.num.max(1, (patience_ms + 999) / 1000))
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+    match got { .Ok(x) => std.text.trim(x.said), .Err(e) => fail e }
+}
+
+/// What the person may ask next, for the empty line.
 pub fn next_asks(name: str, root: str, w: Worker) needs { Machine } fails { Failed } {
     let all = exchanges(name)
     if all.is_empty() { return }
-    let from = if all.len() > 3 { all.len() - 3 } else { 0 }
-    let text = std.text.join(["[person]\n${clip(x.asked, 2_000)}\n\n[agent]\n${clip(x.said, 4_000)}" for x in all[from..all.len()]], "\n\n")
     let s = settings(root, "")?
     let predictions = s.yes("composer", "predictions")
     let most: u64 = if !predictions { 3 } else if s.yes("composer", "predictionAlternatives") { 4 } else { 1 }
-    let patience = s.number(-1.0, "composer", "predictionTimeoutMs", 15000.0).to_i64() * 1_000_000
+    let ms = s.number(-1.0, "composer", "predictionTimeoutMs", 15000.0).to_i64()
+    if predictions && ms <= 0 { return }
+    let rules = next_ask_rules(if most == 1 { "the single likeliest one" } else { "up to $most, the likeliest first" })
     let began = std.sys.Clock.wall().ns
-    let said = w.asked(root, next_ask_rules(if most == 1 { "the single likeliest one" } else { "up to $most, the likeliest first" }), "The talk:\n\n${hidden(text)}")?
+    let said: str = ""
+    if predictions && w.engine is .Local {
+        let last = all[all.len() - 1]
+        said = predict_transcript(name, root, w, rules, ms.to_u64(), hidden("[person]\n${last.asked}\n[agent]\n${last.said}"))?
+    } else {
+        let from = if !predictions && all.len() > 3 { all.len() - 3 } else { 0 }
+        let text = std.text.join(["[person]\n${clip(x.asked, 2_000)}\n\n[agent]\n${clip(x.said, 4_000)}" for x in all[from..all.len()]], "\n\n")
+        said = w.asked(root, rules, "The talk:\n\n${hidden(text)}")?
+    }
+    let patience = ms * 1_000_000
     if predictions && std.sys.Clock.wall().ns - began > patience { return }
     let out: Vec<str> = []
-    for l in std.text.lines(said) { let x = plain(std.text.trim(std.text.trim_matches(std.text.trim(l), "-"))); if !x.is_empty() && x != "NONE" && out.len() < most { out.push(one_line(x, 200)) } }
+    for l in std.text.lines(said) {
+        let x = one_line(plain(std.text.trim(std.text.trim_matches(std.text.trim(l), "-"))), 200)
+        if x.is_empty() || x == "NONE" || out.contains(x) { continue }
+        out.push(x)
+        if out.len() == most { break }
+    }
     // Too late if they asked something else meanwhile.
     if !out.is_empty() && exchanges(name).len() == all.len() { let _ = try std.sys.Fs.write_atomic(std.path.join(desk_of(name), "next"), std.json.encode(out)) }
 }

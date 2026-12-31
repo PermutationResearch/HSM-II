@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+if [ -f "$dir/.blood-knowledge/experience.py" ]; then dir="$dir/.blood-knowledge"; fi
+exec /usr/bin/python3 -IB "$dir/experience.py" "$@"

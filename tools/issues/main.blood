@@ -6,6 +6,12 @@ priv struct Cli { priv command: Command }
 
 @derive(cli.Command)
 priv enum Command {
+    /// Inspect the watched checkout and optionally show the next local Flywheel issue.
+    Project {
+        @cli.Command(positional: true, help: "owner/name")
+        repo: str,
+        next: bool,
+    },
     /// Watch a repository, or change how. The rest is in the settings file.
     Watch {
         @cli.Command(help: "Forgejo host (HTTPS), instead of GitHub")
@@ -86,7 +92,7 @@ priv enum Command {
         open: bool = false,
     },
     /// Put up the pictures of a draft. `code-agent post` runs it after your yes.
-    Upload { @cli.Command(positional: true) id: str },
+    Upload { @cli.Command(positional: true) id: str, @cli.Command(positional: true) word: str = "" },
     /// What the server starts for each piece of work.
     Work { @cli.Command(positional: true) id: str },
 }
@@ -132,6 +138,21 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
             std.sys.Stdio.write_out("$repo is watched from now on. See ${settings_file()}\n")?
             0
         },
+        .Project { repo, next } => {
+            let watched = settings()?.must(repo)?
+            // No forge credentials or proxy in the inspection process. The
+            // configured directory is an argument, never the command's cwd.
+            let words: Vec<str> = ["/usr/bin/env", "-i", "AGENT_PROJECT_MODE=isolated"]
+            for k in ["HOME", "PATH", "CHECKOUT_BIN", "CHECKOUTS_STATE", "XDG_STATE_HOME", "FLYWHEEL_BIN", "BEADS_DIR", "AGENT_CONFIG"] {
+                if std.sys.Env.var_non_empty(k) is .Some(v) { words.push("$k=$v") }
+            }
+            for a in [agent(), "project", "--dir", watched.dir.clone()] { words.push(a.clone()) }
+            if next { words.push("--next") }
+            let report = bare(words, "", 30)?
+            if report.code != 0 { fail Refused { why: plain(report.note) } }
+            std.sys.Stdio.write_out(plain(report.text))?
+            0
+        },
         .Setup => setup()?,
         .Serve { open } => serve(me, open)?,
         .Look { all, only } => {
@@ -153,7 +174,7 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
                 let _ = pump(s, me)?
                 let busy = false
                 let at = now()
-                for e in events() { if e.state == "running" || e.state == "waiting" && e.after <= at { busy = true } }
+                for e in open_events() { if e.state == "running" || e.state == "waiting" && e.after <= at { busy = true } }
                 if !busy { break }
                 std.sys.Clock.sleep(std.time.millis(200))
             }
@@ -168,7 +189,7 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
         .Ls { all, json } => {
             // Settings that cannot be read are told, whatever is asked.
             let _ = settings()?
-            let some = [e.clone() for e in events() if all || e.state != "done" && e.state != "skipped"]
+            let some = [e.clone() for e in (if all { all_events() } else { events() }) if all || e.state != "done" && e.state != "skipped"]
             if json { std.sys.Stdio.write_out("${std.json.encode(some)}\n")?; return 0 }
             for e in some { std.sys.Stdio.write_out("${e.state}  ${e.id}  ${plain(e.who)}\n")?; if !e.why.is_empty() { std.sys.Stdio.write_out("    ${std.text.replace(plain(clip(e.why, 600)), "\n", "\n    ")}\n")? } }
             if some.is_empty() { std.sys.Stdio.eprintln("nothing to do") }
@@ -201,7 +222,7 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
         .Work { id } => work(id)?,
         .Warm { repo } => warm(settings()?, repo)?,
         .Proxy { port, open } => serve_proxy(port, open)?,
-        .Upload { id } => { draft_named(id)?.album.upload(id)?; 0 },
+        .Upload { id, word } => { upload_after_yes(id, word)?; 0 },
     }
 }
 

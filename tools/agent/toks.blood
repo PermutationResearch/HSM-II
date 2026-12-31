@@ -337,7 +337,7 @@ pub fn toks_run(a: ToksAsked) -> u8 needs { Machine, std.sys.Stdio } fails { Fai
         let name: str = std.path.file_name(a.vocab) ?? a.vocab.clone()
         told.encodings.push(ToksOne { encoding: name.clone(), name: name.clone(), models: "--vocab", tokens: if name.ends_with(".tiktoken") || name.ends_with(".model") { count_with(ranks_of(kept), text, g, false) } else { open_count(a.vocab, kept, text)? } })
     }
-    if told.encodings.is_empty() { fail Failed { why: "no vocabulary is here yet; `agent toks --fetch all` asks about each that can be downloaded, and --vocab names one you have. $UNCOUNTED" } }
+    if told.encodings.is_empty() { fail Failed { why: "no vocabulary is here yet; `code-agent toks --fetch all` asks about each that can be downloaded, and --vocab names one you have. $UNCOUNTED" } }
     if a.json {
         std.sys.Stdio.write_out("${std.json.encode(told)}\n")?
         return 0

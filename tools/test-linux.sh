@@ -4,6 +4,7 @@
 set -euo pipefail
 [[ $(uname) == Linux ]] || { echo "Requires a disposable Linux checkout" >&2; exit 2; }
 cd "$(dirname "$0")"
+reporter="$PWD/ci/reporter.mjs"
 export PATH="$HOME/.blood/bin:$PATH"
 logs=${BLOOD_TEST_LOGS:-$(mktemp -d)}
 mkdir -p "$logs"
@@ -93,11 +94,11 @@ suite() {
           for file in checkout/*.test.mjs; do
             [[ $file == checkout/options.test.mjs ]] || files+=("./${file#checkout/}")
           done
-          (cd checkout && run checkout node --test --test-concurrency=1 "${files[@]}") || failed=1
+          (cd checkout && run checkout node --test --test-reporter="$reporter" --test-concurrency=1 "${files[@]}") || failed=1
           (cd checkout && run checkout-options sudo -n env PATH="$PATH" USER=root \
-            "$(command -v node)" --test --test-reporter=tap ./options.test.mjs) || failed=1
+            "$(command -v node)" --test --test-reporter="$reporter" ./options.test.mjs) || failed=1
         else
-          (cd checkout && run checkout node --test --test-concurrency=1 ./*.test.mjs) || failed=1
+          (cd checkout && run checkout node --test --test-reporter="$reporter" --test-concurrency=1 ./*.test.mjs) || failed=1
         fi
         [[ $part == checkout ]] && return 0
       fi
@@ -110,17 +111,17 @@ suite() {
       fi
       build code-index && build agent || return 1
       if [[ $part == agent || $part == core ]]; then
-        (cd agent && run agent-cli node --test cli.test.mjs) || failed=1
+        (cd agent && run agent-cli node --test --test-reporter="$reporter" cli.test.mjs) || failed=1
         [[ $part == agent ]] && return 0
       fi
       case "$part" in
         issues|core)
           build issues || return 1
-          (cd issues && run issues node --test --test-concurrency=1 ./*.test.mjs) || failed=1
+          (cd issues && run issues node --test --test-reporter="$reporter" --test-concurrency=1 ./*.test.mjs) || failed=1
           return 0 ;;
         relay)
           need "${CHROMIUM_BIN:-chromium}" || return 1
-          (cd agent && run agent-browser-relay node --test --test-timeout=120000 browser-relay.test.mjs) || return 1
+          (cd agent && run agent-browser-relay node --test --test-reporter="$reporter" --test-timeout=120000 browser-relay.test.mjs) || return 1
           return 0 ;;
         browser) need "${CHROMIUM_BIN:-chromium}" Xvfb tmux || return 1 ;;
         desktop)
@@ -136,12 +137,15 @@ suite() {
           *) tool=extended ;;
         esac
         [ "$part" = "$tool" ] || continue
-        (cd agent && run "agent-${file%.test.mjs}" node --test "$file") || failed=1
+        if [[ $file == project.test.mjs ]]; then
+          build issues && build flywheel || return 1
+        fi
+        (cd agent && run "agent-${file%.test.mjs}" node --test --test-reporter="$reporter" "$file") || failed=1
       done ;;
     *)
       if [ "$part" = flywheel ]; then need python3 || return 1; fi
       build "$part" || return 1
-      (cd "$part" && run "$part" node --test --test-concurrency=1 ./*.test.mjs) || return 1 ;;
+      (cd "$part" && run "$part" node --test --test-reporter="$reporter" --test-concurrency=1 ./*.test.mjs) || return 1 ;;
   esac
 }
 for part; do suite "$part" || failed=1; done

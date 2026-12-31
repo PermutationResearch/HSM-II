@@ -322,3 +322,35 @@ test("with tools.commands, a namespace is the bash command mcp-NAME", async (t) 
   assert.equal(l.count('tools/call auth_get {"x":3}'), 1, said);
   assert.equal(l.count('tools/call cloud_up {"x":4}'), 1, said);
 });
+
+test("the local knowledge link stays out of MCP and model requests", async (t) => {
+  for (const shared of [false, true]) {
+    const l = await shop(t, [{ say: "LOCAL_DONE" }], { shared });
+    const token = "0a".repeat(16);
+    l.env.BLOOD_KNOWLEDGE_URL = "http://127.0.0.1:9/" + token + "/";
+    writeFileSync(
+      join(l.root, "server.mjs"),
+      SERVER.replace(
+        'note("start "',
+        'if (process.env.BLOOD_KNOWLEDGE_URL) note("unexpected link"); note("start "',
+      ),
+    );
+    const helper = join(l.root, "fixture-reader");
+    writeFileSync(helper, "#!/bin/sh\necho LOCAL_KNOWLEDGE_ONLY\n", { mode: 0o700 });
+    l.env.BLOOD_KNOWLEDGE_BIN = helper;
+    const chat = l.open();
+    chat.say("/knowledge /guide/recovery");
+    await chat.heard(/LOCAL_KNOWLEDGE_ONLY/);
+    assert.equal(l.asked.length, 0);
+    chat.say("Check this local reference " + l.env.BLOOD_KNOWLEDGE_URL);
+    await chat.heard(/LOCAL_DONE/);
+    await chat.end();
+    assert.equal(l.count("start"), 1);
+    assert.equal(l.count("unexpected link"), 0);
+    assert.equal(l.asked.length, 1);
+    const request = JSON.stringify(l.asked[0].body);
+    assert.match(request, /Check this local reference/);
+    assert.doesNotMatch(request, /LOCAL_KNOWLEDGE_ONLY|\/guide\/recovery/);
+    assert.ok(!request.includes(token));
+  }
+});

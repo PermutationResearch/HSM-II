@@ -1,0 +1,72 @@
+/// Cooperative budgets for tools started in a new local shell. They follow the
+/// tab across moves and never signal a running program or modify the host.
+namespace bterm
+
+priv fn bt_budget_levels(ram: bool) -> Vec<u64> {
+    let levels: Vec<u64> = [0, 1, 2, 4, 8, 16, 32]
+    if ram { levels.push(64) }
+    levels
+}
+
+priv fn bt_budget_checked(value: u64, ram: bool) -> u64 {
+    if bt_budget_levels(ram).contains(value) { value } else { 0 }
+}
+
+priv fn bt_budget_label(ram: bool, value: u64, checked: bool) -> str {
+    let kind = if ram { "RAM" } else { "vCPU" }
+    let tick = if checked { "✓  " } else { "" }
+    let label = if value == 0 { "Off" } else if ram { "$value GiB" } else { "$value" }
+    "$kind\t$tick$label"
+}
+
+priv fn bt_budget_options(mut options: Vec<str>, tab: LyTab) {
+    if tab.scope_budget { options.push("Turn off scope limits"); return }
+    for ram in [false, true] {
+        let current = if ram { tab.ram_budget } else { tab.cpu_budget }
+        for value in bt_budget_levels(ram) {
+            options.push(bt_budget_label(ram, value, current == value))
+        }
+    }
+}
+
+/// Match only choices that we offered. Native sliders return the original
+/// menu index, the same as a checked or unchecked submenu item.
+priv fn bt_change_budget(mut tab: LyTab, choice: str) -> bool {
+    if tab.scope_budget {
+        if choice != "Turn off scope limits" { return false }
+        tab.scope_budget = false
+        tab.cpu_budget = 0
+        tab.ram_budget = 0
+        return true
+    }
+    let ram = choice.starts_with("RAM\t")
+    if !ram && !choice.starts_with("vCPU\t") { return false }
+    for value in bt_budget_levels(ram) {
+        if choice != bt_budget_label(ram, value, true) && choice != bt_budget_label(ram, value, false) { continue }
+        if ram { tab.ram_budget = value } else { tab.cpu_budget = value }
+        return true
+    }
+    false
+}
+
+priv fn bt_launch_budgets(ws: LyWorkspace, pane: PaneId, through: [str]) -> Vec<(str, str)> needs { std.sys.Env } {
+    let env: Vec<(str, str)> = []
+    // "keep run NAME" attaches to an existing keeper. Only the form ending
+    // in "--" supplies a fresh program. A direct local shell has no wrapper.
+    if !through.is_empty() && through[through.len() - 1] != "--" { return env }
+    let .Some(loc) = ly_find_pane(ws, pane) else { return env }
+    if ws.tabs[loc.tab_idx].scope_budget || ws.tabs[loc.tab_idx].live_budget { return env }
+    let cpu = bt_budget_checked(ws.tabs[loc.tab_idx].cpu_budget, false)
+    let ram = bt_budget_checked(ws.tabs[loc.tab_idx].ram_budget, true)
+    if cpu > 0 {
+        for key in ["CARGO_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "GOMAXPROCS", "OMP_NUM_THREADS",
+                    "RAYON_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"] {
+            if std.sys.Env.var(key) is .None { env.push((key.clone(), "$cpu")) }
+        }
+    }
+    if ram > 0 {
+        if std.sys.Env.var("GOMEMLIMIT") is .None { env.push(("GOMEMLIMIT", "${ram}GiB")) }
+        if std.sys.Env.var("NODE_OPTIONS") is .None { env.push(("NODE_OPTIONS", "--max-old-space-size=${ram * 1024}")) }
+    }
+    env
+}

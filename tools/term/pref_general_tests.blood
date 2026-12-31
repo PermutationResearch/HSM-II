@@ -1,0 +1,128 @@
+namespace bterm
+
+test "general pane preferences persist and reject unknown launch modes" {
+    let cfg = cfg_default()
+    assert !cfg.focus_follows_mouse && cfg.new_pane_program == "profile"
+    cfg.focus_follows_mouse = true
+    for mode in ["shell", "agent", "profile"] {
+        cfg.new_pane_program = mode.clone()
+        let .Ok(saved) = cfg_parse_toml(cfg_render_toml(cfg)) else { assert false; return }
+        let current = cfg_clone(saved.config)
+        assert current.focus_follows_mouse && current.new_pane_program == mode
+    }
+    let .Ok(bad) = cfg_parse_toml("new_pane_program = \"untrusted\"\n") else { assert false; return }
+    assert bad.config.new_pane_program == "profile" && bad.warnings.len() == 1
+}
+
+test "mouse focus changes panes only inside an unobstructed active workspace" {
+    let m = tt_model()
+    let first = m.panes[0].id
+    let beside = ly_split(mut m.ws, .Horizontal) ?? first
+    m.panes.push(tt_pane(beside, 9, "", ""))
+    m.is_focused = true
+    assert !bt_mouse_focus(mut m, 90.0, 220.0)
+    m.cfg.focus_follows_mouse = true
+    m.is_focused = false
+    assert !bt_mouse_focus(mut m, 90.0, 220.0)
+    m.is_focused = true
+    m.overlay = .Settings { tab: .General }
+    assert !bt_mouse_focus(mut m, 90.0, 220.0)
+    m.overlay = .None
+    assert !bt_mouse_focus(mut m, 90.0, 1.0)
+    assert ly_active_pane(m.ws) == .Some(beside)
+    assert bt_mouse_focus(mut m, 90.0, 220.0)
+    assert ly_active_pane(m.ws) == .Some(first)
+    m.desk_open = true
+    m.desk_focused = true
+    assert !bt_mouse_focus(mut m, 1100.0, 220.0) && m.desk_focused
+    assert bt_mouse_focus(mut m, 90.0, 220.0) && !m.desk_focused
+    m.desk_open = false
+    assert !bt_mouse_focus(mut m, 90.0, 220.0)
+    assert bt_mouse_focus(mut m, 1000.0, 220.0)
+    assert ly_active_pane(m.ws) == .Some(beside)
+}
+
+test "previewing a sibling pane menu never redirects typing even after dwell" {
+    let m = tt_model()
+    let first = m.panes[0].id
+    let second = ly_split(mut m.ws, .Horizontal) ?? first
+    m.panes.push(tt_pane(second, 9, "", ""))
+    m.is_focused = true
+    let boxes = ly_compute_rects(m.ws, bt_ws_bounds(m), bt_gap(m.cfg))
+    assert boxes.panes.len() == 2 && boxes.panes[0].pane == first
+    let left = boxes.panes[0]
+    let x = left.rect.x + left.rect.w * 0.5
+    for enabled in [false, true] {
+        m.cfg.focus_follows_mouse = enabled
+        for dy in [15.0f32, 4.0f32] {
+            let y = left.rect.y + dy
+            bt_grip_point(mut m, .Some(left), x, y, 1u64)
+            assert !bt_mouse_focus(mut m, x, y)
+            bt_grip_tick(mut m, BT_GRIP_HINT_NS + 1u64, false)
+            assert ly_active_pane(m.ws) == .Some(second)
+        }
+        let body = left.rect.y + 50.0
+        bt_grip_point(mut m, .Some(left), x, body, BT_GRIP_HINT_NS + 2u64)
+        assert bt_mouse_focus(mut m, x, body) == enabled
+    }
+    assert ly_active_pane(m.ws) == .Some(first)
+}
+
+test "placement defaults to the largest pane and fixed edges follow focus" {
+    let m = tt_model()
+    let first = m.panes[0].id
+    let beside = ly_split(mut m.ws, .Horizontal) ?? first
+    let below = ly_split(mut m.ws, .Vertical) ?? first
+    assert beside != first && below != beside && below != first
+    assert m.cfg.block_placement == "fit"
+    let (pane, dir) = bt_block_target(m)
+    assert pane == .Some(first) && dir == SplitDir.Vertical
+    m.cfg.block_placement = "right"
+    let (chosen, right) = bt_block_target(m)
+    assert chosen == .Some(below) && right == SplitDir.Horizontal
+    m.cfg.block_placement = "below"
+    let (fixed, down) = bt_block_target(m)
+    assert fixed == .Some(below) && down == SplitDir.Vertical
+}
+
+test "edge navigation prioritizes adjacent panes then stays, wraps or changes tab" {
+    let m = tt_model()
+    let first = m.panes[0].id
+    let beside = ly_split(mut m.ws, .Horizontal) ?? first
+    let area = bt_ws_bounds(m)
+    assert m.cfg.tab_edge == "stay"
+    assert !bt_focus_with_edge(mut m, .Right, area)
+    m.cfg.tab_edge = "wrap"
+    assert bt_focus_with_edge(mut m, .Right, area)
+    assert ly_active_pane(m.ws) == .Some(first)
+    assert bt_focus_with_edge(mut m, .Left, area)
+    assert ly_active_pane(m.ws) == .Some(beside)
+    m.cfg.tab_edge = "next"
+    assert bt_focus_with_edge(mut m, .Left, area) && m.ws.active == 0u64
+    assert bt_focus_with_edge(mut m, .Left, area) && m.ws.active == 3u64
+    assert bt_focus_with_edge(mut m, .Right, area) && m.ws.active == 0u64
+}
+
+test "ask every time applies only to tab and split commands and round trips" {
+    let cfg = BtConfig { new_pane_program: "ask", block_placement: "below", tab_edge: "wrap" }
+    let .Ok(saved) = cfg_parse_toml(cfg_render_toml(cfg)) else { assert false; return }
+    let current = cfg_clone(saved.config)
+    assert current.block_placement == "below" && current.tab_edge == "wrap"
+    assert bt_ask_for_program(current, .NewTab) == .Some(BtPreferenceMenu.Tab)
+    assert bt_ask_for_program(current, .SplitRight) == .Some(BtPreferenceMenu.Right)
+    assert bt_ask_for_program(current, .SplitDown) == .Some(BtPreferenceMenu.Below)
+    assert bt_ask_for_program(current, .ClosePane) is .None
+    assert bt_ask_for_program(cfg_default(), .NewTab) is .None
+    let .Ok(bad) = cfg_parse_toml("block_placement = \"unknown\"\ntab_edge = \"unknown\"\n") else { assert false; return }
+    assert bad.config.block_placement == "fit" && bad.config.tab_edge == "stay" && bad.warnings.len() == 2
+}
+
+test "agent menu maps known choices only and ignores cancel or reselect" {
+    let menu = bt_pref_engine_choices("omp")
+    assert menu == ["Profile", "✓  omp", "Codex", "Claude", "Local"]
+    assert bt_pref_engine_choice("omp", "") is .None
+    assert bt_pref_engine_choice("omp", menu[1]) is .None
+    assert bt_pref_engine_choice("omp", "unknown") is .None
+    assert bt_pref_engine_choice("omp", menu[2]) == .Some("codex")
+    assert bt_pref_engine_choice("omp", menu[0]) == .Some("profile")
+}

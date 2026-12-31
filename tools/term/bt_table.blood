@@ -358,8 +358,33 @@ priv fn bt_ps(lines: [str]) -> Vec<vt.TableRow> {
     vt.table_columns(table.view_of(), 4u64)
 }
 
-/// Reads what the commands that have just ended printed. `off` lists the lenses
-/// turned off.
+/// Older profiles disabled both Cargo views with one name.
+priv fn bt_cargo_lens_keys(off: str) -> str {
+    let keys: Vec<str> = []
+    for name in std.text.split_whitespace(off.replace(",", " ")) {
+        if name == "cargo" {
+            keys.push("cargo.build")
+            keys.push("cargo.test")
+        } else { keys.push(name.clone()) }
+    }
+    std.text.join(keys, ",")
+}
+
+priv fn bt_lens_disabled(lens: str, line: str, off: [str]) -> bool {
+    let key = lens.clone()
+    if lens == "cargo" {
+        let words = std.text.split_whitespace(line)
+        for i in 1u64..words.len() {
+            if words[i - 1u64] == "cargo" || words[i - 1u64].ends_with("/cargo") {
+                key = if words[i] == "test" { "cargo.test" } else { "cargo.build" }
+                break
+            }
+        }
+    }
+    for name in off { if name == lens || name == key { return true } }
+    false
+}
+
 priv fn bt_table_read(mut p: BtPaneEntry, ended: [vt.RowId], off: str) needs { std.sys.Process } {
     if ended.is_empty() || p.state.term.is_alt_screen() { return }
     let cols: u64 = p.state.term.size().cols
@@ -372,9 +397,7 @@ priv fn bt_table_read(mut p: BtPaneEntry, ended: [vt.RowId], off: str) needs { s
         let lens: str = bt_table_for(line)
         if lens.is_empty() && line.starts_with("git ") { lens = bt_git_lens(line, p.cwd) }
         if lens.is_empty() { continue }
-        let is_off: bool = false
-        for name in turned_off { if name == lens { is_off = true } }
-        if is_off { continue }
+        if bt_lens_disabled(lens, line, turned_off.view_of()) { continue }
         let (first, last) = bt_output_rows(c) ?? continue
         if last - first >= BT_TABLE_ROWS { continue }
         let lines: Vec<str> = []

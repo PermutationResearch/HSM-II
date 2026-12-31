@@ -1,0 +1,95 @@
+namespace bterm
+
+test "pane grip keeps the wider discovery strip click-through" {
+    let r = LyRect { x: 90.0, y: 240.0, w: 480.0, h: 220.0 }
+    assert bt_grip_zone(r, 330.0, 239.0) == .Hidden
+    assert bt_grip_zone(r, 330.0, 240.0) == .Hot
+    assert bt_grip_zone(r, 345.0, 245.0) == .Hot
+    assert bt_grip_zone(r, 352.0, 245.0) == .Near
+    assert bt_grip_zone(r, 330.0, 250.0) == .Near
+    assert bt_grip_zone(r, 330.0, 261.0) == .Hidden
+    assert bt_grip_zone(r, 260.0, 242.0) == .Hidden
+}
+
+test "pane menu dwell is stable under movement and cancels on exit" {
+    let m = tt_model()
+    let .Some(pane) = ly_active_pane(m.ws) else { assert false; return }
+    bt_set_grip(mut m, .Some(pane), true, 100u64)
+    bt_set_grip(mut m, .Some(pane), true, 200u64)
+    assert m.grip_due == 100u64 + BT_GRIP_HINT_NS
+    bt_grip_tick(mut m, 99u64 + BT_GRIP_HINT_NS, true)
+    assert m.grip_due > 0u64
+    bt_grip_tick(mut m, 100u64 + BT_GRIP_HINT_NS, true)
+    assert m.grip_due == 0u64 && m.grip_hot
+    bt_set_grip(mut m, .None, false, 0u64)
+    assert m.grip is .None && !m.grip_hot
+}
+
+test "pane tooltip follows the measured half second delay and stops requesting frames" {
+    let m = tt_model()
+    let .Some(pane) = ly_active_pane(m.ws) else { assert false; return }
+    bt_set_grip(mut m, .Some(pane), true, 1_000_000u64)
+    assert m.grip_due == 501_000_000u64
+    bt_grip_tick(mut m, 501_000_000u64, true)
+    assert m.grip_motion.alpha == 0.0 && m.grip_motion.next == 517_000_000u64
+    bt_grip_tick(mut m, 551_000_000u64, true)
+    assert m.grip_motion.alpha > 0.5 && m.grip_motion.alpha < 1.0
+    bt_grip_tick(mut m, 651_000_000u64, true)
+    assert m.grip_motion.alpha == 1.0 && m.grip_motion.next == 0u64
+}
+
+test "pane dash fades independently of input and a new hover cancels it" {
+    let m = tt_model()
+    let .Some(pane) = ly_active_pane(m.ws) else { assert false; return }
+    bt_set_grip(mut m, .Some(pane), true, 1u64)
+    bt_set_grip(mut m, .None, false, 100_000_000u64)
+    assert m.grip is .None && !m.grip_hot && m.grip_due == 0u64
+    bt_grip_tick(mut m, 133_000_000u64, true)
+    assert m.grip_motion.retiring == .Some(pane)
+    assert m.grip_motion.alpha > 0.26 && m.grip_motion.alpha < 0.32
+    bt_set_grip(mut m, .Some(pane), true, 150_000_000u64)
+    assert m.grip_motion.retiring is .None && m.grip_motion.next == 0u64
+    assert m.grip_due == 650_000_000u64
+    bt_set_grip(mut m, .None, false, 200_000_000u64)
+    bt_grip_tick(mut m, 340_000_000u64, true)
+    assert m.grip_motion.retiring is .None && m.grip_motion.next == 0u64
+}
+
+test "reduced motion preserves pane tooltip delay without playing or scheduling a fade" {
+    let m = tt_model()
+    let .Some(pane) = ly_active_pane(m.ws) else { assert false; return }
+    bt_set_grip(mut m, .Some(pane), true, 100u64)
+    bt_grip_tick(mut m, 499_000_100u64, false)
+    assert m.grip_due != 0u64
+    bt_grip_tick(mut m, 500_000_100u64, false)
+    assert m.grip_due == 0u64 && m.grip_motion.alpha == 1.0 && m.grip_motion.next == 0u64
+    bt_set_grip(mut m, .None, false, 600_000_000u64)
+    bt_grip_tick(mut m, 600_000_000u64, false)
+    assert m.grip_motion.retiring is .None && m.grip_motion.next == 0u64
+}
+
+test "each split owns its grip at its own top center" {
+    let (ws, first) = ly_workspace_new()
+    let second = ly_split(mut ws, .Horizontal) ?? first
+    let rect = LyRect { x: 8.0, y: 40.0, w: 1008.0, h: 500.0 }
+    let res = ly_compute_rects(ws, rect, 8.0)
+    assert res.panes.len() == 2
+    assert res.panes[0].pane == first && res.panes[1].pane == second
+    assert bt_grip_zone(res.panes[0].rect, 258.0, 44.0) == .Hot
+    assert bt_grip_zone(res.panes[1].rect, 766.0, 44.0) == .Hot
+    assert bt_grip_zone(res.panes[1].rect, 258.0, 44.0) == .Hidden
+}
+
+test "a stationary re-click resolves the current pane and ignores dividers and obscured panes" {
+    let m = tt_model()
+    let .Some(pane) = ly_active_pane(m.ws) else { assert false; return }
+    let rect = LyRect { x: 40.0, y: 50.0, w: 200.0, h: 120.0 }
+    let hit = LyPaneRect { pane, rect }
+    bt_grip_point(mut m, .Some(hit), 140.0, 54.0, 50u64)
+    assert m.grip_hot && m.grip == .Some(pane)
+    bt_grip_point(mut m, .None, 140.0, 54.0, 60u64)
+    assert !m.grip_hot && m.grip is .None
+    bt_grip_point(mut m, .Some(hit), 140.0, 54.0, 70u64)
+    assert m.grip_hot
+    assert !bt_grip_allowed(m, PaneId { raw: 99999u64 })
+}

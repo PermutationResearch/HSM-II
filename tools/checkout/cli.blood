@@ -33,10 +33,12 @@ pub enum Command {
         take: Vec<str>,
         @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
         rule: Vec<str>,
-        @cli.Command(help: "Mount it, and fail if that cannot be done; this is how a Git folder opens")
+        @cli.Command(help: "Require a mount even for a small Git repository")
         lazy: bool,
         @cli.Command(help: "Copy the files up front, with no mount")
         copy: bool,
+        @cli.Command(help: "Local file repair without a working Git repository, remotes or mounts")
+        files_only: bool,
         @cli.Command(help: "With --copy, how: apfs, reflink, btrfs, zfs or rcopy", value_name: "HOW")
         backend: str = "",
     },
@@ -164,7 +166,7 @@ pub enum Command {
         dry_run: bool,
         @cli.Command(help: "Where both sides changed a file that cannot be merged, use the checkout's")
         force: bool,
-        @cli.Command(help: "Write nothing to the folder unless all of it merges; markers go in the checkout")
+        @cli.Command(help: "Require a clean merge before writing (default, overrides apply: merge)")
         atomic: bool,
         @cli.Command(help: "Put the commits made in the checkout on this branch instead, and leave the files alone")
         branch: Option<str>,

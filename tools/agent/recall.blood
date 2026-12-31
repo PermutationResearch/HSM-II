@@ -19,8 +19,15 @@ pub fn memory_kind(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
 /// Whose memory it is. A helper of the `crew` has that of the chat it works for.
 pub fn Shop.memory_root(s: Shop) -> str needs { std.sys.Fs } {
     let up = std.path.parent(s.desk()) ?? return s.root.clone()
-    if (std.path.file_name(up) ?? "") != "crew" { return s.root.clone() }
-    let v = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(std.path.parent(up) ?? "", "chat.json")) ?? "") ?? return s.root.clone()
+    if (std.path.file_name(up) ?? "") != "crew" {
+        let run = std.json.Value.parse(file_text(std.path.join(s.desk(), "run.json")) ?? "") ?? return s.root.clone()
+        let origin = text_at(run, "origin")
+        if origin.starts_with("/") { return origin }
+        return s.root.clone()
+    }
+    let parent = std.path.parent(up) ?? ""
+    let v = std.json.Value.parse(file_text(std.path.join(parent, "chat.json")) ?? (file_text(std.path.join(parent, "run.json")) ?? "")) ?? return s.root.clone()
+    if text_at(v, "origin").starts_with("/") { return text_at(v, "origin") }
     let root = text_at(v, "root")
     if root.is_empty() { s.root.clone() } else { root }
 }
@@ -160,9 +167,14 @@ pub fn Talk.recalled(mut t: Talk, text: str, mut v: View) -> str needs { Machine
 }
 
 /// Has the memory work go on by itself, so that nobody waits for it.
-pub fn memory_begin(me: str, words: [str]) needs { Machine } {
+pub fn memory_begin(me: str, words: [str], state: str = "") needs { Machine } {
     if me.is_empty() { return }
     let cmd = std.sys.command(me)
+    if !state.is_empty() {
+        let vars = ["${v.0}=${v.1}" for v in std.sys.Env.vars() if v.0 != "AGENT_STATE"]
+        vars.push("AGENT_STATE=$state")
+        cmd.env = .Some(vars)
+    }
     std.sys.arg(mut cmd, "memory-work")
     for w in words { std.sys.arg(mut cmd, w) }
     let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })

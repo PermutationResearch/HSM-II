@@ -30,6 +30,10 @@ fn issue_chat() needs { std.sys.Host } {
     assert words.starts_with("new\ntab\n--cwd\n$dir\n--keep-open\n--\n/bin/zsh\n")
     assert words.contains("/scripts/company-os\nchat\n--start\nWork on Beads issue t-1: ${TITLE}\n")
 
+    let gone = try desk.later("$dir/no-desk", ["read"])
+    assert gone is .Err(e) && e.why.contains("is not installed")
+    assert (try desk.later("/usr/bin/true", ["read"])) is .Ok(_)
+
     assert s.start_agent(TITLE, "").run.is_empty()
     let agent = s.start_agent("--dir / $TITLE", "npm test && true")
     assert std.text.join(agent.run, "\n") == "code-agent\nrun\n--dir\n$dir\n--check\nnpm test && true\n--\n--dir / $TITLE"

@@ -9,7 +9,7 @@ priv struct Delta { content: Option<str> = .None, reasoning_content: Option<str>
 @derive(std.Json)
 priv struct DeltaChoice { delta: Delta = Delta {}, finish_reason: Option<str> = .None }
 @derive(Copy, std.Json)
-pub struct Usage { prompt_tokens: u64 = 0, completion_tokens: u64 = 0, prompt_cache_hit_tokens: u64 = 0, cache_creation_tokens: u64 = 0 }
+pub struct Usage { prompt_tokens: u64 = 0, completion_tokens: u64 = 0, prompt_cache_hit_tokens: u64 = 0, cache_creation_tokens: u64 = 0, premiumRequests: f64 = 0.0 }
 @derive(std.Json)
 priv struct Chunk { choices: Vec<DeltaChoice> = [], usage: Option<Usage> = .None }
 
@@ -23,6 +23,8 @@ pub struct Answer {
     price: Option<f64> = .None
     /// The server said it was finished.
     whole: bool = false
+    /// It stopped at the most it may write (`finish_reason` is `length`).
+    cut: bool = false
     halted: bool = false
     /// Its parts as only the same server can read them, as a field of the message.
     native: str = ""
@@ -44,6 +46,36 @@ pub struct Answer {
     stopped: Option<(str, str)> = .None
 }
 
+/// OMB agent_loop.take_messages / take_last_messages, adapted to the native
+/// mail and terminal transports. Only explicit steering can extend a text-only
+/// answer. Ordinary terminal input belongs to chat.follow_up_mode at that point.
+priv fn Mind.take_steering(me: Mind, messages: [str], mut sides: Vec<str>, aside_typed: bool, tools: bool, mut v: View) -> Vec<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let more: Vec<str> = []
+    if Halt.asked() || !Addons.noted("abort").is_empty() { return more }
+    while next_post(me.desk) is .Some(line) {
+        v.rest()?
+        v.tells(Fed { kind: "ask", text: line.clone(), who: guest_of(me.desk, line) })
+        v.say("› ${plain(line)}\n")?
+        more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
+        if me.how.one_steer { break }
+    }
+    if !tools && !(v.wire is .Lines) { return more }
+    while !(me.how.one_steer && !more.is_empty()) {
+        let line = Person.sent() ?? break
+        v.seen = 0
+        v.rest()?
+        v.tells(Fed { kind: "ask", text: line.clone() })
+        v.say("› ${plain(line)}\n")?
+        if tools && aside_typed && !line.starts_with("/") {
+            let steer = me.answered_beside(messages, mut sides, line, mut v)?
+            if !steer.is_empty() { more.push("{\"role\":\"user\",\"content\":${std.json.encode(steer)}}") }
+            continue
+        }
+        more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
+    }
+    more
+}
+
 /// Asks, shows the answer as it comes, does what the model asks for, and goes
 /// on until it asks for nothing more. Gives back what it used.
 pub fn Mind.converse(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
@@ -56,6 +88,9 @@ pub fn Mind.converse(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>, mut 
 pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>, mut v: View, mut far: Outside) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let kept = std.path.join(m.desk, "talk.jsonl")
     let me = m.clone()
+    if std.sys.Env.var("BLOOD_INFERENCE_CACHE") == .Some("1") && !isolated_project() {
+        me.cache_project = s.root.clone()
+    }
     // A model that stood in earlier may still do so.
     if me.fallen() is .Some(other) { me.model = other }
     let chain = me.chain_of(m.others)?
@@ -65,6 +100,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     if sampling.on() { v.stall_file = std.path.join(std.path.join(desk_of(""), "perf"), "longest-stall-ms") }
     let pruned_from: u64 = 0
     s.drop_launched()
+    // Reap speculative workers on every exit, including errors and aborts.
+    defer { if me.early is .Some(_) { s.drop_launched() } }
     if s.may_launch_early() { me.early = .Some(s.clone()) }
     if me.how.room.on && me.used() > me.room && !me.promote(v)? { me.make_room(s, mut messages, mut v)? }
     if shorten(mut messages, me.room) { me.save_talk(messages)? }
@@ -129,22 +166,51 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let offered = me.inlined(mut going, whole)
         me.drawn_prompt(s.root, mut going)
         let asked_at = std.sys.Clock.wall().ns
-        let got = if ext_hears(m.desk, "context") {
+        if ext_hears(m.desk, "context") {
             let all: Vec<str> = [std.json.encode(x) for x in going]
             let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
             let sent: Vec<str> = []
             for x in parts_of(dig(r, ["messages"])) { sent.push(x.as_str() ?? "") }
             if sent.is_empty() { sent = [x.clone() for x in going] }
             me.since_last(mut sent)
-            try me.stream_seeing(sent, offered, me.others.len() > 0, look.clone(), mut v)
-        } else { try me.stream_seeing(going, offered, me.others.len() > 0, look.clone(), mut v) }
-        if got is .Err(e) && !retried && too_long(e.why) {
+            going = sent
+        }
+        // Never put the reference in saved history, context hooks or later rounds.
+        if !v.knowledge_note.is_empty() && round == 0 {
+            let note = "{\"role\":\"user\",\"content\":${std.json.encode(v.knowledge_note)}}"
+            // Never move signed history or displace a pictured system prompt.
+            if v.knowledge_shared && going.len() >= 2 && role_of(going[0]) == "system" &&
+                role_of(going[1]) == "user" && !signed(going) && !one_of(["all", "agents-md"], me.how.room.pictured_prompt) {
+                v.knowledge_sample.group = knowledge_group(s.root, me, "local", going[0], offered, note)
+                me.cache_project = v.knowledge_sample.group.clone()
+                me.cache_shared = true
+                if !me.cache_project.is_empty() && (try me.choice()) is .Ok(c) {
+                    me.cache_hint = knowledge_hint(s.root, "${c.place.name}/${c.model}", c.place.url)
+                }
+                let _ = try going.insert(1, note)
+            } else { going.push(note) }
+        }
+        let got = try me.stream_seeing(going, offered, me.others.len() > 0, look.clone(), mut v)
+        if me.cache_shared {
+            me.cache_shared = false
+            me.cache_hint = ""
+            me.cache_project = ""
+            if got is .Ok(answer) {
+                v.knowledge_sample.input = answer.usage.prompt_tokens
+                v.knowledge_sample.cached = answer.usage.prompt_cache_hit_tokens
+                v.knowledge_sample.observed = answer.usage.prompt_tokens > 0
+            }
+        }
+        // Never silently omit a selected passage or forward it to a
+        // fallback provider if the original request was rejected.
+        let can_retry = v.knowledge_note.is_empty() || round > 0
+        if can_retry && got is .Err(e) && !retried && too_long(e.why) {
             retried = true
             if !unsaved.is_empty() { append(kept, unsaved)?; unsaved = "" }
             if me.promote(v)? { continue }
             if me.how.room.on && me.sum_up_alone(mut messages, mut v)? { turning.mark = 0; continue }
         }
-        if got is .Err(e) && !Halt.asked() && me.others.len() > 0 && me.how.retry.walks(e.why) && !too_long(e.why) {
+        if can_retry && got is .Err(e) && !Halt.asked() && me.others.len() > 0 && me.how.retry.walks(e.why) && !too_long(e.why) {
             v.say("$DIM${plain(me.model)} cannot answer (${plain(clip(e.why, 200))}); trying ${plain(me.others[0])}$OFF\n")?
             let from = me.model.clone()
             me.model = me.others.remove(0) ?? me.model
@@ -274,6 +340,17 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             messages.push(last)
             if a.halted { fail Failed { why: "stopped" } }
             if !a.whole { fail Failed { why: if a.why.is_empty() { "the answer broke off" } else { a.why.clone() } } }
+            // A steer may have arrived during a text-only response or from
+            // turn_end. Keep it inside this run and its existing budget.
+            let pending = me.take_steering(messages, mut sides, false, false, mut v)?
+            if !pending.is_empty() {
+                let veil = veil_of(s.root)
+                let sent = [veil.hide(x) for x in pending]
+                append(kept, "${std.text.join(sent, "\n")}\n")?
+                unsaved = ""
+                for x in sent { messages.push(x.clone()) }
+                continue
+            }
             if advice.at_end(me, s.root, messages, mut v)? is .Some(note) {
                 let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
                 append(kept, "$more\n")?
@@ -294,11 +371,17 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             "immediate" => true,
             _ => fail Failed { why: "chat.interrupt_mode must be immediate or wait" },
         }
-        let interrupted = false
+        // As in OMB's BatchState.check_steering, inspect without consuming.
+        // Each requested call still gets a result in protocol order. Only
+        // dispatched calls count towards the editor handoff and loop guards.
+        let called: Vec<(str, str)> = []
+        let interrupted = at_once && !a.start_unheard.is_empty()
         for c in a.calls {
+            if at_once && !interrupted && (Person.waiting() || has_post(m.desk)) { interrupted = true }
             named.push("{\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(c.function.arguments)}}}")
             let text: str = if interrupted { "Not done: the person sent a message meanwhile" } else { "Not done: the person stopped it" }
             if !Halt.asked() && !interrupted {
+                called.push((c.function.name.clone(), c.function.arguments.clone()))
                 let (asked_with, why) = intent_taken(tracing, c.function.arguments)
                 if !why.is_empty() { v.say("$DIM${plain(why)}$OFF\n")? }
                 v.presented(me.desk, s.root, c.id, c.function.name, asked_with, .None)?
@@ -313,7 +396,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 }
                 v.presented(me.desk, s.root, c.id, c.function.name, asked_with, .Some(text.clone()))?
                 v.result(c.function.name, text)?
-                if at_once && Person.waiting() { interrupted = true }
+                if !me.editor.is_empty() && one_of(["edit", "write", "apply_patch"], c.function.name) { me.model = me.editor.clone() }
             }
             if !me.sees { text = s.described(text) }
             let drawn: Option<str> = if me.sees && me.how.room.pictured_results { result_picture(c.function.name, text) } else { .None }
@@ -321,7 +404,6 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 pictures.push(picture.clone())
                 answers.push(tool_message(c.id, "[the output is drawn in the picture that follows]", me.sees, mut pictures))
             } else { answers.push(tool_message(c.id, text, me.sees, mut pictures)) }
-            if !me.editor.is_empty() && one_of(["edit", "write", "apply_patch"], c.function.name) { me.model = me.editor.clone() }
         }
         // Together, since a request without its answers cannot be sent again.
         let more: Vec<str> = ["{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought,\"tool_calls\":[${std.text.join(named, ",")}]${a.native}}"]
@@ -332,32 +414,13 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if !added.is_empty() { more.push("{\"role\":\"user\",\"content\":${std.json.encode("[Context from an extension:]\n$added")}}") }
         let _ = ext_emit(m.desk, "turn_end", "{}")?
         for line in ext_said(m.desk) { v.rest()?; v.say("$DIM${plain(line)}$OFF\n")? }
-        // What the person sent meanwhile steers it now, not after the end;
-        // also from another terminal.
-        for x in a.start_unheard { more.push(x.clone()) }
+        // Keep provider-deferred steering through checkpoint/rewind as well.
         let answered = more.len()
-        while next_post(m.desk) is .Some(line) {
-            v.rest()?
-            v.tells(Fed { kind: "ask", text: line.clone(), who: guest_of(m.desk, line) })
-            v.say("› ${plain(line)}\n")?
-            more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
-            if me.how.one_steer { break }
+        for x in a.start_unheard { more.push(x.clone()) }
+        if a.start_heard.is_empty() {
+            for item in me.take_steering(messages, mut sides, aside_typed, true, mut v)? { more.push(item.clone()) }
         }
-        while !(me.how.one_steer && more.len() > answered) {
-            let line = Person.sent() ?? break
-            v.seen = 0
-            v.rest()?
-            v.tells(Fed { kind: "ask", text: line.clone() })
-            v.say("› ${plain(line)}\n")?
-            if aside_typed && !line.starts_with("/") {
-                let steer = me.answered_beside(messages, mut sides, line, mut v)?
-                if !steer.is_empty() { more.push("{\"role\":\"user\",\"content\":${std.json.encode(steer)}}") }
-                continue
-            }
-            more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
-        }
-        let called: Vec<(str, str)> = [(c.function.name.clone(), c.function.arguments.clone()) for c in a.calls]
-        me.caption_step(s.root, a.said, called, answers, mut v)?
+        if !called.is_empty() { me.caption_step(s.root, a.said, called, answers, mut v)? }
         if listed.after(me.how.upkeep, called, s.open_steps()) is .Some(note) { more.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
         if rounds.heard(me.how.circles, called) is .Some(steer) {
             v.rest()?
@@ -404,7 +467,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
 pub fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } { next_by(mut child, mut got, mut v, 0)? }
 
 /// The same, failing if nothing came by `by` on the clock; 0 waits.
-priv fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View, by: i64) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View, by: i64, deadline: i64 = 0) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let seen: u64 = 0
     while true {
         for k in seen..got.len() {
@@ -415,6 +478,7 @@ priv fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: Vie
         }
         seen = got.len()
         if Halt.asked() { return .None }
+        if deadline > 0 && std.sys.Clock.wall().ns > deadline { fail Failed { why: LATE.clone() } }
         if by > 0 && got.len() == 0 && std.sys.Clock.wall().ns > by { fail Failed { why: "the model server: timed out waiting for the first event" } }
         Person.attend()
         v.start_beat()
@@ -673,6 +737,10 @@ pub fn Mind.start_take(m: Mind, mut a: Answer, mut e: Ear, piece: str, heard: bo
     }
 }
 
+/// Words that end in the middle. A call that ends in the middle is no JSON, and
+/// the model is told so.
+pub fn Answer.short(a: Answer) -> bool { a.cut && a.calls.is_empty() }
+
 /// Adds one piece of an answer and shows it.
 priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     for x in a.take(piece) { if x.0 { a.said.push(x.1); v.speak(x.1)? } else { a.thought.push(x.1); v.think(x.1)? } }
@@ -688,6 +756,7 @@ pub fn Answer.take(mut a: Answer, piece: str) -> Vec<(bool, str)> {
         if u.prompt_cache_hit_tokens == 0 && piece.contains("cached_tokens") { a.usage.prompt_cache_hit_tokens = number_at(dig(std.json.Value.parse(piece) ?? std.json.Value.Null, ["usage", "prompt_tokens_details"]), "cached_tokens") }
     }
     for choice in c.choices {
+        if choice.finish_reason is .Some(r) && r == "length" { a.cut = true }
         if choice.delta.reasoning_content is .Some(t) { show.push((false, t.clone())) }
         if choice.delta.content is .Some(t) && !t.is_empty() { show.push((true, t.clone())) }
         for d in choice.delta.tool_calls ?? [] {

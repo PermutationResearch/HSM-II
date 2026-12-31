@@ -6,7 +6,7 @@ namespace agent
 // and leaves the answer beside it.
 
 /// Tools that stay tools of their own. `ssh` would hide the program.
-priv const TOOL_KEPT: [str; 21] = ["read", "write", "bash", "edit", "apply_patch", "glob", "code_grep", "code_search", "find", "eval", "task", "crew", "wait", "learn", "manage_skill", "context", "job", "ask", "message", "ssh", "skill"]
+priv const TOOL_KEPT: [str; 29] = ["experience", "terminal_lua", "canvas_read", "canvas_edit", "canvas_shot", "canvas_history", "terminal_control", "terminal_settings", "read", "write", "bash", "edit", "apply_patch", "glob", "code_grep", "code_search", "find", "eval", "task", "crew", "wait", "learn", "manage_skill", "context", "job", "ask", "message", "ssh", "skill"]
 
 /// What the shell does for each of them. `__tool NAME ARGUMENTS`.
 priv const TOOL_CALLER: str = r#"__tool() {

@@ -26,7 +26,8 @@ struct TerminalView: View {
   @State private var preferences = false
   @State private var target: Target?
   @State private var display = AttributedString()
-  @State private var input = ""
+  @State private var drafts = SessionDrafts()
+  @State private var transcript: ChatTranscript?
   @State private var sending = false
   @State private var confirming = false
   @State private var loading = true
@@ -60,7 +61,11 @@ struct TerminalView: View {
       if loading {
         ProgressView("Connecting…").frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if let target {
-        ConsoleOutput(display: display)
+        if let transcript {
+          ChatView(transcript: transcript).id(target.name)
+        } else {
+          ConsoleOutput(display: display)
+        }
         if case .session(let name) = target {
           if let session = sessions.first(where: { $0.name == name && $0.state == "blocked" }),
             let prompt = session.prompt, !prompt.isEmpty
@@ -79,11 +84,12 @@ struct TerminalView: View {
             .disabled(sending || !problem.isEmpty)
             .padding(.horizontal)
           }
-          KeyboardBar(input: $input) { op, text in
+          KeyboardBar(input: $drafts[name], chat: transcript != nil, session: name) { op, text in
             guard !sending else { return }
             sending = true
             Task { await send(op, name, text) }
           }
+          .id(name)
           .disabled(sending || !problem.isEmpty)
         } else {
           Button("Replay", systemImage: "arrow.counterclockwise") { revision += 1 }
@@ -222,7 +228,7 @@ struct TerminalView: View {
 
   private func select(_ selection: Target?) {
     guard target != selection else { return }
-    input = ""
+    transcript = nil
     display = AttributedString()
     target = selection
     revision += 1
@@ -250,7 +256,7 @@ struct TerminalView: View {
     guard alerts, !messages.isEmpty else { return }
     notice = messages.joined(separator: " · ")
     let content = UNMutableNotificationContent()
-    content.title = "Blood Terminal"
+    content.title = "Blood Chat"
     content.body = notice
     content.sound = .default
     try? await UNUserNotificationCenter.current().add(
@@ -283,12 +289,17 @@ struct TerminalView: View {
         }
         switch target {
         case .session(let name) where list.contains(where: { $0.name == name }):
-          let text = try await client.call("screen", name)
+          let text = try await client.call("screen", name, ChatTranscript.format)
           try Task.checkCancellation()
           if text != last || display.characters.isEmpty {
-            var screen = Screen()
-            screen.write(text)
-            display = screen.attributed
+            transcript = ChatTranscript(text)
+            if let transcript {
+              display = AttributedString(transcript.plainText)
+            } else {
+              var screen = Screen()
+              screen.write(text)
+              display = screen.attributed
+            }
             last = text
           }
         case .clip(let name) where recordings.contains(name):
@@ -322,7 +333,7 @@ struct TerminalView: View {
     defer { sending = false }
     do {
       try await client.call(op, name, text)
-      if op == "type" { input = "" }
+      if op == "type" { drafts.acknowledge(text, for: name) }
       revision += 1
     } catch KeepError.tooLong {
       notice = "Send a shorter line."
@@ -334,6 +345,9 @@ struct TerminalView: View {
 
 private struct KeyboardBar: View {
   @Binding var input: String
+  let chat: Bool
+  let session: String
+  @State private var confirmEnter = false
   let send: (String, String) -> Void
   private let keys = [
     "enter", "esc", "tab", "ctrl-c", "up", "down", "left", "right", "backspace", "page-up",
@@ -343,11 +357,13 @@ private struct KeyboardBar: View {
   var body: some View {
     VStack(spacing: 6) {
       HStack {
-        TextField("Type or paste text", text: $input)
-          .font(.system(.body, design: .monospaced))
+        TextField(chat ? "Message omp" : "Type or paste text", text: $input)
+          .accessibilityIdentifier("session-composer")
+          .font(chat ? .body : .system(.body, design: .monospaced))
           .autocorrectionDisabled().textInputAutocapitalization(.never)
           .textFieldStyle(.roundedBorder)
-          .submitLabel(.send).onSubmit(typeLine)
+          .submitLabel(.done).onSubmit(typeLine)
+          .accessibilityHint("Type into the remote editor. Use Enter separately to submit.")
         Button("Type", action: typeLine).buttonStyle(.borderedProminent)
           .disabled(Keep.singleLine(input).isEmpty)
           .accessibilityHint("Types text without pressing Enter")
@@ -355,13 +371,22 @@ private struct KeyboardBar: View {
       ScrollView(.horizontal) {
         HStack {
           ForEach(keys, id: \.self) { key in
-            Button(key) { send("press", key) }
+            Button(key) {
+              if chat && key == "enter" { confirmEnter = true }
+              else { send("press", key) }
+            }
               .buttonStyle(.bordered).controlSize(.large)
               .disabled(key == "enter" && !input.isEmpty)
           }
         }.padding(.horizontal)
       }.scrollIndicators(.hidden)
     }.padding(.vertical, 8)
+    .confirmationDialog("Send Enter to \(session)?", isPresented: $confirmEnter, titleVisibility: .visible) {
+      Button("Send Enter") { send("press", "enter") }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("This submits the entire editor on your Mac, including any text already there. Unsent desktop text is hidden on this phone.")
+    }
   }
 
   private func typeLine() {

@@ -93,6 +93,8 @@ export USER_PASSWORD
 failed=0
 for file in "$@"; do
   case $file in
+  admin.mjs|page.mjs)
+    timeout 500 node "$file" | node "$top/../ci/standin.mjs" "$file" || failed=1 ;;
   *.py) timeout 500 /tmp/py/bin/python "$file" || { echo "exit $?"; failed=1; } ;;
   *) timeout 500 node "$file" || { echo "exit $?"; failed=1; } ;;
   esac

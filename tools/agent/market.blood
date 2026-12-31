@@ -54,6 +54,7 @@ pub fn ask_overrides(root: str) needs { Machine } fails { Failed } {
 
 /// The project's file, if the person said yes to it as it is now.
 pub fn overrides_allowed(root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    if isolated_project() { return .Null }
     let known = overrides_known(root)
     if (dig(known, ["yes"]).as_bool() ?? false) && text_at(known, "text") == overrides_text(root) { plugin_overrides(root) } else { .Null }
 }
@@ -62,7 +63,8 @@ pub fn overrides_allowed(root: str) -> std.json.Value needs { std.sys.Fs, std.sy
 pub fn packs(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<str> = []
     let seen: Vec<str> = []
-    let off = [x.as_str() ?? "" for x in parts_of(dig(plugin_overrides(root), ["disabled"]))]
+    let off: Vec<str> = []
+    if !isolated_project() { for x in parts_of(dig(plugin_overrides(root), ["disabled"])) { off.push(x.as_str() ?? "") } }
     for folder in [packs_folder(root), packs_folder("")] {
         let here: Vec<str> = []
         for e in std.sys.Fs.list(folder) ?? [] { if !e.hidden && !e.name.ends_with(".off") && !seen.contains(e.name) && (e.kind is .Dir || pack_state_in(folder, e.name).kind == "link") { here.push(e.name.clone()) } }

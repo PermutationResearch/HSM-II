@@ -12,10 +12,30 @@ svg{width:100%;height:100%;touch-action:none}
 <script>
 const doc = /*DOC*/{"items":[]};
 const svg = document.getElementById("board"), NS = "http://www.w3.org/2000/svg";
-let tool = "pen", color = "currentColor", pan = [0, 0], picked = null, drag = null, done = [];
+let tool = "pen", color = "currentColor", pan = [0, 0], picked = null, drag = null;
+const selected = new Set(), touches = new Map();
+let zoom = 1, pinch = null;
+function select(i, additive) {
+  if (!additive && !selected.has(i)) selected.clear();
+  if (i === null) return;
+  const group = doc.items[i].group, remove = additive && selected.has(i);
+  doc.items.forEach((it,j) => {
+    if (i === j || (group && group === it.group)) {
+      if (remove) selected.delete(j); else selected.add(j);
+    }
+  });
+}
+function scaleAt(x, y, factor, dx = 0, dy = 0) {
+  const next = Math.max(.15, Math.min(8, zoom * factor));
+  pan = [x + dx - (x - pan[0])*next/zoom, y + dy - (y - pan[1])*next/zoom];
+  zoom = next; draw();
+}
+const history = doc.history ||= { past: [], future: [] };
+const identify = () => doc.items.forEach(it => { if (!it.id) it.id = crypto.randomUUID(); });
+identify();
 const make = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); return e; };
 function shape(it) {
-  const line = { fill: "none", stroke: it.color || "currentColor", "stroke-width": 2, "stroke-linecap": "round" };
+  const line = { fill: it.fill || "none", stroke: it.color || "currentColor", "stroke-width": it.strokeWidth ?? 2, "stroke-linecap": "round" };
   if (it.kind === "ink") return make("polyline", { ...line, points: it.points.join(" ") });
   if (it.kind === "rect") return make("rect", { ...line, x: Math.min(it.x, it.x + it.w), y: Math.min(it.y, it.y + it.h), width: Math.abs(it.w), height: Math.abs(it.h) });
   if (it.kind === "ellipse") return make("ellipse", { ...line, cx: it.x + it.w / 2, cy: it.y + it.h / 2, rx: Math.abs(it.w / 2), ry: Math.abs(it.h / 2) });
@@ -24,44 +44,133 @@ function shape(it) {
     return make("path", { ...line, d: "M" + it.x + "," + it.y + " L" + x + "," + y + " M" + tip(0.5) + " L" + x + "," + y + " L" + tip(-0.5) });
   }
   if (it.kind === "image") return make("image", { x: it.x, y: it.y, width: it.w, height: it.h, href: it.src });
-  const t = make("text", { x: it.x, y: it.y, fill: it.color || "currentColor", "font-size": 16 });
+  const t = make("text", { x: it.x, y: it.y, fill: it.color || "currentColor", "font-size": it.fontSize || 16 });
   t.textContent = it.text; return t;
 }
 function draw() {
   svg.textContent = "";
-  const all = make("g", { transform: "translate(" + pan[0] + "," + pan[1] + ")" });
-  doc.items.forEach((it, i) => { const e = shape(it); e.dataset.i = i; if (i === picked) e.setAttribute("opacity", 0.5); all.appendChild(e); });
+  const all = make("g", { transform: "translate(" + pan[0] + "," + pan[1] + ") scale(" + zoom + ")" });
+  svg.appendChild(all);
+  doc.items.forEach((it, i) => { const e = shape(it); e.dataset.i = i;
+    e.setAttribute("opacity", (selected.has(i) ? 0.5 : 1) * (it.opacity ?? 1));
+    all.appendChild(e);
+    if (it.rotation) {
+      const bounds = e.getBBox();
+      e.setAttribute("transform", "rotate(" + it.rotation + " " + (bounds.x+bounds.width/2) + " " + (bounds.y+bounds.height/2) + ")");
+    } });
   svg.appendChild(all);
 }
-const save = () => window.webkit && window.webkit.messageHandlers.canvas.postMessage(JSON.stringify(doc));
-const keep = () => done.push(JSON.stringify(doc.items));
-const at = (ev) => [Math.round(ev.clientX - pan[0]), Math.round(ev.clientY - pan[1])];
+const save = () => {
+  identify();
+  window.webkit?.messageHandlers.canvas.postMessage(JSON.stringify(doc));
+};
+function keep() {
+  history.past.push({label: "Draw", items: structuredClone(doc.items)});
+  if (history.past.length > 50) history.past.shift();
+  history.future = [];
+}
+function step(redo) {
+  const [src,dst] = redo ? [history.future,history.past] : [history.past,history.future];
+  if (!src.length) return;
+  const next = src.pop();
+  dst.push({label: next.label, items: doc.items});
+  doc.items = next.items;
+  selected.clear(); picked = drag = null;
+  save(); draw();
+}
+const at = (ev) => [Math.round((ev.clientX - pan[0])/zoom), Math.round((ev.clientY - pan[1])/zoom)];
 const under = (ev) => { const e = ev.target.closest && ev.target.closest("[data-i]"); return e ? +e.dataset.i : null; };
 function move(it, dx, dy) {
   if (it.kind === "ink") it.points = it.points.map((p) => { const [x, y] = p.split(",").map(Number); return (x + dx) + "," + (y + dy); });
   else { it.x += dx; it.y += dy; }
 }
+function pair() {
+  const [a,b] = touches.values();
+  return [(a[0]+b[0])/2,(a[1]+b[1])/2,Math.max(1, Math.hypot(a[0]-b[0],a[1]-b[1]))];
+}
 svg.addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0 && ev.button !== 1) return;
+  svg.setPointerCapture?.(ev.pointerId);
+  if (ev.pointerType === "touch") {
+    touches.set(ev.pointerId,[ev.clientX,ev.clientY]);
+    if (touches.size > 1) {
+      if (drag?.drawing) { doc.items = history.past.pop().items; draw(); }
+      else if (drag?.moved) save();
+      drag = null; pinch = pair(); return;
+    }
+  }
   const [x, y] = at(ev), i = under(ev);
-  if (tool === "select") { picked = i; if (i === null) drag = { pan: [ev.clientX - pan[0], ev.clientY - pan[1]] }; else { keep(); drag = { x, y }; } }
+  if (ev.button === 1 || ev.altKey) { drag = {pan:[ev.clientX-pan[0],ev.clientY-pan[1]]}; }
+  else if (tool === "select") {
+    if (i !== null && ev.detail === 2 && doc.items[i].kind === "text") {
+      const text = prompt("Edit text",doc.items[i].text);
+      if (text && text !== doc.items[i].text) { keep(); doc.items[i].text = text; save(); draw(); }
+      return;
+    }
+    select(i,ev.shiftKey || ev.metaKey); picked = i;
+    if (i === null) drag = {pan:[ev.clientX-pan[0],ev.clientY-pan[1]]};
+    else if (selected.has(i)) drag = {x,y};
+  }
   else if (tool === "erase") { if (i !== null) { keep(); doc.items.splice(i, 1); save(); } }
   else if (tool === "text") { const text = prompt("Text"); if (text) { keep(); doc.items.push({ kind: "text", x, y, text, color }); save(); } }
-  else { keep(); doc.items.push(tool === "pen" ? { kind: "ink", points: [x + "," + y], color } : { kind: tool, x, y, w: 0, h: 0, color }); drag = {}; }
+  else { keep(); doc.items.push(tool === "pen" ? { kind: "ink", points: [x + "," + y], color } : { kind: tool, x, y, w: 0, h: 0, color }); drag = {drawing:true}; }
   draw();
 });
 svg.addEventListener("pointermove", (ev) => {
+  if (touches.has(ev.pointerId)) touches.set(ev.pointerId,[ev.clientX,ev.clientY]);
+  if (pinch && touches.size >= 2) {
+    const [x,y,d] = pair(); scaleAt(pinch[0],pinch[1],d/pinch[2],x-pinch[0],y-pinch[1]); pinch = [x,y,d]; return;
+  }
   if (!drag) return;
   const [x, y] = at(ev);
   if (drag.pan) pan = [ev.clientX - drag.pan[0], ev.clientY - drag.pan[1]];
-  else if (tool === "select") { move(doc.items[picked], x - drag.x, y - drag.y); drag = { x, y }; }
+  else if (tool === "select") {
+    if (x === drag.x && y === drag.y) return;
+    if (!drag.moved) keep();
+    for (const i of selected) move(doc.items[i],x-drag.x,y-drag.y);
+    drag = {x,y,moved:true};
+  }
   else { const it = doc.items[doc.items.length - 1]; if (it.kind === "ink") it.points.push(x + "," + y); else { it.w = x - it.x; it.h = y - it.y; } }
   draw();
 });
-addEventListener("pointerup", () => { if (drag && !drag.pan) save(); drag = null; });
-addEventListener("wheel", (ev) => { pan = [pan[0] - ev.deltaX, pan[1] - ev.deltaY]; draw(); }, { passive: true });
-addEventListener("keydown", (ev) => {
-  if ((ev.key === "Backspace" || ev.key === "Delete") && picked !== null) { keep(); doc.items.splice(picked, 1); picked = null; save(); draw(); }
-  if (ev.key === "z" && (ev.metaKey || ev.ctrlKey) && done.length) { doc.items = JSON.parse(done.pop()); picked = null; save(); draw(); }
+function finish(ev) {
+  touches.delete(ev.pointerId); if (touches.size < 2) pinch = null;
+  if (drag?.drawing || drag?.moved) save();
+  drag = null;
+}
+addEventListener("pointerup", finish);
+addEventListener("pointercancel", finish);
+addEventListener("wheel", ev => {
+  ev.preventDefault();
+  if (ev.ctrlKey || ev.metaKey) scaleAt(ev.clientX,ev.clientY,Math.exp(-ev.deltaY*.008));
+  else { pan = [pan[0]-ev.deltaX,pan[1]-ev.deltaY]; draw(); }
+}, {passive:false});
+let lastScale = 1;
+svg.addEventListener("gesturestart", ev => { ev.preventDefault(); lastScale=1; });
+svg.addEventListener("gesturechange", ev => {
+  ev.preventDefault();
+  if (!pinch && ev.scale > 0) { scaleAt(ev.clientX,ev.clientY,ev.scale/lastScale); lastScale=ev.scale; }
+});
+addEventListener("keydown", ev => {
+  if (drag || ev.target?.matches?.("input,textarea")) return;
+  const cmd = ev.metaKey || ev.ctrlKey, k = ev.key.toLowerCase();
+  if (cmd && k === "z") { ev.preventDefault(); step(ev.shiftKey); return; }
+  if (cmd && k === "0") { ev.preventDefault(); pan=[0,0]; zoom=1; draw(); return; }
+  if (k === "escape") { selected.clear(); draw(); return; }
+  if (tool !== "select") return;
+  if (cmd && k === "a") { ev.preventDefault(); doc.items.forEach((_,i)=>selected.add(i)); draw(); return; }
+  if (!selected.size) return;
+  const delta = {arrowleft:[-1,0],arrowright:[1,0],arrowup:[0,-1],arrowdown:[0,1]}[k];
+  if (delta) {
+    keep(); const by = ev.shiftKey ? 10 : 1;
+    for (const i of selected) move(doc.items[i],delta[0]*by,delta[1]*by);
+  } else if (k === "backspace" || k === "delete") {
+    keep(); doc.items = doc.items.filter((_,i)=>!selected.has(i)); selected.clear(); picked=null;
+  } else if (cmd && k === "g") {
+    keep(); const id = crypto.randomUUID();
+    for (const i of selected) { if (ev.shiftKey) delete doc.items[i].group; else doc.items[i].group=id; }
+  } else return;
+  ev.preventDefault(); save(); draw();
 });
 addEventListener("dragover", (ev) => ev.preventDefault());
 addEventListener("drop", (ev) => {
@@ -74,8 +183,12 @@ addEventListener("drop", (ev) => {
 });
 const bar = document.getElementById("bar");
 for (const [id, name] of [["select", "Select"], ["pen", "Pen"], ["rect", "Box"], ["ellipse", "Ellipse"], ["arrow", "Arrow"], ["text", "Text"], ["erase", "Eraser"]]) {
-  const b = document.createElement("button"); b.id = id; b.textContent = name; b.onclick = () => { tool = id; picked = null; bar.querySelectorAll("button").forEach((o) => o.classList.toggle("on", o === b)); draw(); };
+  const b = document.createElement("button"); b.id = id; b.textContent = name; b.onclick = () => { tool = id; selected.clear(); picked = null; bar.querySelectorAll("button").forEach((o) => o.classList.toggle("on", o === b)); draw(); };
   if (id === tool) b.className = "on"; bar.appendChild(b);
+}
+for (const [label,redo] of [["Undo", false], ["Redo", true]]) {
+  const b = document.createElement("button"); b.textContent = label;
+  b.onclick = () => step(redo); bar.appendChild(b);
 }
 for (const c of ["currentColor", "#e5484d", "#30a46c", "#3e63dd", "#f5a623"]) {
   const b = document.createElement("button"); b.textContent = "●"; b.style.color = c; b.onclick = () => { color = c; }; bar.appendChild(b);

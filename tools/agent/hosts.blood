@@ -22,8 +22,6 @@ priv fn kept_hosts(all: [SshHost]) needs { std.sys.Fs, std.sys.Env, std.sys.Stdi
     let _ = configure("ssh.hosts", "[${std.text.join(out, ",")}]", false)?
 }
 
-pub fn ssh_hosts() -> Vec<str> needs { std.sys.Fs, std.sys.Env } { [h.name.clone() for h in named_hosts()] }
-
 /// What `agent ssh` was asked for, with omp's flags.
 pub struct SshAsked { what: str = "list", name: str = "", host: str = "", user: str = "", port: u64 = 0, key: str = "", desc: str = "", json: bool = false }
 
@@ -97,7 +95,7 @@ pub fn Shop.ssh(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let all = named_hosts()
     let host: u64 = 0
     while host < all.len() && all[host].name != a.host { host += 1 }
-    if host == all.len() { fail Failed { why: "the person has not named ${a.host}; they can, with `agent ssh add HOST`" } }
+    if host == all.len() { fail Failed { why: "the person has not named ${a.host}; they can, with `code-agent ssh add HOST`" } }
     if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
     let ran = on_host(all[host], a.command, std.num.clamp(a.timeout_seconds, 1, 600), s.shared_line())?
     let text = "${s.shown(ran.text, 30_000)?}${if ran.note.is_empty() { "" } else { "\n${clip(ran.note, 4_000)}" }}${if ran.code == 0 { "" } else { "\n[exit ${ran.code}]" }}"

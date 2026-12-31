@@ -349,7 +349,7 @@ priv fn SkillWords.publish(w: SkillWords) needs { Machine, std.sys.Stdio } fails
     let about = head_value(head, "description")
     let scope = if w.scope.is_empty() { std.sys.Env.var("USER") ?? "me" } else { w.scope.clone() }
     if !skill_name(name) || !skill_name(scope) { fail Failed { why: "the `name` in SKILL.md and the scope are lower-case words with `-`" } }
-    if number_of(version) is .None { fail Failed { why: "SKILL.md needs `version: 1.0.0`; `agent skill version patch` raises it" } }
+    if number_of(version) is .None { fail Failed { why: "SKILL.md needs `version: 1.0.0`; `code-agent skill version patch` raises it" } }
     if about.is_empty() { fail Failed { why: "SKILL.md needs a `description`" } }
     let files = files_of(folder)?
     for f in files {

@@ -1,0 +1,139 @@
+/// A transient Linux scope owns only the newly launched pane's process tree.
+/// Keep itself remains outside the scope. Existing PTYs are never migrated.
+namespace bterm
+
+priv const BT_LIMITS_HELP: str = "limits [off | tools CPU RAM_GiB | live CPU RAM_GiB [--allow-oom-kill] | scope CPU RAM_GiB [--allow-oom-kill]]. Use 0 to disable one resource."
+
+priv fn bt_scope_available() -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !(std.os.target() is .Linux) { return false }
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? return false
+    if !runtime.starts_with("/") { return false }
+    for path in ["/usr/bin/systemd-run", "/sys/fs/cgroup/cgroup.controllers", "/proc/self/cgroup", std.path.join(runtime, "systemd/private")] {
+        if !(std.sys.Fs.exists(path) ?? false) { return false }
+    }
+    true
+}
+
+priv fn bt_limit_status(tab: LyTab) -> str {
+    let cpu = tab.cpu_budget
+    let ram = tab.ram_budget
+    if cpu == 0 && ram == 0 {
+        if tab.scope_budget { return "invalid saved scope. New launches are blocked until you choose valid limits or turn them off.\n" }
+        return "off for new panes\n"
+    }
+    if tab.live_budget {
+        return "macOS live tab · vCPU $cpu · RAM $ram GiB (0 = off). Sampled CPU pauses and RAM termination.\n"
+    }
+    let mode = if tab.scope_budget { "Linux scope per new pane" } else { "tool defaults per new shell" }
+    let cpu_label = if cpu == 0 { "off" } else { "$cpu" }
+    let ram_label = if ram == 0 { "off" } else { "$ram GiB" }
+    let risk = if ram > 0 && tab.scope_budget { " Exceeding RAM can terminate programs in that scope." } else { "" }
+    "$mode · vCPU $cpu_label · RAM $ram_label. Running processes stay unchanged.$risk\n"
+}
+
+priv fn bt_update_limits(mut tab: LyTab, words: [str], available: bool, mac: bool = false) -> Result<str, str> {
+    if words.is_empty() { return bt_done(bt_limit_status(tab)) }
+    if words.len() == 1 && words[0] == "off" {
+        tab.live_budget = false
+        tab.scope_budget = false
+        tab.cpu_budget = 0
+        tab.ram_budget = 0
+        return bt_done(bt_limit_status(tab))
+    }
+    let scope = words[0] == "scope"
+    let live = words[0] == "live"
+    if live && !mac { return bt_refuse("Live tab limits require macOS.") }
+    if (!live && !scope && words[0] != "tools") || words.len() < 3 || words.len() > 4 { return bt_refuse(BT_LIMITS_HELP) }
+    let cpu = std.num.parse_u64(words[1]) ?? return bt_refuse(BT_LIMITS_HELP)
+    let ram = std.num.parse_u64(words[2]) ?? return bt_refuse(BT_LIMITS_HELP)
+    if cpu != bt_budget_checked(cpu, false) || ram != bt_budget_checked(ram, true) || (cpu == 0 && ram == 0) {
+        return bt_refuse("Use 1, 2, 4, 8, 16 or 32 for vCPU or RAM in GiB. RAM also allows 64. Use 0 for one resource or limits off for both.")
+    }
+    if (scope || live) && ram > 0 {
+        if words.len() != 4 || words[3] != "--allow-oom-kill" {
+            if live { return bt_refuse("Live RAM limits can end the largest program and lose unsaved work. Add --allow-oom-kill to consent.") }
+            return bt_refuse("A hard RAM cap may terminate programs in the new scope. Choose RAM 0 or explicitly add --allow-oom-kill.")
+        }
+    } else if words.len() != 3 { return bt_refuse(BT_LIMITS_HELP) }
+    if scope && !available { return bt_refuse("Scope limits require Linux cgroup v2 and a running systemd user manager with delegated controllers.") }
+    tab.live_budget = live
+    tab.scope_budget = scope
+    tab.cpu_budget = cpu
+    tab.ram_budget = ram
+    bt_done(bt_limit_status(tab))
+}
+
+priv fn bt_ctl_limits(mut app: BtApp, win_id: u64, words: [str], now: u64) -> Result<str, str> needs { web.Web, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+    let active = app.wins[wi].model.ws.active
+    if active >= app.wins[wi].model.ws.tabs.len() { return bt_refuse("there is no tab") }
+    let available = !words.is_empty() && words[0] == "scope" && bt_scope_available()
+    let previous = app.wins[wi].model.ws.tabs[active].clone()
+    let result = bt_update_limits(mut app.wins[wi].model.ws.tabs[active], words, available, std.os.target() is .MacOs)
+    if result is .Err(_) { return result }
+    if !words.is_empty() {
+        if !bt_sync_host_limits(mut app, now) && bt_live_rollback(previous, app.wins[wi].model.ws.tabs[active]) {
+            app.wins[wi].model.ws.tabs[active] = move previous
+            let _ = bt_sync_host_limits(mut app, now)
+            return bt_refuse("Live limits require an available supervisor and attached local Keep panes.")
+        }
+        app.wins[wi].model.dirty = true
+    }
+    if app.wins[wi].model.ws.tabs[active].live_budget {
+        let status = bt_limit_status(app.wins[wi].model.ws.tabs[active])
+        return bt_done("$status${app.host_limits.event}\n")
+    }
+    result
+}
+
+/// A manager can accept a unit property without the corresponding controller
+/// being delegated. Read back the actual kernel values before starting any
+/// user command. The command and all its arguments stay separate throughout.
+priv const BT_SCOPE_GUARD: str = r##"refuse() {
+    printf '%s\n' 'Blood could not verify the requested cgroup limits. No shell was started.' >&2
+    exit 125
+}
+IFS= read -r line < /proc/self/cgroup || refuse
+case "$line" in
+    *'/../'*) refuse ;;
+    0::/*.scope) group=/sys/fs/cgroup/${line#0::/} ;;
+    *) refuse ;;
+esac
+if [ "$1" -gt 0 ]; then
+    read -r quota period < "$group/cpu.max" || refuse
+    [ "$period" -gt 0 ] && [ "$quota" = "$((period * $1))" ] || refuse
+fi
+if [ "$2" -gt 0 ]; then
+    read -r memory < "$group/memory.max" || refuse
+    [ "$memory" = "$2" ] || refuse
+fi
+shift 3
+exec "$@"
+"##
+
+priv fn bt_scope_prefix(through: [str], cpu: u64, ram: u64, available: bool) -> Vec<str> {
+    let out = bt_owned(through)
+    if !through.is_empty() && through[through.len() - 1] != "--" { return out }
+    // A restored policy on an unsupported host must never silently run uncapped.
+    if !available || (cpu == 0 && ram == 0) || cpu != bt_budget_checked(cpu, false) || ram != bt_budget_checked(ram, true) {
+        for word in ["/bin/sh", "-c", "echo 'Blood needs a Linux cgroup v2 user scope for this tab. No shell was started.' >&2; exit 125", "--"] { out.push(word.clone()) }
+        return out
+    }
+    let bytes = ram * 1_073_741_824u64
+    for word in ["/usr/bin/systemd-run", "--user", "--scope", "--collect", "--quiet", "--expand-environment=no"] { out.push(word.clone()) }
+    if cpu > 0 { out.push("--property=CPUQuota=${cpu * 100}%") }
+    if ram > 0 {
+        out.push("--property=MemoryHigh=${bytes / 8 * 7}")
+        out.push("--property=MemoryMax=$bytes")
+    }
+    // The transport appends the resolved shell and its argv after the final --.
+    for word in ["--", "/bin/sh", "-c", BT_SCOPE_GUARD, "blood-scope", "$cpu", "$bytes", "--"] { out.push(word.clone()) }
+    out
+}
+
+priv fn bt_scope_through(ws: LyWorkspace, pane: PaneId, through: [str]) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(loc) = ly_find_pane(ws, pane) else { return bt_owned(through) }
+    let tab = ws.tabs[loc.tab_idx]
+    if !tab.scope_budget || (!through.is_empty() && through[through.len() - 1] != "--") { return bt_owned(through) }
+    bt_scope_prefix(through, tab.cpu_budget, tab.ram_budget, bt_scope_available())
+}

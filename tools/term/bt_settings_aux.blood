@@ -1,0 +1,347 @@
+namespace bterm
+
+/// Keep these fields and defaults in sync with tools/look/settings.blood.
+@derive(std.Json)
+priv struct LookPrefs {
+    show_hidden: bool = false,
+    line_numbers: str = "absolute",
+    markdown_rendered: bool = true,
+    wrap_code: bool = false,
+    wrap_text: bool = false,
+    db_rows: u64 = 500,
+    db_foreign: bool = false,
+    db_null: str = "",
+    notebook_python: str = "",
+    notebook_stop: bool = true,
+    notebook_lines: bool = false,
+    notebook_timing: bool = false,
+    editor_keys: Vec<str> = [],
+    editor_lsp: bool = true,
+    git_prune: bool = false,
+    git_ff: bool = true,
+    git_commits: u64 = 200,
+    git_author: bool = true,
+    git_date: bool = true,
+    git_sha: bool = true,
+    db_wrap: bool = false,
+    notebook_format: str = "png",
+    carly_agent: str = "code",
+    carly_model: str = "",
+}
+
+priv fn look_prefs_path() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".config")
+    std.path.join(root, "look/terminal.json")
+}
+
+priv struct BtToolPrefs {
+    look: LookPrefs = LookPrefs {},
+    agent: Vec<(str, str)> = [],
+    plugins: Vec<(str, str)> = [],
+    plugins_enabled: bool = true,
+    editor_auto: bool = false,
+    hosts: Vec<BtHost> = [],
+    socket_path: str = "",
+    session_count: u64 = 1u64,
+    login_enabled: Option<bool> = .None,
+    error: str = "",
+}
+
+priv fn bt_tool_page(tab: BtSettingsTab) -> bool {
+    tab is .Sessions || tab is .Keybindings || tab is .Files || tab is .Git || tab is .Carly || tab is .Databases || tab is .Notebooks || tab is .Hosts || tab is .Disassembler || tab is .Plugins
+}
+
+priv fn bt_aux_file(path: str, initial: str) -> Result<str, str> needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists(path) ?? return .Err("Cannot inspect the settings file")
+    if !exists { return .Ok(initial.clone()) }
+    let text = std.sys.Fs.read_text(path) ?? return .Err("Cannot read the settings file")
+    .Ok(text)
+}
+
+priv fn bt_load_look_prefs() -> Result<LookPrefs, str> needs { std.sys.Env, std.sys.Fs } {
+    let text = bt_aux_file(look_prefs_path(), "{}")?
+    let prefs = std.json.decode<LookPrefs>(text) ?? return .Err("Cannot read Look preferences")
+    .Ok(prefs)
+}
+
+priv fn bt_load_local_hosts() -> Result<Vec<BtHost>, str> needs { std.sys.Env, std.sys.Fs } {
+    let text = bt_aux_file(bt_hosts_file(), "[]")?
+    let hosts = std.json.decode<Vec<BtHost>>(text) ?? return .Err("Cannot read saved hosts")
+    .Ok(hosts)
+}
+
+priv fn bt_local_host(input: str, known: Vec<BtHost>) -> Result<BtHost, str> {
+    let parts = std.text.split_whitespace(input)
+    if parts.len() < 2 || parts.len() > 3 || parts[0].starts_with("-") || parts[1].starts_with("-") {
+        return .Err("Enter a name, user@host and optional port")
+    }
+    for h in known { if h.name == parts[0] { return .Err("That host name is already in use") } }
+    let port = if parts.len() == 3 { std.num.parse_u64(parts[2]) ?? 0u64 } else { 22u64 }
+    if port < 1 || port > 65535 { return .Err("Port must be between 1 and 65535") }
+    .Ok(BtHost { name: parts[0].clone(), at: parts[1].clone(), port })
+}
+
+priv fn bt_dsm_key(key: str) -> bool {
+    match key {
+        "disassembler.backend" | "ida.installDir" | "ida.python" | "ghidra.installDir" | "ghidra.python" | "binja.installDir" | "binja.python" => true,
+        _ => false,
+    }
+}
+
+priv fn bt_dsm_value(prefs: BtToolPrefs, key: str) -> str {
+    for pair in prefs.agent { if pair.0 == key { return pair.1.clone() } }
+    if key == "disassembler.backend" { "auto" } else { "" }
+}
+
+priv fn bt_dsm_read(text: str) -> Result<Vec<(str, str)>, str> {
+    let cfg = std.json.Value.parse(text) ?? return .Err("Cannot read Agent configuration")
+    if !cfg.is_object() { return .Err("Agent configuration is not an object") }
+    let out: Vec<(str, str)> = []
+    for (group, key) in [("disassembler", "backend"), ("ida", "installDir"), ("ida", "python"), ("ghidra", "installDir"), ("ghidra", "python"), ("binja", "installDir"), ("binja", "python")] {
+        let section = cfg.get(group) ?? continue
+        let val = section.get(key) ?? continue
+        if val.as_str() is .Some(word) { out.push(("$group.$key", word.clone())) }
+    }
+    .Ok(out)
+}
+
+priv fn bt_load_tool_prefs(tab: BtSettingsTab) -> Result<BtToolPrefs, str> needs { std.sys.Env, std.sys.Fs } {
+    let result = BtToolPrefs {}
+    if tab is .Sessions { result.socket_path = bt_ctl_socket() }
+    else if tab is .Disassembler {
+        let root = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".config")
+        let dir = std.sys.Env.var("AGENT_CONFIG") ?? std.path.join(root, "agent")
+        let text = bt_aux_file(std.path.join(dir, "config.json"), "{}")?
+        result.agent = bt_dsm_read(text)?
+    } else if tab is .Hosts { result.hosts = bt_load_local_hosts()? }
+    else if tab is .Plugins {
+        // Read manifests on navigation and refresh, never run a plugin here.
+        result.plugins_enabled = bt_plugins_enabled()
+        for name in bt_installed_plugins() {
+            let status = match bt_plugin_read(std.path.join(bt_plugin_home(), name)) {
+                .Ok(plugin) => "${plugin.commands.len()} commands · ${plugin.lenses.len()} lenses · ${plugin.keys.len()} shortcuts",
+                .Err(_) => "Missing or invalid manifest",
+            }
+            result.plugins.push((name.clone(), status))
+        }
+    }
+    else { result.look = bt_load_look_prefs()? }
+    if tab is .Files { result.editor_auto = std.sys.Fs.exists(bt_autosave_path()) ?? false }
+    .Ok(result)
+}
+
+/// Add a local alias only. The remote add CLI also provisions a keeper over
+/// SSH. Saving a name from the settings sheet must not initiate that process.
+priv fn bt_save_tool_pref(key: str, value: str) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if key == "editor_auto" { return bt_workspace_marker(bt_autosave_path(), value == "true") }
+    if key == "plugins_enabled" { return bt_workspace_marker(bt_plugin_pause_path(), value == "false") }
+    if key == "install_plugin" {
+        if !value.starts_with("/") || bt_plugin_read(value) is .Err(_) { return .Err("Choose an absolute local folder with a valid plugin manifest") }
+        let _ = bt_plugin_manage("install", value, "/")?
+        return .Ok(())
+    }
+    if key == "host" {
+        let hosts = bt_load_local_hosts()?
+        let added = bt_local_host(value, hosts)?
+        hosts.push(added)
+        if !bt_make_state_dir(bt_state_dir()) { return .Err("Cannot create terminal state directory") }
+        if (try std.sys.Fs.write_atomic(bt_hosts_file(), std.json.encode(hosts))) is .Err(_) { return .Err("Cannot save the host list") }
+        return .Ok(())
+    }
+    if bt_dsm_key(key) {
+        let words = if value.is_empty() { bt_agent_words(["config", "reset", key.clone()]) }
+            else { bt_agent_words(["config", "set", key.clone(), value.clone()]) }
+        if bt_over_local(words.view_of()) is .Err(_) { return .Err("Agent could not save this disassembler setting") }
+        return .Ok(())
+    }
+    let prefs = bt_load_look_prefs()?
+    match key {
+        "carly_agent" if value == "code" || value == "omp" => prefs.carly_agent = value.clone(),
+        "carly_model" => prefs.carly_model = bt_carly_model(value)?,
+        "editor_keys" => prefs.editor_keys = look.editor_update_keys(prefs.editor_keys.view_of(), value)?,
+        "show_hidden" => prefs.show_hidden = value == "true",
+        "wrap_code" => prefs.wrap_code = value == "true",
+        "wrap_text" => prefs.wrap_text = value == "true",
+        "markdown_rendered" => prefs.markdown_rendered = value == "true",
+        "line_numbers" if value == "off" || value == "absolute" || value == "relative" || value == "hybrid" => prefs.line_numbers = value.clone(),
+        "db_rows" => {
+            let n = std.num.parse_u64(value) ?? 0
+            if n == 0 || n > 100000 { return .Err("Choose a row limit from 1 to 100000") }
+            prefs.db_rows = n
+        },
+        "db_foreign" => prefs.db_foreign = value == "true",
+        "db_null" => prefs.db_null = value.clone(),
+        "notebook_python" => prefs.notebook_python = value.clone(),
+        "notebook_stop" => prefs.notebook_stop = value == "true",
+        "notebook_lines" => prefs.notebook_lines = value == "true",
+        "notebook_timing" => prefs.notebook_timing = value == "true",
+        _ => bt_workspace_look(mut prefs, key, value)?,
+    }
+    let path = look_prefs_path()
+    let dir = std.path.parent(path) ?? return .Err("Missing Look configuration folder")
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) || (try std.sys.Fs.write_atomic(path, std.json.encode(prefs))) is .Err(_) {
+        return .Err("Cannot write Look preferences")
+    }
+    .Ok(())
+}
+
+priv fn bt_session_count(saved: Vec<str>, active: str) -> u64 {
+    if saved.contains(active) { saved.len() } else { saved.len() + 1u64 }
+}
+
+priv fn bt_settings_aux_save(mut app: BtApp, win_id: u64, key: str, value: str, now_ns: u64) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.Log } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let .Settings { tab } = app.wins[wi].model.overlay else { return }
+    if tab is .Appearance && key == "theme_import" {
+        match bt_display_import(app.cfg_store.path, value) {
+            .Ok(name) => {
+                app.theme_override = .None
+                app.wins[wi].model.pending_msgs.push(.SetPreference("theme", name.clone(), true))
+                app.wins[wi].model.dirty = true
+            },
+            .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns),
+        }
+        return
+    }
+    if tab is .Behavior && key == "copy_directory" {
+        let path = bt_display_directory(app.cfg_store.path, value) ?? return
+        let copied = bt_clip_write(mut app, wi, path)
+        bt_set_toast(mut app, win_id, if copied { "Folder path copied" } else { "Couldn’t copy folder path" }, now_ns)
+        return
+    }
+    if !bt_tool_page(tab) { return }
+    if tab is .Sessions && key == "copy_socket" {
+        let path = app.wins[wi].model.tool_prefs.socket_path.clone()
+        let copied = !path.is_empty() && bt_clip_write(mut app, wi, path)
+        bt_set_toast(mut app, win_id, if copied { "Socket copied" } else { "Couldn’t copy socket" }, now_ns)
+        return
+    }
+    if !key.is_empty() {
+        if bt_save_tool_pref(key, value) is .Err(why) {
+            app.wins[wi].model.tool_prefs.error = why.clone()
+            app.wins[wi].model.dirty = true
+            return
+        }
+        bt_set_toast(mut app, win_id, "Saved", now_ns)
+    }
+    app.wins[wi].model.tool_prefs = match bt_load_tool_prefs(tab) {
+        .Ok(data) => data.clone(),
+        .Err(why) => BtToolPrefs { error: why.clone() },
+    }
+    if tab is .Sessions {
+        let count = bt_session_count(bt_stored_sessions(app.extra.dir), app.wins[wi].model.session)
+        app.wins[wi].model.tool_prefs.session_count = count
+    }
+    if tab is .Sessions && std.os.target() is .MacOs && !app.is_headless {
+        if bt_login_item(app, "status") is .Ok(status) {
+            app.wins[wi].model.tool_prefs.login_enabled = .Some(status.trim() == "on")
+        }
+    }
+    app.wins[wi].model.dirty = true
+}
+
+priv fn bt_setting_text_value(m: BtWinModel, key: str) -> str {
+    match key {
+        "start_folder" => m.cfg.start_folder.clone(),
+        "agent_model" => m.cfg.agent_model.clone(),
+        "shell" => m.cfg.shell.clone(),
+        "background_image" => m.cfg.background_image.clone(),
+        "carly_model" => m.tool_prefs.look.carly_model.clone(),
+        "git_commits" => "${m.tool_prefs.look.git_commits}",
+        "db_rows" => "${m.tool_prefs.look.db_rows}",
+        "db_null" => m.tool_prefs.look.db_null.clone(),
+        "notebook_python" => m.tool_prefs.look.notebook_python.clone(),
+        _ => bt_dsm_value(m.tool_prefs, key),
+    }
+}
+
+priv fn bt_tool_message(key: str, value: str) -> BtMsg {
+    match key {
+        "font_family" => .SetPreference("font_family", value.trim().clone(), true),
+        "agent_model" | "start_folder" | "shell" | "background_image" | "voice_record" | "voice_transcribe" => .SetPreference(key.clone(), value.clone(), true),
+        _ => .SettingsAux(key.clone(), value.clone()),
+    }
+}
+
+priv fn bt_tool_toggle(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, label: str, on: bool) {
+    ch_settings_toggle(mut v, key, pal, label, on, .SettingsAux(key.clone(), if on { "false" } else { "true" }))
+}
+
+priv fn bt_settings_tools(m: BtWinModel, pal: ChPalette, tab: BtSettingsTab, mut v: ui.View<BtMsg>) {
+    let prefs = m.tool_prefs.look
+    if !m.tool_prefs.error.is_empty() {
+        v.col("tools_error", ui.Box.col(0.0)) { mut v => ch_settings_error(mut v, pal, m.tool_prefs.error) }
+    }
+    if tab is .Databases {
+        v.col("db", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "SQLite")
+            v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+                bt_tool_toggle(mut v, pal, "db_foreign", "Foreign keys", prefs.db_foreign)
+                bt_settings_field(mut v, pal, m, "db_rows", "Row limit", "${prefs.db_rows}", "500")
+                bt_tool_toggle(mut v, pal, "db_wrap", "Wrap text in cells", prefs.db_wrap)
+                bt_settings_field(mut v, pal, m, "db_null", "NULL text", prefs.db_null, "Blank")
+            }
+            bt_settings_link(mut v, pal, "open_database", "Open SQLite database…", "cylinder")
+        }
+    } else if tab is .Notebooks {
+        v.col("notebooks", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "Kernel")
+            v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+                bt_settings_field(mut v, pal, m, "notebook_python", "Python interpreter on this machine", prefs.notebook_python, "python3")
+            }
+            v.text_box("note", "Interpreter changes apply to new kernels. LOOK_PYTHON takes precedence.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+        }
+        v.col("running", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "Running")
+            v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+                bt_tool_toggle(mut v, pal, "notebook_stop", "Stop after an error", prefs.notebook_stop)
+                bt_tool_toggle(mut v, pal, "notebook_timing", "Record execution timing", prefs.notebook_timing)
+            }
+        }
+        bt_workspace_figures(mut v, pal, prefs.notebook_format)
+        v.col("editing", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "Editing")
+            v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+                bt_tool_toggle(mut v, pal, "notebook_lines", "Line numbers", prefs.notebook_lines)
+            }
+            bt_settings_link(mut v, pal, "open_notebook", "Open notebook…", "book")
+        }
+    } else if tab is .Hosts {
+        v.col("hosts", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "Saved hosts")
+            v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+                for i in 0u64..m.tool_prefs.hosts.len() {
+                    let h = m.tool_prefs.hosts[i]
+                    v.row_ix(i, ch_row_box(h.at)) { mut v =>
+                        ch_row_labels(mut v, pal, h.name, "${h.at} · port ${h.port}")
+                    }
+                }
+                bt_settings_field(mut v, pal, m, "host", "Add a host", "", "name user@host [port]")
+            }
+            v.text_box("note", "Save a local alias for remote commands. This does not connect or install a remote keeper.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+        }
+    } else if tab is .Disassembler {
+        v.col("dsm", ui.Box.col(8.0)) { mut v =>
+            ch_section_label(mut v, pal, "Agent backend")
+            let active = bt_dsm_value(m.tool_prefs, "disassembler.backend")
+            v.col("backends", ch_group_box(mut v, pal)) { mut v =>
+                for (name, label) in [("auto", "Auto"), ("ida", "IDA Pro"), ("ghidra", "Ghidra"), ("binja", "Binary Ninja"), ("none", "Off")] {
+                    v.row(name, ch_row_box()) { mut v =>
+                        v.on_click(.SettingsAux("disassembler.backend", name.clone()))
+                        v.describe(ch_selection(name == active), label)
+                        ch_symbol(mut v, if name == active { "checkmark.circle.fill" } else { "circle" }, 17.0, 13.0, if name == active { ch_accent(pal, 1.0) } else { ch_quiet(pal) })
+                        v.text("name", label, ch_text_style(mut v, ch_ink(pal), 13.0, ui.FACE_REGULAR))
+                    }
+                }
+            }
+            v.col("path_title", ui.Box.col(0.0)) { mut v => ch_section_label(mut v, pal, "Backend paths") }
+            v.col("paths", ch_group_box(mut v, pal)) { mut v =>
+                for (key, title) in [("ida.installDir", "IDA install directory"), ("ida.python", "IDA Python"), ("ghidra.installDir", "Ghidra install directory"), ("ghidra.python", "Ghidra Python"), ("binja.installDir", "Binary Ninja install directory"), ("binja.python", "Binary Ninja Python")] {
+                    bt_settings_field(mut v, pal, m, key, title, bt_dsm_value(m.tool_prefs, key), "Automatic")
+                }
+            }
+            v.text_box("note", "These defaults apply to Blood Agent. Project settings may override them.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+        }
+    }
+}
+

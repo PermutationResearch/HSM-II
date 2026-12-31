@@ -145,8 +145,64 @@ priv fn in_order(text: str, letters: str) -> bool {
     at == letters.len()
 }
 
-/// Puts `with`, as it is written, where the pattern matches, in every file that
-/// the page of matches names.
+/// The setting that makes `grep` read text as letters, not bytes, also when the
+/// app was started without a language.
+pub fn letters() -> str { if std.os.target() is .MacOs { "LC_ALL=en_US.UTF-8" } else { "LC_ALL=C.UTF-8" } }
+
+/// Where `pattern` matches in a file, and the text there. The same program finds
+/// the lines of a search, so both agree on what matches.
+priv fn matches_in(path: str, pattern: str) -> Vec<(u64, str)> needs { Disk } fails { Failed } {
+    let out: Vec<(u64, str)> = []
+    for l in std.text.split(said_by("/", "env", [letters(), "grep", "-aboE", "-e", pattern.clone(), "--", path.clone()], 1)?, "\n") {
+        let colon = std.text.find(l, ":") ?? continue
+        let at: Option<u64> = try std.num.parse_u64(l[0..colon].clone())
+        out.push((at ?? fail Failed { why: "grep did not say where it matched" }, l[colon + 1..l.len()].clone()))
+    }
+    out
+}
+
+priv const GROUPS: str = r#"my $p = shift; for (@ARGV) { /\A(?:$p)\z/ or exit 3; print join("\x1f", map { $_ // "" } $1, $2, $3, $4, $5, $6, $7, $8, $9), "\x1e" }"#
+
+/// `with` for each text, where `$1` to `$9` stand for what the brackets caught.
+priv fn filled(pattern: str, with: str, found: [(u64, str)]) -> Vec<str> needs { Disk } fails { Failed } {
+    let out: Vec<str> = []
+    let asks = false
+    for i in 0..with.len() { if with.byte(i) == '$' && i + 1 < with.len() && with.byte(i + 1) >= '1' && with.byte(i + 1) <= '9' { asks = true } }
+    if !asks { for _ in 0..found.len() { out.push(with.clone()) }; return out }
+    let from: u64 = 0
+    while from < found.len() {
+        let to = std.num.min(from + 500, found.len())
+        let args: Vec<str> = ["-CSA", "-e", GROUPS.clone(), "--", pattern.clone()]
+        for i in from..to { args.push(found[i].1.clone()) }
+        let said = try said_by("/", "perl", args, 0)
+        let .Ok(text) = said else { fail Failed { why: "Cannot tell what the brackets caught; nothing was replaced" } }
+        let all = std.text.split(text, "\u{1e}")
+        if all.len() != to - from + 1 { fail Failed { why: "Cannot tell what the brackets caught; nothing was replaced" } }
+        for i in 0..to - from {
+            let groups = std.text.split(all[i], "\u{1f}")
+            if groups.len() != 9 { fail Failed { why: "Cannot tell what the brackets caught; nothing was replaced" } }
+            let one: str = ""
+            let at: u64 = 0
+            let kept: u64 = 0
+            while at + 1 < with.len() {
+                let digit = with.byte(at + 1)
+                if with.byte(at) == '$' && digit >= '1' && digit <= '9' {
+                    one.push(with[kept..at])
+                    one.push(groups[(digit - '1').to_u64()])
+                    at += 2
+                    kept = at
+                } else { at += 1 }
+            }
+            one.push(with[kept..with.len()])
+            out.push(one)
+        }
+        from = to
+    }
+    out
+}
+
+/// Puts `with` where the pattern matches, in every file that the page of matches
+/// names. All is worked out before the first file is written.
 pub fn replace_in(rows: [Row], pattern: str, with: str) -> Step needs { Disk } fails { Failed } {
     let files: Vec<str> = []
     for r in rows {
@@ -154,10 +210,34 @@ pub fn replace_in(rows: [Row], pattern: str, with: str) -> Step needs { Disk } f
     }
     if files.is_empty() { fail Failed { why: "No line matches" } }
     let back: Vec<Step> = []
-    for f in files { back.push(.Write { path: f.clone(), bytes: read_bytes(f)? }) }
-    let args: Vec<str> = ["-e", "my ($$p, $$r) = splice(@ARGV, 0, 2); $$^I = q(); while (<>) { s{$$p}{my @g = ($$1, $$2, $$3, $$4, $$5, $$6, $$7, $$8, $$9); (my $$o = $$r) =~ s#\\$$([1-9])#$$g[$$1 - 1] // q()#ge; $$o}ge; print }", pattern.clone(), with.clone()]
-    for f in files { args.push(f.clone()) }
-    let _ = said_by("/", "perl", args, 0)?
+    let next: Vec<(str, Vec<u8>)> = []
+    for f in files {
+        let was = read_bytes(f)?
+        let found = matches_in(f, pattern)?
+        let put = filled(pattern, with, found.view_of())?
+        let now: Vec<u8> = []
+        let at: u64 = 0
+        for i in 0..found.len() {
+            let (start, text) = found[i].clone()
+            let bytes = std.bytes.of_str(text)
+            if start < at || start + bytes.len() > was.len() || was[start..start + bytes.len()] != bytes.view_of() { fail Failed { why: "${std.path.file_name(f) ?? f} changed meanwhile; nothing was replaced" } }
+            now.push_bytes(was[at..start])
+            now.push_bytes(std.bytes.of_str(put[i]).view_of())
+            at = start + bytes.len()
+        }
+        if found.is_empty() { continue }
+        now.push_bytes(was[at..was.len()])
+        back.push(.Write { path: f.clone(), bytes: was })
+        next.push((f.clone(), now))
+    }
+    if next.is_empty() { fail Failed { why: "The pattern matches no text to replace" } }
+    for i in 0..next.len() {
+        let went = try std.sys.Fs.write(next[i].0, next[i].1)
+        if went is .Err(_) {
+            for b in back[0..i + 1] { if b is .Write { path, bytes } { let _ = try std.sys.Fs.write(path, bytes) } }
+            fail Failed { why: "Could not write ${std.path.file_name(next[i].0) ?? next[i].0}; nothing was replaced" }
+        }
+    }
     .Many(back)
 }
 
@@ -355,9 +435,25 @@ pub fn tables(db: str) -> Vec<Row> needs { Disk } fails { Failed } {
     out
 }
 
+priv fn sqlite_args(db: str, sql: str, table: bool, prefs: LookPrefs) -> Vec<str> {
+    let args: Vec<str> = []
+    if table {
+        args.push("-header")
+        if prefs.db_wrap {
+            args.push("-cmd")
+            args.push(".mode column --wrap 40 --wordwrap on")
+        } else { args.push("-column") }
+        if !prefs.db_null.is_empty() { args.push("-nullvalue"); args.push(prefs.db_null.clone()) }
+    }
+    if prefs.db_foreign { args.push("-cmd"); args.push("PRAGMA foreign_keys=ON") }
+    args.push(db.clone())
+    args.push(sql.clone())
+    args
+}
+
 pub fn answer(db: str, sql: str) -> Vec<Row> needs { Disk } fails { Failed } {
     let out: Vec<Row> = []
-    for l in std.text.lines(said_by("/", "sqlite3", ["-header", "-column", db.clone(), sql.clone()], 0)?) { out.push(Row { text: plain(l) }) }
+    for l in std.text.lines(said_by("/", "sqlite3", sqlite_args(db, sql, true, look_prefs()).view_of(), 0)?) { out.push(Row { text: plain(l) }) }
     if out.is_empty() { out.push(Row { text: "Done; nothing to show", tone: .Quiet }) }
     out
 }

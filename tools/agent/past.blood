@@ -11,6 +11,8 @@ pub struct Kept {
     pub model: str
     pub url: str
     pub think: str = ""
+    /// Only an explicit native picker edit may override this alias's default.
+    pub picker_model: str = ""
     /// For an engine that keeps the conversation itself: its name for it.
     pub talk: str = ""
     /// The next turn starts a conversation of its own from `talk`.
@@ -96,11 +98,12 @@ pub fn new_name() -> str needs { Machine } {
 /// Which chat `word` means: a name, a number from the list, or `last`.
 pub fn meant(root: str, word: str) -> str needs { Machine } fails { Failed } {
     if word.contains("/") || word.ends_with(".jsonl") { return at_path(word)? }
+    // Exact session links need neither Git worktree discovery nor a scan of other chats.
+    if word.starts_with("chat-") && (std.sys.Fs.exists(desk_of(word)) ?? false) { return word.clone() }
     // A bare `--resume` where no list can be shown means the last one.
     let number: u64 = if word == "last" || word == "?" { 1 } else { std.num.parse_u64(word) ?? 0 }
     let all = earlier(root)
     if number > 0 && number <= all.len() { return all[number - 1].clone() }
-    if word.starts_with("chat-") && (std.sys.Fs.exists(desk_of(word)) ?? false) { return word.clone() }
     // The start of a name, or of the id given with `--session-id`: first among
     // the chats of this folder, then among all of them, as omp looks.
     if word.len() >= 6 {
@@ -152,6 +155,13 @@ pub fn fork(name: str) -> str needs { Machine } fails { Failed, std.sys.IoError 
     kept.title = ""
     std.sys.Fs.write_atomic(std.path.join(desk_of(other), "chat.json"), std.json.encode(kept))?
     other
+}
+
+/// What was said since `/new`.
+pub fn since_new(name: str) -> Vec<Exchange> needs { Machine } {
+    let all = exchanges(name)
+    let from = std.num.min(std.num.parse_u64(file_text(std.path.join(desk_of(name), "forgotten")) ?? "") ?? 0, all.len())
+    [x.clone() for x in all[from..all.len()]]
 }
 
 pub fn as_markdown(name: str, all: [Exchange]) -> str {

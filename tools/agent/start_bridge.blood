@@ -48,7 +48,7 @@ pub fn Mind.start_bridge_take(m: Mind, mut messages: Vec<str>, mut v: View) -> b
     let a = whole_answer(c.place.tongue, c.model, answer)?
     m.pay(a.usage)
     let fits = kept.upto > 2 && kept.upto <= messages.len() && kept.model == c.model && mark_of(messages[1..kept.upto]) == kept.mark
-    if !fits || !a.whole || std.text.trim(a.said).is_empty() { return false }
+    if !fits || !a.whole || a.short() || std.text.trim(a.said).is_empty() { return false }
     let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":${std.json.encode(summed(a.said))}}"]
     for x in messages[kept.upto..messages.len()] { new.push(x.clone()) }
     // Their thoughts were made with the old beginning before them.

@@ -224,6 +224,7 @@ test("new --base opens what a checkout started from", (t) => {
 
 test("apply writes what merges and marks the rest in the folder", (t) => {
   const l = homed(t, { a: "1\n", b: "1\n", bin: "x\0" });
+  l.ok("config", "set", "apply", "merge");
   l.ok("new", ".", "--name", "c");
   l.edit("a", "mine\n");
   l.edit("b", "2\n");
@@ -243,6 +244,56 @@ test("apply writes what merges and marks the rest in the folder", (t) => {
   l.ok("apply", "c");
   assert.equal(l.has("a"), "settled\n");
   assert.equal(l.has("bin"), "y\0");
+});
+
+test("default apply keeps mixed conflicts and clean changes out of the source", (t) => {
+  const l = homed(t, { a: "base\n", bin: "base\0", b: "keep\n" });
+  l.ok("new", ".", "--name", "c");
+  l.edit("a", "candidate\n");
+  l.edit("bin", "candidate\0");
+  l.edit("b", "changed\n");
+  l.put("a", "concurrent\n");
+  l.put("bin", "concurrent\0");
+  const before = l.state();
+  for (const flags of [["--dry-run"], []]) {
+    const result = l.run("--json", "apply", "c", ...flags);
+    assert.equal(result.status, 1);
+    const data = JSON.parse(result.stdout);
+    assert.deepEqual(data.applied, []);
+    assert.deepEqual(data.marked, ["a"]);
+    assert.deepEqual(data.clashing, ["bin"]);
+    assert.deepEqual(l.state(), before);
+    if (flags.length) assert.equal(readFileSync(join(l.work, "a"), "utf8"), "candidate\n");
+  }
+  assert.match(l.run("apply", "c", "--force").stderr, /conflict markers/);
+  assert.deepEqual(l.state(), before);
+  l.edit("a", "resolved\n");
+  assert.equal(l.run("apply", "c").status, 1);
+  assert.deepEqual(l.state(), before);
+  l.put("bin", "base\0");
+  l.ok("apply", "c");
+  assert.equal(l.has("a"), "resolved\n");
+  assert.equal(l.has("b"), "changed\n");
+  assert.equal(l.has("bin"), "candidate\0");
+});
+
+test("atomic retry waits for unresolved source markers from merge mode", (t) => {
+  const l = homed(t, { a: "base\n", b: "keep\n" });
+  l.ok("config", "set", "apply", "merge");
+  l.ok("new", ".", "--name", "c");
+  l.edit("a", "candidate\n");
+  l.put("a", "concurrent\n");
+  assert.equal(l.run("apply", "c").status, 1);
+  l.edit("b", "changed\n");
+  const before = l.state();
+  const retry = l.run("apply", "c", "--atomic");
+  assert.equal(retry.status, 1);
+  assert.deepEqual(l.state(), before);
+  assert.ok(retry.stderr.includes(l.src));
+  l.put("a", "resolved\n");
+  l.ok("apply", "c", "--atomic");
+  assert.equal(l.has("a"), "resolved\n");
+  assert.equal(l.has("b"), "changed\n");
 });
 
 test("apply can be atomic by default", (t) => {
@@ -364,7 +415,7 @@ test("an idle server ends once it has no checkout", async (t) => {
 
 test("a server killed under an NFS mount is started again by its guardian", async (t) => {
   const l = homed(t, { a: "1\n" });
-  l.ok("new", ".", "--name", "c");
+  l.ok("new", ".", "--name", "c", "--lazy");
   if (!mountTable().includes(`${l.work} `) || !/nfs/i.test(mountTable()))
     return t.skip("no NFS mount here");
   const server = () => JSON.parse(l.run("--json", "serve", "status").stdout || "null");
@@ -378,4 +429,33 @@ test("a server killed under an NFS mount is started again by its guardian", asyn
   }
   assert.ok(again, "no server came back");
   assert.equal(readFileSync(join(l.work, "a"), "utf8"), "1\n");
+});
+
+test("files-only keeps a private base, tracked changes and local exclusions", (t) => {
+  const l = homed(t, { a: "base\n", b: "keep\n", ".gitignore": ".env\n" });
+  l.put("a", "pending\n");
+  l.put("extra", "untracked\n");
+  l.put(".env", "secret\n");
+  const config = l.has(".git/config");
+  l.ok("new", ".", "--name", "c", "--files-only");
+  assert.equal(l.has(".git/config"), config);
+  assert.equal(readFileSync(join(l.work, "a"), "utf8"), "pending\n");
+  assert.equal(readFileSync(join(l.work, "extra"), "utf8"), "untracked\n");
+  assert.ok(!existsSync(join(l.work, ".env")));
+  assert.notEqual(spawnSync("git", ["status"], { cwd: l.work }).status, 0);
+  l.edit("a", "candidate\n");
+  l.edit("b", "update\n");
+  assert.match(l.ok("diff", "c", "-p"), /candidate/);
+  l.put("a", "concurrent\n");
+  const before = l.state();
+  assert.equal(l.run("apply", "c").status, 1);
+  assert.deepEqual(l.state(), before);
+  l.edit("a", "resolved\n");
+  l.ok("apply", "c");
+  assert.equal(l.has("a"), "resolved\n");
+  assert.equal(l.has("b"), "update\n");
+  assert.equal(l.has(".env"), "secret\n");
+  l.ok("rm", "c");
+  assert.notEqual(l.run("new", ".", "--files-only", "--lazy").status, 0);
+  assert.notEqual(l.run("new", ".", "--files-only", "--rev", "HEAD").status, 0);
 });

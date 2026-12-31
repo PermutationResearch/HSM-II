@@ -1,0 +1,121 @@
+namespace bterm
+
+/// The approach area only reveals a hint. Never consume clicks in that area.
+priv const BT_GRIP_W: f32 = 34.0
+priv const BT_GRIP_H: f32 = 10.0
+priv const BT_GRIP_HINT_NS: u64 = 500_000_000u64
+priv const BT_GRIP_EXIT_MS: u64 = 140u64
+priv const BT_GRIP_TIP_MS: u64 = 150u64
+
+/// Only the retiring dash has a pane of its own. Pointer routing always
+/// consults the current hit, never this visual remnant.
+priv struct BtGripMotion {
+    retiring: Option<PaneId> = .None,
+    started: u64 = 0u64,
+    next: u64 = 0u64,
+    alpha: f32 = 1.0,
+}
+
+@derive(Copy, Eq)
+priv enum BtGrip { Hidden, Near, Hot }
+
+priv fn bt_grip_zone(r: LyRect, x: f32, y: f32) -> BtGrip {
+    if r.w < BT_GRIP_W || r.h < BT_GRIP_H || x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h { return .Hidden }
+    let dx = std.f32.abs(x - (r.x + r.w * 0.5))
+    let dy = y - r.y
+    if dx <= BT_GRIP_W * 0.5 && dy < BT_GRIP_H { .Hot }
+    else if dx <= 56.0 && dy < 20.0 { .Near }
+    else { .Hidden }
+}
+
+priv fn bt_set_grip(mut m: BtWinModel, pane: Option<PaneId>, hot: bool, now: u64) {
+    if m.grip == pane && m.grip_hot == hot { return }
+    m.grip_motion = if pane is .None && now != 0u64 {
+        BtGripMotion { retiring: m.grip, started: now, next: now }
+    } else { BtGripMotion {} }
+    m.grip = pane
+    m.grip_hot = hot
+    m.grip_due = if hot { now + BT_GRIP_HINT_NS } else { 0u64 }
+    m.dirty = true
+}
+
+priv fn bt_grip_tick(mut m: BtWinModel, now: u64, animate: bool) {
+    if m.grip_due > 0u64 && now >= m.grip_due {
+        m.grip_motion = BtGripMotion { started: m.grip_due, next: now }
+        m.grip_due = 0u64
+    }
+    if m.grip_motion.next == 0u64 || now < m.grip_motion.next { return }
+    let elapsed = dm_elapsed_ns(m.grip_motion.started, now) / 1_000_000u64
+    let leaving = m.grip_motion.retiring is .Some(_)
+    let duration = if leaving { BT_GRIP_EXIT_MS } else { BT_GRIP_TIP_MS }
+    if !animate || elapsed >= duration {
+        m.grip_motion = BtGripMotion {}
+    } else {
+        m.grip_motion.alpha = if leaving { 1.0 - bt_rail_ease(elapsed, duration) } else { bt_rail_out(elapsed, duration) }
+        m.grip_motion.next = now + 16_000_000u64
+    }
+    m.dirty = true
+}
+
+/// Match the modal OMP surfaces without parsing the entire picker or
+/// rebuilding a long conversation on every pointer event.
+priv fn bt_grip_allowed(m: BtWinModel, pane: PaneId) -> bool {
+    if !(m.overlay is .None) || m.ws.front is .Some(_) { return false }
+    let pi = bt_find_pane_idx(m.panes.view_of(), pane) ?? return false
+    if !m.panes[pi].omp_review.pages.is_empty() { return false }
+    let t = m.panes[pi].state.term
+    !(t.modes.screen is .Alternate && t.row_text(0).starts_with("omp · Blood | "))
+}
+
+priv fn bt_grip_point(mut m: BtWinModel, hit: Option<LyPaneRect>, x: f32, y: f32, now: u64) {
+    if hit is .Some(at) {
+        let zone = bt_grip_zone(at.rect, x, y)
+        if zone != .Hidden && bt_grip_allowed(m, at.pane) {
+            bt_set_grip(mut m, .Some(at.pane), zone == .Hot, now)
+            return
+        }
+    }
+    bt_set_grip(mut m, .None, false, now)
+}
+
+/// A sibling of the terminal or chat in the pane stack. It takes no rows
+/// from the PTY and never moves the transcript when the pointer enters.
+priv fn bt_draw_grip(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32, mut v: ui.View<BtMsg>) {
+    if w < BT_GRIP_W || h < BT_GRIP_H || !bt_grip_allowed(m, pane) { return }
+    let show = m.grip == .Some(pane)
+    let retiring = m.grip_motion.retiring == .Some(pane)
+    let hot = show && m.grip_hot
+    let ink = ch_tone(pal, 0xDCD8F0, 0x363342)
+    let bg = ch_tone(pal, 0x22222C, 0xE0DFE8)
+    let hint = hot && m.grip_due == 0u64 && h >= 54.0 && w >= 90.0
+    v.col("pane_menu", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        let style = v.style(ui.Style { radius: 5.0, bg: if hot { .Some(bg) } else { .None }, transition: .Snap })
+        v.col("grip", ui.Box { w: .Fixed { pt: BT_GRIP_W }, h: .Fixed { pt: BT_GRIP_H }, style, align: .Center, justify: .Center, gap: 1.5 }) { mut v =>
+            v.on_click(.PaneMenu(pane))
+            v.describe(0u8, "Pane menu")
+            if hot {
+                let dot = v.style(ui.Style { radius: 1.25, bg: .Some(ink) })
+                for i in 0u64..2u64 {
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                        for j in 0u64..3u64 {
+                            v.col_ix(j, ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 2.5 }, style: dot }) { mut v => v.decorative() }
+                        }
+                    }
+                }
+            } else if show || retiring {
+                let alpha = if retiring { m.grip_motion.alpha } else { 1.0 }
+                v.rect("dash", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { radius: 1.5, bg: .Some(ch_fg(pal, 0.75 * alpha)), transition: .Snap }) })
+                v.decorative()
+            }
+        }
+        if hint {
+            let alpha = m.grip_motion.alpha
+            v.spacer("gap", .Hug, .Fixed { pt: 18.0 })
+            let tip = v.style(ui.Style { radius: 7.0, bg: .Some(ch_surface(pal, 0.06, 0.98)), opacity: alpha, transition: .Snap, shadow_blur: 8.0, shadow_alpha: 0.25 })
+            v.row("hint", ui.Box { w: .Fixed { pt: 77.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: tip }) { mut v =>
+                v.text("title", "Pane menu", bt_omp_text(mut v, ch_ink(pal), 12.0, ui.FACE_REGULAR))
+                v.decorative()
+            }
+        }
+    }
+}

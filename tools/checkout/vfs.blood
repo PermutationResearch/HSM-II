@@ -31,6 +31,8 @@ pub struct Export {
     pub read_only: bool
     /// The writable folder; empty if nothing can be written.
     pub upper: str
+    /// Optional local source for reads verified against the frozen blob id.
+    pub source: str = ""
     /// The Git store the blobs are in.
     pub store: str
     pub tree: Map<str, Node>

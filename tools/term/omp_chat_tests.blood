@@ -71,3 +71,16 @@ test "TSP streaming keeps Stop and the dock across code frames, overflow and cle
     t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":2,\"ops\":[[\"set\",\"input\",{\"text\":\"next\",\"cursor\":4,\"bar\":\"model\\tstudio/small\",\"chat\":true,\"busy\":false}]]}\x1b\\")
     assert bt_omp_chat(t, "model\told\nomp_chat\tstreaming", 700.0, 340.0) is .Some(done) && !done.busy && done.editor.before == "next"
 }
+
+test "Reader preserves explicit paragraph breaks and wraps wide prompts within a single bubble" {
+    let event = BtOmpEvent { kind: "user", text: "One\n\n${std.text.repeat("猫", 42u64)}" }
+    let rows: Vec<BtOmpRow> = []
+    bt_event_rows(mut rows, [event.clone()], 98u64, BtOmpFolds { mcp_files: true })
+    assert rows.len() == 1 && rows[0].source == 1 && rows[0].lines.len() == 4
+    assert rows[0].lines[0] == "One" && rows[0].lines[1].is_empty()
+    assert std.text.str_width(rows[0].lines[2]) == 74
+    assert std.text.concat(rows[0].lines[2], rows[0].lines[3]) == std.text.repeat("猫", 42u64)
+    rows.clear()
+    bt_event_rows(mut rows, [event], 98u64, BtOmpFolds {})
+    assert rows.len() == 1 && rows[0].lines.len() == 3
+}

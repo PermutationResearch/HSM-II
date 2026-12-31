@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -55,9 +56,9 @@ function machine(t) {
     HSM_TERM_DIR: path.join(root, "state"),
     HSM_KEEP_DIR: path.join(root, "keep"),
   };
-  const m = { root, env, app: undefined, log: "" };
+  const m = { root, env, binary: BTERM, app: undefined, log: "" };
   m.ctl = (...words) =>
-    spawnSync(BTERM, ["ctl", ...words], { env, cwd: root, encoding: "utf8", timeout: 30_000 });
+    spawnSync(m.binary, ["ctl", ...words], { env, cwd: root, encoding: "utf8", timeout: 30_000 });
   /** A command that has to work, and what it said. */
   m.ok = (...words) => {
     const r = m.ctl(...words);
@@ -70,7 +71,7 @@ function machine(t) {
   m.kept = () =>
     JSON.parse(execFileSync(KEEP, ["list", "--json"], { env, encoding: "utf8", timeout: 20_000 }));
   m.start = async (words = []) => {
-    const app = spawn(BTERM, ["--headless", ...words], {
+    const app = spawn(m.binary, ["--headless", ...words], {
       env,
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"],
@@ -165,6 +166,24 @@ test("panes and tabs are opened, named, moved and closed from a shell", { skip }
   assert.equal(m.pane(other), undefined);
   assert.equal(m.ctl("focus", other).status, 1);
   assert.match(m.ctl("do", "nothing_of_the_kind").stderr, /not an action/);
+});
+
+test("one question tells the last lines of every pane", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const first = m.panes()[0];
+  const id = `${first.window}.${first.pane}`;
+  await run(m, id, "printf 'aa\\n\\n\\nbb\\n'", "bb");
+  const second = m.ok("split", "right");
+  await run(m, second, "echo other-$((40+2))", "other-42");
+  await until(() => {
+    const [a, b] = JSON.parse(m.ok("ls", "--json", "--lines", "3"));
+    return (
+      a.tail.slice(0, 2).join() === "aa,bb" && a.tail.length === 3 && b.tail.includes("other-42")
+    );
+  }, "the lines of both panes");
+  assert.deepEqual(m.panes()[0].tail, []);
+  assert.notEqual(m.ctl("ls", "--lines", "3").status, 0);
 });
 
 test("layout, names, sizes and programs come back after the app restarts", { skip }, async (t) => {
@@ -372,6 +391,42 @@ test("Tab shows shell matches and accepts one without running the command", { sk
     await shows(m, tab, `picked-${second}`);
   }
 });
+
+test(
+  "completion ranking learns Enter insertions in one folder and never executes them",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    const other = path.join(m.root, "other");
+    mkdirSync(other);
+    await m.start();
+    m.ok("set", "native_completion", "true");
+    const pane = m.ok("new-tab", "--dir", m.root);
+    await until(() => m.pane(pane)?.cwd?.endsWith(path.basename(m.root)), "a local folder");
+    await run(m, pane, "echo Ranking''Ready", "RankingReady");
+    const offer = (id) => {
+      m.ok("offer-completions", id, "--", "ca", "cat", "cargo");
+      return m.ok("completions");
+    };
+    for (const n of [1, 2]) {
+      m.ok("type", pane, `printf 'done-${n}-%s\\n' ca`);
+      assert.equal(offer(pane), "> cat\n  cargo");
+      m.ok("press", "down");
+      m.ok("press", "enter");
+      await shows(m, pane, `done-${n}-%s\\n' cargo`);
+      assert.equal(m.ok("completions"), "");
+      assert.ok(!m.ok("text", pane).includes(`done-${n}-cargo`));
+      m.ok("press", "enter");
+      await shows(m, pane, `done-${n}-cargo`);
+    }
+    assert.equal(offer(pane), "> cargo\n  cat");
+    m.ok("press", "escape");
+    const next = m.ok("new-tab", "--dir", other);
+    await until(() => m.pane(next)?.cwd?.endsWith("/other"), "the second folder");
+    assert.equal(offer(next), "> cat\n  cargo");
+    m.ok("press", "escape");
+  },
+);
 
 test("the files pane follows the folder of the pane you work in", { skip }, async (t) => {
   const m = machine(t);
@@ -839,7 +894,7 @@ test("settings catalog, plugin lifecycle, capabilities and registration", { skip
   const m = machine(t);
   const dir = installed(m, "live", { theme: "first" });
   await m.start();
-  assert.match(m.ok("settings", "catalog", "shell"), /^shell\tTerminal\ttext\t""$/);
+  assert.match(m.ok("settings", "catalog", "shell"), /^shell\tGeneral\ttext\t""$/);
   assert.match(m.ok("settings", "catalog"), /^smooth_scroll\tTerminal\tbool\tfalse$/m);
   assert.match(m.ctl("settings", "catalog", "unknown").stderr, /unknown setting/);
   assert.equal(m.ok("plugin", "supports", "block", "card"), "yes");
@@ -1130,7 +1185,13 @@ test(
     );
     await until(() => m.pane("1.1").cwd === "/usr", "the shell's folder");
     const before = m.pane("1.1").kept;
-    m.ok("restart", "1.1");
+    m.ok("type", "1.1", "sleep 300", "--enter");
+    await sleep(500);
+    const no = m.ctl("restart", "1.1");
+    assert.notEqual(no.status, 0);
+    assert.match(no.stderr, /--force/);
+    assert.equal(m.pane("1.1").kept, before, "the program goes on");
+    m.ok("restart", "1.1", "--force");
     await until(() => m.pane("1.1").kept !== before, "a new program");
     await until(() => !m.kept().some((k) => k.name === before), "the end of the old one");
     await run(m, "1.1", "echo in-$PWD", "in-/usr");
@@ -2056,6 +2117,73 @@ test(
     await until(() => !stopped(), "turning off hibernation to resume the process tree");
   },
 );
+
+const composer = (...lines) =>
+  `printf '\\033]7501;state=idle:id=composer:bar=${Buffer.from(lines.join("\n")).toString("base64")}\\033\\\\'`;
+
+test("a chat of Blood sleeps, unless it has work, and wakes for who types", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  const file = (name) => path.join(m.root, name);
+  // Each stands in for a chat: it shows its composer, then reads what is typed.
+  const chat = async (name, first, beside = "") => {
+    const id = m.ok("new-tab");
+    await shows(m, id, "$");
+    writeFileSync(
+      file(`${name}.sh`),
+      `${beside}\n${first}\necho $$ > '${file(`${name}.pid`)}'\nwhile read -r line; do echo "heard-$line"; done\n`,
+    );
+    m.ok("type", id, `sh '${file(`${name}.sh`)}'`, "--enter");
+    const pid = await until(
+      () => existsSync(file(`${name}.pid`)) && readFileSync(file(`${name}.pid`), "utf8").trim(),
+      `the chat ${name}`,
+    );
+    return {
+      id,
+      kept: m.pane(id).kept,
+      stopped: () =>
+        execFileSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" }).includes("T"),
+    };
+  };
+  const model = composer("model\tfake-1");
+  const plain = await chat("plain", model);
+  const done = await chat("done", `${model}; ${report("done", "ready")}`);
+  const works = await chat("works", `${model}; ${report("working", "at it")}`);
+  const job = await chat("job", model, "sh -c 'sleep 300; :' job --root / &");
+  const often = await chat("often", composer("model\tfake-1", "every\tevery 60 s"));
+  m.ok("focus", "1.1");
+  m.ok("idle-hibernate", "1");
+  await until(() => plain.stopped() && done.stopped(), "the chats that wait to sleep");
+  await sleep(2500);
+  for (const c of [works, job, often]) assert.ok(!c.stopped(), "a chat with work goes on");
+  // From a phone or a script: through the keeper, past the app.
+  spawnSync(KEEP, ["type", plain.kept, "hello\n"], { env: m.env });
+  await until(() => m.screen(plain.kept).includes("heard-hello"), "an answer from the keeper");
+  await until(plain.stopped, "sleep again");
+  m.ok("type", done.id, "again", "--enter");
+  await until(() => m.screen(done.kept).includes("heard-again"), "an answer through the app");
+  m.ok("idle-hibernate", "off");
+  await until(() => !plain.stopped() && !done.stopped(), "all awake");
+});
+
+test("with no window and nothing to do it hardly uses the processor", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  await sleep(1000);
+  const used = () => {
+    const [min, sec] = execFileSync("ps", ["-p", m.app.pid, "-o", "time="], { encoding: "utf8" })
+      .trim()
+      .split(":")
+      .slice(-2);
+    return Number(min) * 60 + Number(sec);
+  };
+  const before = used();
+  await sleep(6000);
+  const spent = used() - before;
+  assert.ok(spent <= 2, `${spent} s of processor in 6 s of rest`);
+});
 
 test("the cursor is a bar at a prompt and not while a command runs", { skip }, async (t) => {
   const m = machine(t);
@@ -4622,10 +4750,13 @@ test("each command in view is a block with its end and its time", { skip }, asyn
 });
 
 test("the patches of the toolkit's parts take its files as they are, and no others", (t) => {
-  const source = process.env.BLOOD_SRC ?? path.join(process.env.HOME, "hsm-stack/blood-src");
+  const source =
+    process.env.BLOOD_TERM_FORK_SRC ??
+    process.env.BLOOD_SRC ??
+    path.join(process.env.HOME, "hsm-stack/blood-src");
   if (!existsSync(source)) return t.skip("Blood's source is not there");
   const here = import.meta.dirname;
-  const commit = /^commit=(\w+)/m.exec(readFileSync(path.join(here, "build.sh"), "utf8"))[1];
+  const commit = /^fork_commit=(\w+)/m.exec(readFileSync(path.join(here, "build.sh"), "utf8"))[1];
   for (const [own, dir] of [
     ["desk.patch", "apps/bterm"],
     ["widget.patch", "pkg/ui/terminal"],
@@ -5554,5 +5685,96 @@ test(
     const [stream] = JSON.parse(result).streams;
     assert.deepEqual([stream.width, stream.height, Number(stream.nb_frames)], [540, 360, 3]);
     assert.throws(() => film(plan, "--from", "3", "--out", movie), /out-of-range/);
+  },
+);
+
+test(
+  "macOS live limits cover running panes, transfer to splits, and require RAM consent",
+  {
+    skip:
+      skip ||
+      process.platform !== "darwin" ||
+      !existsSync(path.join(path.dirname(BTERM), "bterm-limits")),
+  },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await run(m, "1.1", "echo first''ready", "firstready");
+    assert.notEqual(m.ctl("limits", "live", "1", "1").status, 0);
+    assert.match(m.ok("limits"), /off for new panes/);
+    assert.match(m.ok("limits", "live", "1", "0"), /macOS live tab/);
+    const live = async () =>
+      until(() => m.ok("limits").includes("Live limits active"), "supervisor acknowledgement");
+    await live();
+    const split = m.ok("split", "right");
+    await run(m, split, "echo split''ready", "splitready");
+    await live();
+    await m.ok("new-tab");
+    assert.match(m.ok("limits"), /off for new panes/);
+    m.ok("select-tab", "1");
+    await live();
+    assert.match(m.ok("limits", "off"), /off for new panes/);
+    await run(m, split, "echo still''here", "stillhere");
+  },
+);
+
+// Timing-sensitive. Run on an idle Mac, never in a user's Keep profile.
+test(
+  "macOS live limits enforce aggregate CPU, release it, and terminate on aggregate RAM",
+  {
+    skip: skip || process.platform !== "darwin" || process.env.BT_TEST_LIVE_LIMITS !== "1",
+  },
+  async (t) => {
+    const m = machine(t);
+    const bin = path.join(m.root, "bin");
+    mkdirSync(bin);
+    const compile = (src, name, ...flags) =>
+      execFileSync("/usr/bin/clang", [
+        "-O2",
+        "-std=c17",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        ...flags,
+        path.join(import.meta.dirname, "native", src),
+        "-o",
+        path.join(bin, name),
+      ]);
+    compile("limits_workload.c", "workload");
+    m.binary = path.join(bin, "bterm");
+    copyFileSync(BTERM, m.binary);
+    copyFileSync(KEEP, path.join(bin, "keep"));
+    compile("tab_limits.c", "bterm-limits", "-DLIMIT_GIB=33554432");
+    await m.start();
+    await shows(m, "1.1", "$");
+    const split = m.ok("split", "right");
+    await shows(m, split, "$");
+    const live = () => until(() => m.ok("limits").includes("Live limits active"), "active policy");
+    const launch = (pane, file, mode = "steady") => {
+      m.ok("type", pane, `./bin/workload ${mode} > ${file}`, "--enter");
+      return until(() => {
+        const log = path.join(m.root, file);
+        if (!existsSync(log)) return;
+        const result = readFileSync(log, "utf8")
+          .split("\n")
+          .find((s) => s.startsWith('{"event":"finish"') && s.endsWith("}"));
+        if (result) return JSON.parse(result);
+      }, file);
+    };
+    m.ok("limits", "live", "1", "0");
+    await live();
+    const [left, right] = await Promise.all([launch("1.1", "left"), launch(split, "right")]);
+    const total = left.avg_cores + right.avg_cores;
+    assert.ok(left.ok && right.ok && total > 0.5 && total < 1.45, JSON.stringify({ left, right }));
+    m.ok("limits", "off");
+    const released = await launch(split, "released");
+    assert.ok(released.ok && released.avg_cores > 1.55, JSON.stringify(released));
+    m.ok("limits", "live", "0", "1", "--allow-oom-kill");
+    await live();
+    const ram = await launch("1.1", "ram", "memory");
+    await until(() => m.ok("limits").includes("Ended largest process"), "memory termination");
+    assert.ok(ram.failed > 0 && ram.largest_task_mib < 32, JSON.stringify(ram));
+    m.ok("limits", "off");
+    t.diagnostic(JSON.stringify({ total, released: released.avg_cores, ram }));
   },
 );

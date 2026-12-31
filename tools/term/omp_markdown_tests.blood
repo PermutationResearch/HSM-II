@@ -65,11 +65,39 @@ test "omp Markdown clicks only complete web link labels on visible rows" {
     assert bt_markdown_link_at(chat, 30.0, 45.0, 900.0) is .None
     chat.rows.clear()
     bt_md_line(mut chat.rows, "  - [docs](https://example.org/)", "running", 60u64)
-    assert bt_md_indent("bullet", chat.rows[0].gutter) == 64.0
+    assert bt_md_indent("bullet", chat.rows[0].gutter) == 32.0
     assert bt_markdown_link_at(chat, 30.0, 20.0, 900.0) is .None
-    assert bt_markdown_link_at(chat, 94.0, 20.0, 900.0) == .Some("https://example.org/")
+    assert bt_markdown_link_at(chat, 62.0, 20.0, 900.0) == .Some("https://example.org/")
     for raw in ["[open](https://example.org", "[file](file:///local)", "[url](https://a b)", "[path](./notes)"] {
         let (text, runs) = bt_md_inline(raw, ui.FACE_REGULAR)
         assert text == raw && runs.len() == 1 && runs[0].href.is_empty()
     }
+}
+
+test "Reader list gutters follow nesting and keep wrapped paths intact" {
+    let rows: Vec<BtOmpRow> = []
+    bt_md_line(mut rows, "- Direct test", "done", 70u64)
+    bt_md_line(mut rows, "  - File `src/hello.blood`", "done", 70u64)
+    bt_md_line(mut rows, "  12. Another", "done", 70u64)
+    assert rows.len() == 3
+    assert bt_md_indent("bullet", rows[0].gutter) == 16.0 && rows[0].height == 26.0
+    assert bt_md_indent("bullet", rows[1].gutter) == 32.0 && rows[1].height == 24.0
+    assert rows[1].thought is .Some(line) && line.runs[1].file == "src/hello.blood"
+    assert rows[2].gutter == "  12." && rows[2].text == "Another"
+    rows.clear()
+    bt_md_line(mut rows, "`project/long-name.blood`", "done", 9u64)
+    assert rows.len() > 1
+    for row in rows {
+        assert row.thought is .Some(part) && part.runs[0].file == "project/long-name.blood"
+    }
+    for name in ["../secret", "dir/../hidden", "http://host", "file:///local", "example --version", "20.31.1"] {
+        assert bt_md_file(name).is_empty()
+    }
+}
+
+test "Reader shares heading leading with the following blank line" {
+    let rows: Vec<BtOmpRow> = []
+    bt_markdown_rows(mut rows, BtOmpEvent { kind: "reply", state: "done", text: "### Title\n\n- First\n\nNext" }, 72u64)
+    assert rows.len() == 5 && rows[1].height == 10.0 && rows[3].height == 24.0
+    assert rows[0].height * 0.5 + rows[1].height + rows[2].height * 0.5 == 42.0
 }

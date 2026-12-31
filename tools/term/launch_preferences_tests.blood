@@ -1,0 +1,30 @@
+namespace bterm
+
+test "start folder and explicit omp model persist without changing other engines" {
+    let cfg = cfg_default()
+    let full = cfg_render_toml(cfg)
+    assert full.contains("agent_model = \"\"\n")
+    assert full.contains("start_folder = \"\"\n")
+    assert bt_start_folder(cfg.start_folder, "/home") == "/home"
+    assert !bt_start_folder_ok("relative/path") && bt_start_folder_ok("~/My Work")
+    cfg.start_folder = "~/My Work"
+    cfg.agent_model = "provider/first"
+    cfg.agent_engine = "omp"
+    let .Ok(saved) = cfg_parse_toml(cfg_render_toml(cfg)) else { assert false; return }
+    let restored = cfg_clone(saved.config)
+    assert bt_start_folder(restored.start_folder, "/home") == "/home/My Work"
+    let args = bt_agent_launch_words(restored)
+    assert args.len() == 5 && args[3] == "--model" && args[4] == "provider/first"
+    restored.agent_engine = "profile"
+    assert bt_agent_launch_words(restored).len() == 1
+    assert !bt_agent_model_ok("--unsafe") && !bt_agent_model_ok("two words")
+}
+
+test "confirm always applies to idle surfaces and old boolean settings still round trip" {
+    for raw in ["true", "false", "\"always\""] {
+        let .Ok(info) = cfg_parse_toml("confirm_close = $raw\n") else { assert false; return }
+        let .Ok(saved) = cfg_parse_toml(cfg_render_toml(cfg_clone(info.config))) else { assert false; return }
+        assert bt_ask_close(saved.config, false) == (raw == "\"always\"")
+        assert bt_ask_close(saved.config, true) == (raw != "false")
+    }
+}

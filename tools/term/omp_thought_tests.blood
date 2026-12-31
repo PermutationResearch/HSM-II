@@ -41,3 +41,69 @@ test "thought formatting waits for closing delimiters and keeps code literal" {
     let (complete, styled) = bt_thought_inline("Before `猫 **a**`")
     assert complete == "Before 猫 **a**" && styled.len() == 2 && styled[1].face == ui.FACE_MONO
 }
+
+test "Thought lines persists a one to five line preference and rejects invalid input" {
+    let cfg = BtConfig { fold_thinking: true, thought_lines: 4 }
+    let .Ok(got) = cfg_parse_toml(cfg_render_toml(cfg)) else { assert false; return }
+    assert got.config.fold_thinking && got.config.thought_lines == 4
+    assert bt_setting_page("thought_lines") == "Agents"
+    for raw in ["0", "6", "-1", "true"] {
+        let .Ok(bad) = cfg_parse_toml("thought_lines = $raw\n") else { assert false; return }
+        assert bad.config.thought_lines == 1 && !bad.warnings.is_empty()
+    }
+}
+
+test "folded thinking limits visible lines after wrapping without clipping expanded or live thoughts" {
+    let rows: Vec<BtOmpRow> = []
+    let event = BtOmpEvent { kind: "thought", id: "step", state: "done", text: "First\nSecond\nThird\nFourth" }
+    let folds = BtOmpFolds { fold_thinking: true, thought_lines: 2 }
+    bt_thought_block(mut rows, event, 64, folds)
+    assert rows.len() == 3 && !rows[0].open && rows[1].text == "First" && rows[2].text == "Second"
+    rows.clear()
+    event.state = "running"
+    bt_thought_block(mut rows, event, 64, folds)
+    assert rows.len() == 5 && rows[0].open
+    rows.clear()
+    event.state = "done"
+    event.text = "猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫"
+    bt_thought_block(mut rows, event, 4, folds)
+    assert rows.len() == 3 && rows[1].text.starts_with("猫")
+    rows.clear()
+    bt_fold_set(mut folds, "step", true)
+    bt_thought_block(mut rows, event, 4, folds)
+    let joined = ""
+    for i in 1u64..rows.len() { joined.push(rows[i].text) }
+    assert rows.len() > 3 && joined == event.text
+}
+
+test "Reader puts the completed thought disclosure on prose and preserves collapse and reopen" {
+    let event = BtOmpEvent { kind: "thought", state: "done", text: "Review `x`", id: "t", ms: 4100 }
+    let home = BtOmp { model: "fixture", events: [event.clone()] }
+    let .Some(box) = bt_omp_layout(home, 1000.0, 600.0) else { assert false; return }
+    let chat = BtOmpChat { editor: home, box, busy: false }
+    let folds = BtOmpFolds { mcp_files: true, fold_thinking: false }
+    bt_event_rows(mut chat.rows, [event.clone()], 80u64, folds)
+    bt_omp_page(mut chat, .None)
+    assert chat.rows.len() == 1 && chat.rows[0].open && chat.rows[0].text == "Review x"
+    assert chat.rows[0].thought is .Some(line) && !chat.rows[0].thought_rail && line.runs.len() == 2
+    let .Some(hit) = bt_tool_hit(chat, 900.0, 24.0, 1000.0) else { assert false; return }
+    assert hit.id == "t" && hit.title == "Thought for 4s" && hit.text.is_empty()
+    bt_fold_set(mut folds, hit.id, false)
+    chat.rows.clear()
+    bt_event_rows(mut chat.rows, [event.clone()], 80u64, folds)
+    assert chat.rows.len() == 1 && !chat.rows[0].open && chat.rows[0].text == "Thought for 4s"
+    assert bt_tool_hit(chat, 900.0, 24.0, 1000.0) is .Some(toggle) && toggle.id == "t"
+    bt_fold_set(mut folds, "t", true)
+    chat.rows.clear()
+    event.text = "First\n\nSecond"
+    bt_event_rows(mut chat.rows, [event.clone()], 80u64, folds)
+    assert chat.rows.len() == 2 && chat.rows[0].open && chat.rows[1].last
+    assert chat.rows[0].thought is .Some(start) && chat.rows[0].thought_rail && start.dot
+    assert chat.rows[1].thought is .Some(end) && chat.rows[1].thought_rail && end.dot
+    bt_omp_page(mut chat, .None)
+    assert bt_tool_hit(chat, 900.0, 48.0, 1000.0) is .None
+    chat.rows.clear()
+    event.state = "running"
+    bt_event_rows(mut chat.rows, [event], 80u64, folds)
+    assert chat.rows.len() == 3 && chat.rows[0].text == "Thinking…"
+}

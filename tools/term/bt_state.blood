@@ -6,7 +6,12 @@
 namespace bterm
 
 /// What the app holds for this besides its windows.
+priv struct BtLayoutCapture { token: u64, window: u64, session: str, ws: LyWorkspace }
+
 priv struct BtExtra {
+    saved_layouts: Vec<BtLayoutCapture> = [],
+    saved_layout_id: u64 = 0,
+    recording_panes: Vec<str> = [],
     backdrop: BtBackdrop = BtBackdrop {},
     dictation: BtDictation = BtDictation {},
     /// The pane being let go on a tab, while the tab under it is found.
@@ -14,7 +19,8 @@ priv struct BtExtra {
     /// When the remote is next asked for something newer, and what was last told of.
     update_ns: u64 = 0u64,
     omp_check_ns: u64 = 0u64,
-    hibernate_ns: u64 = 0u64,
+    /// A ctl override, including explicit off, takes priority until changed in Settings.
+    hibernate_ns: Option<u64> = .None,
     idle_panes: Vec<BtIdlePane> = [],
     awake: Vec<str> = [],
     update_told: str = "",
@@ -144,9 +150,27 @@ priv fn bt_read_session(dir: str, name: str) -> Option<BtSavedWindow> needs { st
     match read { .Ok(w) => .Some(w.clone()), .Err(_) => .None }
 }
 
-priv fn bt_write_file(path: str, text: str) needs { std.sys.Fs, std.Log } {
+/// A missing session can be created. An unreadable one must not be replaced.
+priv fn bt_session_or_new(dir: str, name: str) -> Option<BtSavedWindow> needs { std.sys.Fs } {
+    if std.sys.Fs.exists(bt_session_path(dir, name)) ?? true { return bt_read_session(dir, name) }
+    .Some(BtSavedWindow { session: name.clone() })
+}
+
+priv fn bt_store_file(path: str, text: str) -> bool needs { std.sys.Fs, std.Log } {
     let went = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())
-    if went is .Err(_) { std.Log.log(.Warn, "bterm", "cannot write the layout", [.Str("path", path)]) }
+    if went is .Ok(_) { return true }
+    std.Log.log(.Warn, "bterm", "cannot write the layout", [.Str("path", path)])
+    false
+}
+
+priv fn bt_store_session(dir: str, saved: BtSavedWindow) -> bool needs { std.sys.Fs, std.Log } {
+    if !bt_make_state_dir(dir) { return false }
+    if (try std.sys.Fs.make_dir_all(std.path.join(dir, "sessions"))) is .Err(_) { return false }
+    bt_store_file(bt_session_path(dir, saved.session), std.json.encode(saved))
+}
+
+priv fn bt_write_file(path: str, text: str) needs { std.sys.Fs, std.Log } {
+    let _ = bt_store_file(path, text)
 }
 
 priv fn bt_remove_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
@@ -197,7 +221,7 @@ priv fn bt_write_state(mut app: BtApp) needs { std.sys.Fs, std.Log } {
     if all.windows.is_empty() { return }
     let text: str = std.json.encode(all)
     if text == app.extra.written || !bt_make_state_dir(app.extra.dir) { return }
-    bt_write_file(std.path.join(app.extra.dir, "layout.json"), text)
+    if !bt_store_file(std.path.join(app.extra.dir, "layout.json"), text) { return }
     app.extra.written = text
     bt_refresh_side(mut app)
 }
@@ -457,12 +481,16 @@ priv fn bt_switch_session(mut app: BtApp, win_id: u64, name: str, mux: view BtMu
     }
     if app.keep_bin.is_empty() && bt_count_running_in_win(app.wins[wi].model) > 0u64 { return .Err("without keep the programs would end") }
     let old: BtSavedWindow = bt_save_window(app.wins[wi].model)
-    bt_write_file(bt_session_path(app.extra.dir, old.session), std.json.encode(old))
-    let next: BtSavedWindow = bt_read_session(app.extra.dir, name) ?? BtSavedWindow { session: name.clone() }
+    let next = bt_session_or_new(app.extra.dir, name) ?? return .Err("could not read the destination session")
+    if !bt_store_session(app.extra.dir, old) { return .Err("could not save the current session") }
     bt_remove_file(bt_session_path(app.extra.dir, name))
     app.extra.alive = bt_all_kept(app)
     let before: u64 = app.wins[wi].model.ws.tabs.len()
-    if bt_build_tabs(mut app, win_id, next.tabs.view_of(), mux, now_ns) == 0u64 { bt_exec_new_tab(mut app, win_id, mux, now_ns) }
+    if bt_build_tabs(mut app, win_id, next.tabs.view_of(), mux, now_ns) == 0u64 {
+        let dir = bt_start_folder(app.cfg.start_folder, app.home)
+        let cmd = bt_new_pane_command(app, true)
+        bt_open_tab(mut app, win_id, dir, cmd, mux, now_ns)
+    }
     for _ in 0u64..before { bt_detach_tab(mut app, win_id, 0u64, mux) }
     let .Some(now) = bt_find_win_idx(app.wins.view_of(), win_id) else { return .Err("the window has gone") }
     let _ = ly_select_tab(mut app.wins[now].model.ws, next.active)
@@ -566,9 +594,10 @@ priv fn bt_send_pane(mut app: BtApp, wi: u64, pane: PaneId, to_window: bool, nam
         app.extra.alive = bt_all_kept(app)
         if bt_build_tabs(mut app, id, [tab], mux, now_ns) == 0u64 { return .Err("it could not be shown there") }
     } else {
-        let saved: BtSavedWindow = bt_read_session(app.extra.dir, name) ?? BtSavedWindow { session: name.clone() }
+        let saved = bt_session_or_new(app.extra.dir, name) ?? return .Err("could not read the destination session")
+        saved.session = name.clone()
         saved.tabs.push(tab)
-        bt_write_file(bt_session_path(app.extra.dir, name), std.json.encode(saved))
+        if !bt_store_session(app.extra.dir, saved) { return .Err("could not save the destination session") }
     }
     // The pane goes without its program being ended.
     let now: u64 = bt_find_win_idx(app.wins.view_of(), from) ?? return .Ok(())

@@ -1,0 +1,9 @@
+namespace agent
+
+test "guarded edit confirms only the exact bytes read back" {
+    let text = "π\r\n"
+    assert (try edit_receipt("a", text, text)) is .Ok(note) && note.contains("exact match")
+    assert (try edit_receipt("a", text, "π\n")) is .Err(_)
+    assert (try edit_receipt("a", text, "π\r\nextra")) is .Err(_)
+    assert (try edit_receipt("a", text, "")) is .Err(_)
+}

@@ -136,3 +136,47 @@ test("a repository inside the folder comes with its git directory too", (t) => {
   assert.equal(readFileSync(join(l.work, "own/o"), "utf8"), "mine\n");
   l.ok("rm", "c");
 });
+
+test("ordinary new preserves HEAD, staged work, dirty files and commit isolation", (t) => {
+  const l = homed(t, { a: "base\n", b: "base\n" });
+  l.git("switch", "-qc", "work/feature");
+  l.git("tag", "first");
+  l.put("a", "staged\n");
+  l.git("add", "a");
+  l.put("a", "pending\n");
+  const head = l.git("rev-parse", "HEAD");
+  l.ok("new", ".", "--name", "c");
+  assert.equal(l.in(l.work, "branch", "--show-current"), "work/feature");
+  assert.equal(l.in(l.work, "rev-parse", "first"), head);
+  assert.equal(l.in(l.work, "show", ":a"), "staged");
+  assert.equal(readFileSync(join(l.work, "a"), "utf8"), "pending\n");
+  l.in(l.work, "commit", "-qam", "private");
+  assert.equal(l.git("rev-parse", "HEAD"), head);
+  l.git("fetch", "-q", "ovnfs/c");
+  assert.equal(l.git("log", "-1", "--format=%s", "ovnfs/c/HEAD"), "private");
+  l.edit("b", "updated\n");
+  l.ok("apply", "c");
+  assert.equal(l.has("b"), "updated\n");
+  assert.equal(l.git("show", ":a"), "staged");
+  l.ok("rm", "c", "--force");
+});
+
+test("ordinary new keeps detached HEAD detached", (t) => {
+  const l = homed(t, { a: "a" });
+  l.git("switch", "--detach", "-q");
+  l.ok("new", ".", "--name", "c");
+  assert.equal(l.in(l.work, "branch", "--show-current"), "");
+  assert.equal(l.in(l.work, "rev-parse", "HEAD"), l.git("rev-parse", "HEAD"));
+});
+
+test("branch and remote configuration survives quoting and password removal", (t) => {
+  const l = homed(t, { a: "base\n" });
+  l.git("config", "remote.team.a.url", "https://demo:placeholder@example.invalid/project");
+  l.git("config", "branch.work.topic.description", 'two "quotes" # and a backslash \\');
+  l.ok("new", ".", "--name", "c");
+  assert.equal(l.in(l.work, "config", "remote.team.a.url"), "https://example.invalid/project");
+  assert.equal(
+    l.in(l.work, "config", "branch.work.topic.description"),
+    'two "quotes" # and a backslash \\',
+  );
+});

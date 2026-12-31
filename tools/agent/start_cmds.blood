@@ -404,7 +404,7 @@ priv fn start_render_words(rest: [str]) -> Vec<str> {
 pub fn start_behind(source: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let _ = start_git(source, ["fetch", "--quiet"])?
     let n = std.text.trim(start_git(source, ["rev-list", "--count", "HEAD..@{u}"])?)
-    std.sys.Stdio.write_out(if n == "0" { "up to date\n" } else { "$n new commits; `agent update` builds them\n" })?
+    std.sys.Stdio.write_out(if n == "0" { "up to date\n" } else { "$n new commits; `code-agent update` builds them\n" })?
     0
 }
 

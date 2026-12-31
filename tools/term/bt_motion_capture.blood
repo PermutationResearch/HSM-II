@@ -1,0 +1,60 @@
+/// The test clock belongs to a single hostless window. Real timers, input
+/// delivery, PTYs and the system clock are unaffected.
+namespace bterm
+
+priv struct BtMotionCapture {
+    enabled: bool = false,
+    ms: u64 = 0,
+}
+
+priv fn bt_motion_request(hostless: bool, previous: BtMotionCapture, words: [str]) -> Result<BtMotionCapture, str> {
+    if !hostless { return .Err("motion-at requires a headless endpoint") }
+    if words.len() != 1 || words[0].is_empty() { return .Err("motion-at MS | off") }
+    if words[0] == "off" { return .Ok(BtMotionCapture {}) }
+    for byte in std.bytes.of_str(words[0]) {
+        if byte < '0' || byte > '9' { return .Err("motion-at expects nonnegative milliseconds") }
+    }
+    let ms = std.num.parse_u64(words[0]) ?? return .Err("invalid motion time")
+    if ms > std.u64.MAX / 1_000_000u64 { return .Err("motion time is too large") }
+    if previous.enabled && ms < previous.ms { return .Err("motion-at cannot go backwards. Use motion-at off before a new sequence") }
+    .Ok(BtMotionCapture { enabled: true, ms })
+}
+
+/// Wall-clock samples are disabled during capture. Reset the normal tick
+/// baseline on both edges so resuming does not charge time spent paused.
+priv fn bt_motion_tools(mut m: BtWinModel, previous: BtMotionCapture, next: BtMotionCapture) {
+    let delta = if next.enabled { next.ms.saturating_sub(previous.ms) } else { 0u64 }
+    for i in 0u64..m.panes.len() {
+        m.panes[i].omp_clock_ns = 0
+        // The fixture clock is absolute and never adds a live wakeup.
+        let home = next.enabled && m.panes[i].state.term.sink.tsp_has_editor("omp.editor", "input", true)
+        m.panes[i].omp_home = if home { BtHomeClock { mounted: true, elapsed_ns: next.ms * 1_000_000u64 } } else { BtHomeClock {} }
+        let _ = bt_disclosure_step(mut m.panes[i].omp_folds.disclosure, delta, next.enabled)
+        if delta > 0 { let _ = m.panes[i].state.term.sink.tsp_advance_editor("omp.editor", "input", delta) }
+    }
+}
+
+priv fn bt_motion_capture_set(mut win: BtWin, next: BtMotionCapture) needs { web.Web } {
+    let previous = win.motion_capture
+    if !previous.enabled && !next.enabled { return }
+    bt_motion_tools(mut win.model, previous, next)
+    win.motion_capture = next.clone()
+    // Keep the same motion policy while the closing view leaves the tree.
+    // Switching back to Instant at the close event would discard its exit.
+    let pref = if next.enabled { bt_motion_pref(true, web.reduced_motion()) } else { ui.MotionPref.Instant }
+    win.model.preferred_motion = pref
+    if next.enabled {
+        bt_frontier_step(mut win.model, next.ms * 1_000_000u64)
+        for i in 0u64..win.model.panes.len() { win.model.panes[i].omp_frontier.frame_ns = 0 }
+    } else {
+        for i in 0u64..win.model.panes.len() { win.model.panes[i].omp_frontier = BtFrontierClock {} }
+    }
+    win.scene.prefer(pref)
+    let now_ns = if next.enabled { next.ms * 1_000_000u64 } else { previous.ms * 1_000_000u64 }
+    win.scene.input_with(mut win.model, ui.Input.Tick { now_ns }, bt_draw_window, bt_on_msg)
+    win.model.dirty = true
+}
+
+priv fn bt_motion_frame_time(clock: BtMotionCapture, now_ns: u64, pass: u64) -> u64 {
+    if clock.enabled { clock.ms * 1_000_000u64 } else { now_ns.saturating_add(pass * 16_000_000u64) }
+}

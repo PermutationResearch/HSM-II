@@ -278,10 +278,8 @@ priv fn begins(desk: str, pane: str, mut out: Vec<Fed>) needs { Machine } {
     let name = std.path.file_name(desk) ?? ""
     let model = match (try kept_of(name)) { .Ok(k) => k.model.clone(), .Err(_) => "" }
     out.push(Fed { kind: "meta", text: title_of(name), id: name.clone(), tool: model, pane: pane.clone() })
-    let all = exchanges(name)
     // What /new forgot is not for those who come later either.
-    let from = std.num.min(std.num.parse_u64(file_text(std.path.join(desk, "forgotten")) ?? "") ?? 0, all.len())
-    for x in all[from..all.len()] {
+    for x in since_new(name) {
         out.push(Fed { kind: "ask", text: clip(x.asked, 20_000), pane: pane.clone() })
         out.push(Fed { kind: "text", text: x.said.clone(), pane: pane.clone() })
         out.push(Fed { kind: "done", pane: pane.clone() })
@@ -548,7 +546,7 @@ pub fn Talk.collab(t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Std
 }
 
 priv fn shared_links(s: Shared, all: bool) -> str {
-    if all && !s.full.is_empty() { "to work along:  ${s.full}\nto look:        ${s.look}\n${DIM}in a browser, or: agent join LINK$OFF\n" } else { "to look:  ${s.look}\n${DIM}in a browser, or: agent join LINK$OFF\n" }
+    if all && !s.full.is_empty() { "to work along:  ${s.full}\nto look:        ${s.look}\n${DIM}in a browser, or: code-agent join LINK$OFF\n" } else { "to look:  ${s.look}\n${DIM}in a browser, or: code-agent join LINK$OFF\n" }
 }
 
 priv fn shared_rows() -> str needs { Machine } {

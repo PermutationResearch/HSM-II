@@ -9,7 +9,12 @@ priv const WAITS: [i64; 3] = [30, 120, 600]
 /// Cleanups and checks that start no model, at once.
 priv const HOUSEKEEPING: u64 = 4
 
+/// Days after which what is finished is put aside, where the server and its
+/// page do not read it over and over.
+priv const RECENT: i64 = 30
+
 priv fn event_file(id: str) -> str needs { Own } { std.path.join(home(), "events/$id.json") }
+priv fn old_file(id: str) -> str needs { Own } { std.path.join(home(), "events/old/$id.json") }
 
 /// Does something while nobody else changes what is kept.
 pub fn alone<R>(f: || -> R from { f } fails E) -> R needs { Own } fails { Refused, E } {
@@ -22,17 +27,65 @@ pub fn alone<R>(f: || -> R from { f } fails E) -> R needs { Own } fails { Refuse
 }
 
 pub fn event_named(id: str) -> Event needs { Own } fails { Refused } {
-    let text = std.sys.Fs.read_text(event_file(sound(id)?)) ?? fail Refused { why: "there is no event ${plain(id)}" }
+    let _ = sound(id)?
+    let text = std.sys.Fs.read_text(event_file(id)) ?? std.sys.Fs.read_text(old_file(id)) ?? fail Refused { why: "there is no event ${plain(id)}" }
     std.json.decode<Event>(text) ?? fail Refused { why: "the record of $id is not understood" }
 }
 
-pub fn events() -> Vec<Event> needs { Own } {
+/// Those of late; `all_events` has every one.
+pub fn events() -> Vec<Event> needs { Own } { kept_in("events") }
+pub fn all_events() -> Vec<Event> needs { Own } {
+    let out = kept_in("events/old")
+    for e in events() { out.push(e.clone()) }
+    out
+}
+priv fn kept_in(folder: str) -> Vec<Event> needs { Own } {
     let out: Vec<Event> = []
-    for n in names_in("events") { let e = try event_named(n); if e is .Ok(v) { out.push(v.clone()) } }
+    for n in names_in(folder) { let e = try event_named(n); if e is .Ok(v) { out.push(v.clone()) } }
     out
 }
 
-pub fn Event.keep(e: Event) needs { Own } fails { Refused } { put(event_file(e.id), std.json.encode(e))? }
+/// Puts aside what ended long ago. Its name stays known, so it is not taken in
+/// again, and it can still be read and tried again.
+pub fn put_aside(s: Settings) -> u64 needs { Own } fails { Refused } {
+    // What counts for the limits of a person stays.
+    let before = now() - std.num.max(RECENT * 86_400, s.hours.to_i64() * 3_600)
+    alone(|| {
+        let n: u64 = 0
+        for id in names_in("events") {
+            let text = std.sys.Fs.read_text(event_file(id)) ?? continue
+            if !finished(text) { continue }
+            let e = std.json.decode<Event>(text) ?? continue
+            if (if e.ended > 0 { e.ended } else { e.made }) >= before { continue }
+            if (try std.sys.Fs.rename(event_file(id), old_file(id))) is .Ok(_) { n += 1 }
+        }
+        n
+    })?
+}
+
+/// Whether the record says that nothing is left to do. A quote inside of what
+/// somebody wrote is escaped, so only the field itself can read like this.
+priv fn finished(text: str) -> bool {
+    for s in ["done", "skipped", "failed", "stopped"] { if text.contains("\"state\":\"$s\"") { return true } }
+    false
+}
+
+/// What waits or runs. The server asks every second and what is finished stays
+/// for good, so that is not decoded.
+pub fn open_events() -> Vec<Event> needs { Own } {
+    let out: Vec<Event> = []
+    for n in names_in("events") {
+        let text = std.sys.Fs.read_text(event_file(n)) ?? continue
+        if finished(text) { continue }
+        out.push(std.json.decode<Event>(text) ?? continue)
+    }
+    out
+}
+
+pub fn Event.keep(e: Event) needs { Own } fails { Refused } {
+    put(event_file(e.id), std.json.encode(e))?
+    let _ = try std.sys.Fs.remove(old_file(e.id))
+}
 
 /// Takes something in, once. False if it was here already.
 pub fn take(s: Settings, given: Event) -> bool needs { Own } fails { Refused } {
@@ -42,7 +95,7 @@ pub fn take(s: Settings, given: Event) -> bool needs { Own } fails { Refused } {
 /// Under the same queue lock as the webhook delivery receipt.
 pub fn take_locked(s: Settings, given: Event) -> bool needs { Own } fails { Refused } {
     let id = sound(given.id)?
-    if std.sys.Fs.exists(event_file(id)) ?? false { return false }
+    if (std.sys.Fs.exists(event_file(id)) ?? false) || (std.sys.Fs.exists(old_file(id)) ?? false) { return false }
     let e = given.clone()
     if s.repo(e.repo) is .Some(repo) { e.forgejo = repo.forgejo.clone() }
     e.made = now()
@@ -154,12 +207,15 @@ pub fn due(all: [Event], s: Settings, at: i64) -> Vec<str> {
 /// were started.
 pub fn pump(s: Settings, me: str) -> u64 needs { Own } fails { Refused } {
     let go = alone(|| {
-        for e in events() {
-            if e.state == "running" && e.lost() { let x = e.clone(); x.run_left = left_by(e); x.sweep(); x.missed("its worker ended without a word"); x.keep()? }
+        let all: Vec<Event> = []
+        for e in open_events() {
+            let x = e.clone()
+            if e.state == "running" && e.lost() { end_left(e.pid, e.group); x.run_left = left_by(e); x.sweep(); x.missed("its worker ended without a word"); x.keep()? }
+            all.push(x)
         }
-        let ids = due(events(), s, now())
+        let ids = due(all, s, now())
         // The smallest slot that nothing running has.
-        let taken = ["${e.slot}" for e in events() if e.state == "running"]
+        let taken = ["${e.slot}" for e in all if e.state == "running"]
         for id in ids {
             let e = event_named(id)?
             let slot: u64 = 0

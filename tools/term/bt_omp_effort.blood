@@ -1,0 +1,320 @@
+namespace bterm
+
+/// Share the picker's seven stops, including the imported spelling aliases.
+priv fn bt_omp_effort_level(name: str) -> u64 {
+    for i in 0u64..BT_EFFORT_LABELS.len() { if BT_EFFORT_LABELS[i] == name { return i } }
+    if name == "persistent" { 4 } else { 0 }
+}
+
+/// The compact picker ring and the composer chip share the same clockwise
+/// arc, starting at twelve o'clock. Default has only its unfilled track.
+priv fn bt_effort_ring(mut c: ui.canvas.Ctx, value: f32, dim: ui.Color, ink: ui.Color, compact: bool) {
+    let at = if compact { 4.5f32 } else { 8.0f32 }
+    let center = bt_mark_pt(at, at)
+    let radius = if compact { 3.6f32 } else { 5.5f32 }
+    c.arc(center, radius, 0.0, 6.2832, bt_mark_pen(dim, 1.0))
+    if value > 0.0 {
+        let weight = if compact { 1.35f32 } else { 2.8f32 }
+        c.arc(center, radius, -1.5708, -1.5708 + value * 6.2832, bt_mark_pen(ink, weight))
+    }
+}
+
+/// Full chips have their own slot after Model. On a narrow card the effort
+/// ring lives inside Model instead, leaving both project controls in reach.
+priv fn bt_effort_slot(home: BtOmp, box: BtOmpLayout) -> f32 {
+    if home.effort.is_empty() || home.compact_effort || home.effort == "persistent" { return 0.0 }
+    let width = bt_bar_text_w(home.effort) + 40.0
+    if box.width - box.pill - width < 210.0 { return 0.0 }
+    width
+}
+
+priv fn bt_effort_chip(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, width: f32) {
+    let enabled = home.cycle_effort && !home.streaming && home.items.is_empty()
+    let dim = ch_tone(pal, 0x9CA3B0, 0x676767)
+    let style = v.style(ui.Style {
+        radius: 10.0, transition: .Curve(ui.motion.LEAD.enter),
+        hover_bg: if enabled { .Some(ch_tone(pal, 0x363640, 0xDADADD)) } else { .None },
+        clip_children: true,
+    })
+    v.row("effort", ui.Box { style, w: .Fixed { pt: width }, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+        if enabled { bt_omp_button(mut v, .Content) }
+        let level = home.effort.clone()
+        v.describe(ch_selection(false), if enabled { "Thinking effort: $level · Shift+Tab" } else { "Thinking effort: $level" })
+        let hot = enabled && v.hover_within(v.scope_id())
+        let ink = if hot { ch_ink(pal) } else { dim }
+        let target = bt_omp_effort_level(level).to_f32() / (BT_EFFORT_LABELS.len() - 1).to_f32()
+        let value = if home.pace == 0 { target } else { std.f32.max(0.0, std.f32.min(1.0, v.spring("fill", target, ui.motion.SETTLE))) }
+        v.canvas("ring", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
+            bt_effort_ring(mut c, value, dim, ink, false)
+        })
+        if width > 24.0 { v.text("level", level, bt_omp_text(mut v, ink, 12.0, ui.FACE_MEDIUM)) }
+    }
+}
+
+priv fn bt_effort_focused(m: BtWinModel, pi: u64) -> bool {
+    m.preferred_motion is .Full && m.is_focused && !m.desk_focused && m.overlay is .None &&
+        ly_active_pane(m.ws) == .Some(m.panes[pi].id)
+}
+
+/// Avoid rebuilding the model list just to schedule the next frame. The
+/// Scope footer follows at most eleven model rows, before Roles and Names.
+priv fn bt_effort_running(m: BtWinModel, pi: u64) -> bool {
+    if !m.panes[pi].omp_frontier.mounted || !bt_effort_focused(m, pi) { return false }
+    let term = m.panes[pi].state.term
+    if !(term.modes.screen is .Alternate) || term.viewport_offset() != 0 || term.selection() is .Some(_) { return false }
+    for row in 2u64..std.num.min(term.size().rows, 14u64) {
+        // Skip option rows by their leading > or - without decoding
+        // their entire model names and descriptions on every frame.
+        let lead = term.cell(row, 0u64).codepoint()
+        if lead == 0x3Eu32 || lead == 0x2Du32 { continue }
+        let line = term.row_text(row)
+        if !line.starts_with("Scope: ") { break }
+        let fields = std.text.splitn(line, "|", 4u64)
+        return fields.len() == 4 && bt_omp_effort_level(fields[2]) > 0
+    }
+    false
+}
+
+/// Port of Tern 1.0.7 flux.wgsl and picker_level.rs. The native Blood
+/// renderer samples the shader on a clipped mesh in local points.
+priv const BT_EFFORT_FRAME_NS: u64 = 33_333_333
+
+priv fn bt_effort_phase(time: ui.Time, animate: bool) -> f32 {
+    if !animate { return 0.0 }
+    (time.ns / BT_EFFORT_FRAME_NS % 1800u64).to_f32() / 30.0
+}
+
+priv fn bt_effort_heat(fraction: f32) -> f32 {
+    std.f32.floor(fraction * 5.0 + 0.5) / 5.0
+}
+
+priv fn bt_flux_smooth(t: f32) -> f32 {
+    let u = std.f32.min(1.0, std.f32.max(0.0, t))
+    u * u * (3.0 - 2.0 * u)
+}
+
+priv fn bt_flux_hash(x: f32, y: f32) -> f32 {
+    let cell = x - 16.0 * std.f32.floor(x / 16.0)
+    let h = std.f32.sin(cell * 127.1 + y * 311.7) * 43758.5453
+    h - std.f32.floor(h)
+}
+
+/// Cache all 16 wrapped columns of the two noise bands once per draw.
+priv fn bt_flux_grid() -> [f32; 160] {
+    let grid: [f32; 160] = [0.0; 160]
+    for i in 0u64..160u64 {
+        grid[i] = bt_flux_hash((i % 16u64).to_f32(), (i / 16u64).to_f32())
+    }
+    grid
+}
+
+priv fn bt_flux_noise(grid: [f32; 160], x: f32, y: f32) -> f32 {
+    let ix = std.f32.floor(x)
+    let iy = std.f32.floor(y)
+    let u = bt_flux_smooth(x - ix)
+    let v = bt_flux_smooth(y - iy)
+    let col = (ix - 16.0 * std.f32.floor(ix / 16.0)).to_u64()
+    let a = iy.to_u64() * 16u64 + col
+    let b = iy.to_u64() * 16u64 + (col + 1u64) % 16u64
+    (grid[a] * (1.0 - u) + grid[b] * u) * (1.0 - v) + (grid[a + 16] * (1.0 - u) + grid[b + 16] * u) * v
+}
+
+priv fn bt_flux_drift(heat: f32, t: f32) -> f32 {
+    (1.0 + std.f32.floor(heat * heat * 14.0)) * 16.0 / 60.0 * t
+}
+
+priv fn bt_flux_sample(grid: [f32; 160], start: [u8; 3], tail: [u8; 3], fill: f32, heat: f32, t: f32, x: f32, y: f32) -> ui.Color {
+    let drift = bt_flux_drift(heat, t)
+    let q = x / 38.0 - drift
+    let n = bt_flux_noise(grid, q, y / 9.0) * 0.65 + bt_flux_noise(grid, 2.0 * q - drift, y / 4.5 + 3.1) * 0.35
+    let energy = 1.0 + (0.05 + 0.2 * heat) * (2.0 * n - 1.0)
+    let ridge = 1.0 - (2.0 * n - 1.0).abs()
+    let wisp = if heat > 0.25 { std.f32.pow(ridge, 30.0 - 20.0 * heat) * bt_flux_smooth((heat - 0.25) / 0.45) * 0.4 } else { 0.0 }
+    let fire = bt_flux_smooth((heat - 0.82) / 0.18) * 0.75
+    let flame = bt_flux_smooth((n + (1.0 - y / 22.0) * 0.35 - 0.2) / 0.7)
+    let front = bt_flux_smooth((x + 22.0 - fill) / 22.0)
+    let cycles = 30.0 + 60.0 * std.f32.floor(heat * 3.0)
+    let pulse = 0.85 + 0.15 * std.f32.sin(t * 6.2831853 * cycles / 60.0)
+    let edge = front * (0.12 + 0.3 * heat) * pulse
+    let u = bt_flux_smooth(x / fill)
+    let rgb: [u8; 3] = [0u8; 3]
+    for i in 0u64..3u64 {
+        let a = start[i].to_f32()
+        let delta = tail[i].to_f32() - a
+        let light = (a + delta * u) * energy * (1.0 - wisp) + 255.0 * wisp
+        let color = light * (1.0 - fire) + (a + delta * flame) * fire
+        rgb[i] = std.f32.min(255.0, color * (1.0 - edge) + 255.0 * edge + 0.5).to_u8()
+    }
+    ui.Color.srgb(rgb[0], rgb[1], rgb[2], 1.0)
+}
+
+/// The second noise octave spans 19 by 4.5 points. Sample the narrow
+/// filaments more densely than the cool gradient, keeping only one strip.
+priv fn bt_flux_columns(fill: f32, heat: f32) -> u64 {
+    let pitch = if heat > 0.25 { 2.0f32 } else { 4.0f32 }
+    (fill / pitch).to_u64() + 1u64
+}
+
+priv fn bt_flux_mesh(mut v: ui.View<BtMsg>, fill: f32, heat: f32, t: f32, accent: u32, tail: u32) {
+    if v.is_probe || fill <= 22.0 || heat <= 0.0 { return }
+    let grid = bt_flux_grid()
+    let start = ui.rgb_bytes(accent)
+    let end = ui.rgb_bytes(tail)
+    let flags = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    let count = bt_flux_columns(fill, heat)
+    let last: [ui.Color; 23] = [ui.Color.clear(); 23]
+    let xs: [f32; 23] = [0.0; 23]
+    for i in 0u64..(count + 1u64) {
+        let prev = ui.Color.clear()
+        let px = 0.0f32
+        let py = 0.0f32
+        for j in 0u64..23u64 {
+            let y = j.to_f32()
+            let inset = 11.0 - std.f32.sqrt(y * (22.0 - y))
+            let x = std.f32.max(inset, std.f32.min(fill - inset, fill * i.to_f32() / count.to_f32()))
+            let ink = bt_flux_sample(grid, start, end, fill, heat, t, x, y)
+            if i > 0 && j > 0 {
+                if x > xs[j] {
+                    v.tri(ui.engine.tri_inst(px, py, x, y, xs[j], y, prev, ink, last[j], 1.0, ui.engine.NO_CLIP, flags))
+                }
+                if xs[j - 1] > px {
+                    v.tri(ui.engine.tri_inst(px, py, xs[j - 1], py, x, y, prev, last[j - 1], ink, 1.0, ui.engine.NO_CLIP, flags))
+                }
+            }
+            px = xs[j]
+            py = y
+            prev = last[j]
+            xs[j] = x
+            last[j] = ink
+        }
+    }
+}
+
+/// At the fire rung the shader puts occasional twinkling sparks on a
+/// seven-point lattice. Draw them independently of mesh resolution.
+priv fn bt_flux_sparks(mut c: ui.canvas.Ctx, fill: f32, t: f32) {
+    let scroll = bt_flux_drift(1.0, t) * 6.0
+    let base = std.f32.floor(-scroll)
+    for row in 0u64..3u64 {
+        for col in 0u64..((fill / 7.0).to_u64() + 2u64) {
+            let cell = base + col.to_f32()
+            let h = bt_flux_hash(cell + 41.0, row.to_f32() + 17.0)
+            if h < 0.85 { continue }
+            let x = (cell + scroll + 0.5) * 7.0
+            let y = row.to_f32() * 7.0 + 3.5
+            let twinkle = 0.5 + 0.5 * std.f32.sin((t * 2.5 + h) * 6.2831853)
+            let pen = bt_mark_pen(ui.Color.from_rgb(0xFFF0BE, twinkle), 2.0)
+            c.line(bt_mark_pt(x, y), bt_mark_pt(x + 0.05, y), pen)
+        }
+    }
+}
+
+/// A Gaussian shadow sampled out to three sigma, in quarter-sigma
+/// intervals. Nested round strokes accumulate toward the capsule edge.
+/// The half kernel covers the part of the blur outside the solid fill.
+priv const BT_EFFORT_BLUR: [f32; 12] = [
+    0.198441, 0.186418, 0.164513, 0.136386, 0.106218, 0.077711,
+    0.053410, 0.034484, 0.020916, 0.011917, 0.006379, 0.003208,
+]
+
+priv fn bt_effort_shadow(mut c: ui.canvas.Ctx, fill: f32, tint: u32, blur: f32, spread: f32, opacity: f32) {
+    for i in 0u64..BT_EFFORT_BLUR.len() {
+        // The canvas blends in linear light. Scale the CSS shadow
+        // opacity to the native edge intensity measured on Cosmos.
+        let alpha = 0.19 * opacity * BT_EFFORT_BLUR[i]
+        let extent = spread + blur * (i.to_f32() + 0.5) / 8.0
+        let pen = bt_mark_pen(ui.Color.from_rgb(tint, alpha), 22.0 + 2.0 * extent)
+        c.line(bt_mark_pt(11.0, 11.0), bt_mark_pt(fill - 11.0, 11.0), pen)
+    }
+}
+
+/// The CSS inset shadow belongs above the animated paint. Follow the
+/// two rounded shoulders instead of ending the highlight on a square.
+priv fn bt_effort_rim(mut c: ui.canvas.Ctx, fill: f32) {
+    if fill < 22.0 { return }
+    let pen = bt_mark_pen(ui.Color.from_rgb(0xFFFFFF, 0.10), 0.92)
+    let left = bt_mark_pt(11.0, 11.0)
+    let right = bt_mark_pt(fill - 11.0, 11.0)
+    c.arc(left, 10.54, -2.75, -1.5708, pen)
+    if fill > 22.0 { c.line(bt_mark_pt(11.0, 0.46), bt_mark_pt(fill - 11.0, 0.46), pen) }
+    c.arc(right, 10.54, -1.5708, -0.39, pen)
+}
+
+priv fn bt_effort_halo(mut c: ui.canvas.Ctx, fill: f32, heat: f32, t: f32) {
+    if fill <= 22.0 || heat < 0.6 { return }
+    let top = heat > 0.9
+    let period = if top { 320u64 } else if heat > 0.7 { 1400u64 } else { 2400u64 }
+    let ms = (t * 1000.0).to_u64() % (period * 2u64)
+    let at = if ms < period { ms } else { 2u64 * period - ms }
+    let strength = if top { 0.7 + 0.15 * (at / 160u64).to_f32() } else { 0.45 + 0.55 * bt_rail_ease(at, period) }
+    if top {
+        bt_effort_shadow(mut c, fill, 0xFFA03C, 18.0, 2.0, 0.65 * strength)
+        bt_effort_shadow(mut c, fill, 0xF0441A, 6.0, 0.0, 0.80 * strength)
+    } else if heat > 0.7 {
+        bt_effort_shadow(mut c, fill, 0xE8418F, 14.0, 1.0, 0.55 * strength)
+    } else {
+        bt_effort_shadow(mut c, fill, 0x9268F7, 10.0, 0.0, 0.45 * strength)
+    }
+}
+
+priv fn bt_effort_stop(w: f32, i: u64) -> f32 {
+    w * i.to_f32() / (BT_EFFORT_LABELS.len() - 1).to_f32() - 11.0
+}
+
+priv fn bt_omp_effort_marks(mut c: ui.canvas.Ctx, w: f32, fill: f32, dim: ui.Color) {
+    for i in 1u64..BT_EFFORT_LABELS.len() {
+        let x = bt_effort_stop(w, i)
+        if ((x + 11.0) / w - 0.5).abs() < 0.12 { continue }
+        let tick = bt_mark_pen(if x <= fill { ui.Color.from_rgb(0xFFFFFF, 0.36) } else { dim }, 2.76)
+        c.line(bt_mark_pt(x, 16.94), bt_mark_pt(x + 0.05, 16.94), tick)
+    }
+}
+
+priv fn bt_omp_effort(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, fraction: f32, level: str, model: str, animate: bool) {
+    let target = std.f32.max(22.0, w * fraction)
+    let fill = std.f32.min(w, std.f32.max(0.0, v.spring("amount", target, ui.motion.SETTLE)))
+    let heat = bt_effort_heat(fraction)
+    let (accent, tail) = if heat == 0.0 { (0x535360u32, 0xA8A5BAu32) } else if heat < 0.3 { (0x6692E4u32, 0x4FA8C2u32) } else if heat < 0.5 { (0x8051C7u32, 0x937AFDu32) } else if heat < 0.7 { bt_effort_colors("high", pal.is_dark) } else if heat < 0.9 { (0xA26EE8u32, 0xDA63BDu32) } else { bt_effort_colors(level, pal.is_dark) }
+    let dim = ch_tone(pal, 0x89869D, 0x777486)
+    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(ch_tone(pal, 0x1B1B24, 0xE8E8ED)), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x282835, 0xDADAE4)), border: .Some(ch_tone(pal, 0x26262F, 0xD9D9DF)), border_w: 1.0 })
+    v.stack("effort", ui.Box { style: track, w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 } }) { mut v =>
+        bt_omp_button(mut v, .Effort)
+        v.describe(ch_selection(false), "Reasoning effort · $level")
+        let t = bt_effort_phase(ui.Time.from_ns(v.now_ns), animate)
+        if fill > 0.0 {
+            if fill > 22.0 && heat >= 0.6 {
+                v.canvas("halo", ui.Size { w, h: 22.0 }, |mut c, _| {
+                    bt_effort_halo(mut c, fill, heat, t)
+                })
+            }
+            let paint = v.style(ui.Style {
+                corners: .Capsule, clip_children: true,
+                gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(accent, 1.0), to: ui.Color.from_rgb(tail, 1.0), vertical: false, rim_alpha: 0.0 }),
+            })
+            v.stack("progress", ui.Box { style: paint, w: .Fixed { pt: fill }, h: .Fill }) { mut v =>
+                bt_flux_mesh(mut v, fill, heat, t, accent, tail)
+                v.canvas("rim", ui.Size { w: fill, h: 22.0 }, |mut c, _| { bt_effort_rim(mut c, fill) })
+                if heat > 0.82 {
+                    v.canvas("sparks", ui.Size { w: fill, h: 22.0 }, |mut c, _| { bt_flux_sparks(mut c, fill, t) })
+                }
+            }
+        }
+        v.canvas("marks", ui.Size { w, h: 22.0 }, |mut c, _| { bt_omp_effort_marks(mut c, w, target, dim) })
+        let show_model = !model.is_empty() && w > bt_bar_text_w(level) + 69.0
+        let model_w = if show_model { v.measure_text("· $model", bt_omp_font(10.25, ui.FACE_REGULAR)) + 5.0 } else { 0.0 }
+        let label_w = std.f32.min(w - 32.0, v.measure_text(level, bt_omp_font(10.5, ui.FACE_MONO)) + model_w + 26.0)
+        let bubble = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(0x0C0B13, if pal.is_dark { 0.42 } else { 0.75 })), border: .Some(ui.Color.from_rgb(0xFFFFFF, 0.21)), border_w: 0.75, clip_children: true })
+        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.row("value", ui.Box { style: bubble, w: .Fixed { pt: label_w }, h: .Fixed { pt: 16.5 }, pad: ui.Insets.xy(6.0, 0.0), align: .Center, gap: 5.0 }) { mut v =>
+                let white = ui.Color.from_rgb(0xFFFFFF, 1.0)
+                v.canvas("ring", ui.Size { w: 9.0, h: 9.0 }, |mut c, _| {
+                    bt_effort_ring(mut c, fraction, white.scale_alpha(0.36), white, true)
+                })
+                v.text("level", level, ch_text_style(mut v, white, 10.5, ui.FACE_MONO))
+                if show_model {
+                    v.text_box("model", "· $model", .Fill, .Hug, bt_omp_text(mut v, ui.Color.from_rgb(0xE2DFEC, 0.81), 10.25, ui.FACE_REGULAR))
+                }
+            }
+        }
+    }
+}

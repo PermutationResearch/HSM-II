@@ -5,7 +5,11 @@ namespace bterm
 /// Resolve the current rectangle only for this second route, so both paths
 /// use the same scrolled rows, split bounds and native action exactly once.
 @derive(Copy, Eq)
-priv enum BtOmpLayer { Content, Fold, Picker, Effort, Review }
+priv enum BtOmpLayer { Content, Fold, ToolFile, Picker, Effort, Review }
+
+priv fn bt_omp_expansion(open: bool) -> u8 {
+    if open { ui.EXPANDED } else { 0u8 }
+}
 
 priv fn bt_omp_button(mut v: ui.View<BtMsg>, layer: BtOmpLayer) {
     let id = v.scope_id()
@@ -15,7 +19,7 @@ priv fn bt_omp_button(mut v: ui.View<BtMsg>, layer: BtOmpLayer) {
 priv fn bt_omp_layer_active(layer: BtOmpLayer, picker: bool, review: bool) -> bool {
     if picker { return layer is .Picker || layer is .Effort }
     if review { return layer is .Review }
-    layer is .Content || layer is .Fold
+    layer is .Content || layer is .Fold || layer is .ToolFile
 }
 
 priv fn bt_omp_activate(mut app: BtApp, win_id: u64, id: ui.Id, layer: BtOmpLayer, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log, look.Disk } {
@@ -24,12 +28,14 @@ priv fn bt_omp_activate(mut app: BtApp, win_id: u64, id: ui.Id, layer: BtOmpLaye
     let hit = app.wins[wi].scene.rect_of(id) ?? return
     if hit.w <= 0.0 || hit.h <= 0.0 { return }
     // A tool title may itself be a file link. Activate the disclosure end.
-    let x = hit.x + if layer is .Fold && hit.w > 44.0 { hit.w - 24.0 } else { hit.w * 0.5 }
+    let x = hit.x + if layer is .ToolFile { std.f32.min(4.0, hit.w * 0.5) }
+        else if layer is .Fold && hit.w > 76.0 { hit.w - 38.0 } else { hit.w * 0.5 }
     let y = hit.y + hit.h * 0.5
     let bounds = bt_ws_bounds(app.wins[wi].model)
     let layout = ly_compute_rects(app.wins[wi].model.ws, bounds, bt_gap(app.wins[wi].model.cfg))
     let at = bt_hit_pane(layout.panes.view_of(), x, y) ?? return
     let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) ?? return
+    if layer is .ToolFile && app.wins[wi].model.panes[pi].is_remote { return }
     let live = bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) ?? return
     let review = !app.wins[wi].model.panes[pi].omp_review.pages.is_empty()
     if !bt_omp_layer_active(layer, live is .Picker(_), review) { return }
@@ -42,10 +48,14 @@ priv fn bt_omp_activate(mut app: BtApp, win_id: u64, id: ui.Id, layer: BtOmpLaye
         return
     }
     let _ = bt_bar_press(mut app, win_id, at, x, y, mux, now_ns)
+    // Accessibility activation has no pointer release.
+    app.wins[wi].model.panes[pi].draft_selection = BtDraftSelection {}
 }
 
 priv fn bt_omp_model_key(chord: BtChord) -> bool {
-    chord.ctrl && chord.shift && !chord.alt && !chord.super_key && chord.key == 109i32
+    if chord.super_key { return false }
+    if chord.alt { return !chord.ctrl && !chord.shift && chord.key == 112i32 }
+    chord.ctrl && chord.shift && chord.key == 109i32
 }
 
 /// Option+P on a Mac can produce π. Offer a non-text shortcut too, after

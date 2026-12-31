@@ -6,49 +6,19 @@ priv struct Cli { priv command: Command }
 
 @derive(cli.Command)
 priv enum Command {
-    /// Do one task in a private checkout, and leave a diff to review.
-    Run {
-        @cli.Command(positional: true, help: "What to do")
-        task: str,
-        @cli.Command(help: "A command that succeeds when the task is done")
-        check: str,
-        @cli.Command(help: "The folder to work on")
+    /// Inspect project launch inputs without starting a model, extension or MCP.
+    Project {
         dir: str = ".",
-        @cli.Command(help: "Start from this Git revision, not the files as they are")
-        rev: str = "",
-        @cli.Command(help: "Stop at this many dollars. Only Claude and omp say what it costs")
-        budget: f64 = 2.0,
-        minutes: u64 = 30,
-        @cli.Command(help: "What commands may reach: none, local (this computer) or all")
-        network: str = "none",
-        @cli.Command(help: "claude, codex, omp, local or acp:NAME")
-        engine: str = "claude",
-        model: str = "",
-        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
-        url: str = "http://127.0.0.1:11434/v1",
-        @cli.Command(help: "Run the check on Linux at E2B, with these `e2b run` options, such as '--send .'")
-        e2b: str = "",
-        @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
-        second: str = "",
-        @cli.Command(help: "Let the model ask up to this many others at once, which only look. A quarter of the budget is theirs")
-        helpers: u64 = 0,
-        @cli.Command(help: "A file with the MCP servers to offer. They run without our limits")
-        mcp: str = "",
-        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
-        think: str = "",
-        @cli.Command(help: "Take this folder along though Git ignores it, such as target. May be repeated")
-        with: Vec<str> = [],
-        @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
-        prepare: str = "",
-        @cli.Command(help: "Run this before each check; what it changes, as a formatter does, is part of the change")
-        tidy: str = "",
-        @cli.Command(short: "e", help: "A TypeScript or JavaScript extension to load. May be repeated")
-        extension: Vec<str> = [],
-        @cli.Command(help: "A flag of an extension, as NAME or NAME=VALUE. May be repeated")
-        flag: Vec<str> = [],
-        @cli.Command(help: "Go on when an extension does not load, without what it guards")
-        allow_unloaded: bool = false,
+        @cli.Command(help: "Also show the next Flywheel issue without claiming it")
+        next: bool,
     },
+    /// Read a local blood-knowledge page for this workspace, without launching chat.
+    Knowledge {
+        @cli.Command(positional: true, help: "Page route or / for the index")
+        route: str = "/",
+    },
+    /// Do one task in a private checkout, and leave a diff to review.
+    Run(RunOptions),
     /// Go on with a run that stopped, in the same checkout.
     Resume {
         @cli.Command(positional: true, help: "The run's name, as in `checkout ls`")
@@ -265,7 +235,7 @@ priv enum Command {
         @cli.Command(short: "l", help: "The same as --scope project")
         local: bool = false,
     },
-    /// Your chats: list, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, record, play.
+    /// Your chats: list, owners, daemon, snapshot, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, record, play.
     Sessions {
         @cli.Command(positional: true)
         what: str = "list",
@@ -615,7 +585,7 @@ priv enum Command {
     Stats {
         days: u64 = 30,
         json: bool = false,
-        @cli.Arg(help: "Show it as a page with charts, on --bind")
+        @cli.Command(help: "Show it as a page with charts, on --bind")
         serve: bool = false,
         bind: str = "127.0.0.1:3847",
         @cli.Command(short: "p", help: "Serve the page on this port")
@@ -630,27 +600,27 @@ priv enum Command {
         @cli.Command(positional: true, help: "Such as anthropic/claude-haiku-5-5 or ollama/qwen3")
         models: Vec<str>,
         prompt: str = "",
-        @cli.Arg(help: "How often; if not said 10 for chat, 5 for prefill and generation, 3 of each for mix")
+        @cli.Command(help: "How often; if not said 10 for chat, 5 for prefill and generation, 3 of each for mix")
         times: u64 = 0,
-        @cli.Arg(help: "chat, prefill (a long new text to read), generation (a long answer) or mix")
+        @cli.Command(help: "chat, prefill (a long new text to read), generation (a long answer) or mix")
         profile: str = "chat",
-        @cli.Arg(help: "How many requests at once")
+        @cli.Command(help: "How many requests at once")
         par: u64 = 4,
-        @cli.Arg(help: "Alone, --par at once, and reading")
+        @cli.Command(help: "Alone, --par at once, and reading")
         detailed: bool = false,
-        @cli.Arg(help: "Ask twice with the same long beginning")
+        @cli.Command(help: "Ask twice with the same long beginning")
         cache: bool = false,
-        @cli.Arg(help: "How long the text of prefill and cache is, in bytes")
+        @cli.Command(help: "How long the text of prefill and cache is, in bytes")
         bytes: u64 = 32768,
-        @cli.Arg(help: "A file to take as the beginning for --cache")
+        @cli.Command(help: "A file to take as the beginning for --cache")
         prefix: str = "",
         max_tokens: u64 = 0,
         service_tier: str = "",
-        @cli.Arg(help: "Which of several keys, from 1, as `token PROVIDER --list` shows them")
+        @cli.Command(help: "Which of several keys, from 1, as `token PROVIDER --list` shows them")
         account: u64 = 0,
-        @cli.Arg(help: "How many cold and warm pairs for --cache")
+        @cli.Command(help: "How many cold and warm pairs for --cache")
         cache_pairs: u64 = 0,
-        @cli.Arg(help: "How many of those pairs at once")
+        @cli.Command(help: "How many of those pairs at once")
         cache_concurrency: u64 = 1,
         json: bool = false,
         url: str = "http://127.0.0.1:11434/v1",
@@ -660,13 +630,13 @@ priv enum Command {
         @cli.Command(positional: true)
         models: Vec<str>,
         turns: u64 = 24,
-        @cli.Arg(help: "Letters in the row: even, 8 to 26")
+        @cli.Command(help: "Letters in the row: even, 8 to 26")
         length: u64 = 24,
-        @cli.Arg(help: "The longest cat's sound")
+        @cli.Command(help: "The longest cat's sound")
         nya_max: u64 = 8,
         seed: u64 = 1,
         max_tokens: u64 = 0,
-        @cli.Arg(help: "How many models at once")
+        @cli.Command(help: "How many models at once")
         par: u64 = 4,
         json: bool = false,
         url: str = "http://127.0.0.1:11434/v1",
@@ -677,11 +647,11 @@ priv enum Command {
         models: Vec<str>,
         start: u64 = 8,
         max: u64 = 6000,
-        @cli.Arg(help: "Steps between the last list that went well and the first that did not")
+        @cli.Command(help: "Steps between the last list that went well and the first that did not")
         refine: u64 = 2,
         seed: u64 = 1,
         max_tokens: u64 = 0,
-        @cli.Arg(help: "How many models at once")
+        @cli.Command(help: "How many models at once")
         par: u64 = 4,
         json: bool = false,
         url: str = "http://127.0.0.1:11434/v1",
@@ -690,9 +660,9 @@ priv enum Command {
     SizeBench {
         @cli.Command(positional: true)
         models: Vec<str>,
-        @cli.Arg(help: "Questions of each kind, facts and books: 6 to 96")
+        @cli.Command(help: "Questions of each kind, facts and books: 6 to 96")
         probes: u64 = 96,
-        @cli.Arg(help: "Models at once; 0 all")
+        @cli.Command(help: "Models at once; 0 all")
         par: u64 = 0,
         json: bool = false,
         url: str = "http://127.0.0.1:11434/v1",
@@ -1026,10 +996,9 @@ priv fn few(n: u64) -> u64 fails { Failed } {
 
 priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     match c.command {
-        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp, think, with, prepare, tidy, extension, flag, allow_unloaded } => {
-            if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
-            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: outer_or(engine, url), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), extensions: extension.clone(), flags: flag.clone(), allow_unloaded, me: me.clone() })?
-        },
+        .Knowledge { route } => { std.sys.Stdio.write_out(knowledge_report(".", route)?)?; 0 },
+        .Project { dir, next } => { std.sys.Stdio.write_out("${project_report(dir, next)?}\n")?; 0 },
+        .Run(options) => run_job(options.job(me)?)?,
         .Resume { name, budget, minutes, engine, model, url, say, think, allow_unloaded } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
             resume_job(name, other, model, outer_or(engine, url), Limits { budget, minutes }, me, say, think, allow_unloaded)?

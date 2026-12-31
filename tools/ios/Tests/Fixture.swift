@@ -2,6 +2,21 @@ import Foundation
 
 struct Fixture {
   static func main() async throws {
+    let chatFrame = "blood-chat/1\n" + #"[["user","Hello 🐈"],["reply","line one\nYou  still the reply"],["tool","Edit  running"],["error","offline"]]"#
+    let transcript = ChatTranscript(chatFrame)
+    precondition(transcript?.messages.map(\.role) == [.user, .reply, .tool, .error])
+    precondition(transcript?.messages[1].text == "line one\nYou  still the reply")
+    precondition(ChatTranscript("omp\r\nYou  terminal output") == nil)
+    precondition(ChatTranscript("blood-chat/1\n[]")?.messages.isEmpty == true)
+    precondition(ChatTranscript("blood-chat/1\n[[\"system\",\"invalid\"]]") == nil)
+    precondition(ChatTranscript("blood-chat/1\n[[\"user\"]]") == nil)
+    var drafts = SessionDrafts()
+    drafts["one"] = "private\ntext"
+    drafts["two"] = "other"
+    drafts.acknowledge("stale", for: "one")
+    precondition(drafts["one"] == "private\ntext")
+    drafts.acknowledge("private text", for: "one")
+    precondition(drafts["one"].isEmpty && drafts["two"] == "other")
     let key = String(repeating: "ab", count: 32)
     let local = "http://10.0.0.5:8477"
     let pairing = Pairing("\(local)/#\(key):example.cast")

@@ -65,26 +65,48 @@ pub fn zfs_release(path: str) needs { Disk } fails { Refused } {
 /// two ends of a pair have the same name. `rcopy` shares no storage; the others
 /// share it where the disk can.
 pub fn clone_with(how: str, pairs: Vec<(str, str)>) needs { Disk } fails { Refused } {
-    let plain = how == "rcopy"
+    // On a small project, copying many short files in a single process
+    // costs less than one clonefile per path. Bound the bytes copied, and
+    // retain APFS clones for large files or sparse directory layouts.
+    let batch = how == "auto" && !std.os.linux()
+    let plain = how == "rcopy" || batch
+    let bytes: u64 = 0
     if how.is_empty() || !std.os.linux() && !plain { clone_all(pairs)?; return }
     let folders: Vec<str> = []
     let held: Vec<Vec<str>> = []
     let at: Map<str, u64> = Map.new()
     for p in pairs {
+        if batch {
+            let st = try std.sys.Fs.lstat(p.0)
+            if st is .Ok(info) { bytes += info.len } else { clone_all(pairs)?; return }
+        }
         let folder = std.path.parent(p.1) ?? "."
         if !at.contains(folder) { at.insert(folder.clone(), folders.len()); folders.push(folder.clone()); held.push([]) }
         let k = at.get(folder) ?? 0
         held[k].push(p.0.clone())
     }
+    if batch && (bytes > 16_777_216 || pairs.len() < 8 * folders.len()) { clone_all(pairs)?; return }
     for n in 0..folders.len() {
         let folder = folders[n].clone()
         let files = held[n].clone()
-        for k in 0..(files.len() + 499) / 500 {
-            let words: Vec<str> = ["/bin/cp", "-P", "-p"]
-            if std.os.linux() { words.push(if plain { "--reflink=never" } else { "--reflink=auto" }) }
-            for f in files[k * 500..std.num.min(files.len(), k * 500 + 500)] { words.push(f.clone()) }
-            words.push(folder.clone())
-            if said(words) is .None { fail Refused { why: "cannot copy into $folder" } }
+        // Split a dense directory across up to four cp processes.
+        // The inputs are disjoint and each command preserves file metadata.
+        let width = if batch && files.len() >= 128 { std.num.min(500, (files.len() + 3) / 4) } else { 500 }
+        let jobs: Vec<std.sys.Command> = []
+        for k in 0..(files.len() + width - 1) / width {
+            let cmd = std.sys.command("/bin/cp")
+            std.sys.arg(mut cmd, "-P")
+            std.sys.arg(mut cmd, "-p")
+            if std.os.linux() { std.sys.arg(mut cmd, if plain { "--reflink=never" } else { "--reflink=auto" }) }
+            for f in files[k * width..std.num.min(files.len(), k * width + width)] { std.sys.arg(mut cmd, f.clone()) }
+            std.sys.arg(mut cmd, folder.clone())
+            cmd.stderr = .Capture
+            jobs.push(cmd)
+        }
+        let results = try std.sys.run_batch(jobs, if batch { 4 } else { 1 })
+        let .Ok(done) = results else { fail Refused { why: "cannot start cp for $folder" } }
+        for result in done {
+            if !(result.status is .Code(code) && code == 0) { fail Refused { why: "cannot copy into $folder: ${std.text.trim(result.stderr)}" } }
         }
     }
 }

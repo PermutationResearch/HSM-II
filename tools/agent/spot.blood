@@ -126,7 +126,7 @@ pub fn spot_run(a: SpotAsked) -> u8 needs { Machine, std.sys.Stdio } fails { Fai
     let label = if a.name.is_empty() { label0.clone() } else { a.name.clone() }
     let lines = spot_items(text)
     let key = spot_key()?
-    if key.is_empty() { fail Failed { why: "no `stencil` key here: `agent key add stencil`, or STENCIL_API_KEY" } }
+    if key.is_empty() { fail Failed { why: "no `stencil` key here: `code-agent key add stencil`, or STENCIL_API_KEY" } }
     let url = spot_url(set)
     if !on_this_mac(url) && !url.starts_with("https://") { fail Failed { why: "$url is not https, so a key would travel in the open" } }
     let query = std.text.trim(a.query)

@@ -65,6 +65,15 @@ priv fn size_from(text: str) -> [u8; 4] fails { Failed } {
     [(rows & 255u64).to_u8(), (rows >> 8u64).to_u8(), (cols & 255u64).to_u8(), (cols >> 8u64).to_u8()]
 }
 
+/// A program that is not there would seem to have started and ended at once.
+priv fn can_run(program: str) -> bool needs { Keep } {
+    if program.contains("/") { return std.sys.Fs.exists(program) ?? false }
+    for dir in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        if !dir.is_empty() && (std.sys.Fs.exists(std.path.join(dir, program)) ?? false) { return true }
+    }
+    false
+}
+
 pub fn script(verb: str, name: str, more: [str], me: str) -> u8 needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     match verb {
         "start" => {
@@ -73,6 +82,7 @@ pub fn script(verb: str, name: str, more: [str], me: str) -> u8 needs { Keep, st
             if more.len() > 1 && more[0] == "--size" { size = size_from(more[1])?; at = 2 }
             let words = after_dashes(more[at..more.len()])?
             if words.is_empty() { fail Failed { why: "say what to start: keep start $name -- PROGRAM" } }
+            if !can_run(words[0]) { fail Failed { why: "there is no program ${words[0]}" } }
             if call(socket_of(name)?) is .Ok(there) { leave(there); fail Failed { why: "$name runs already" } }
             leave(reach(name, words, me, "")?)
             let _ = ask_one(name, START, size[0..4], HEARD)?

@@ -1,0 +1,83 @@
+namespace vt
+
+/// A new desktop needs one committed frame, including history that the
+/// producer already sent as earlier deltas. Never write this to scrollback.
+pub fn TermSink.omp_reattach(sink: TermSink) -> str {
+    for doc in sink.tsp.docs {
+        if doc.id != "omp.editor" || doc.closed || doc.listen || doc.mode != "inline" || doc.focus != "input" || doc.seq == 0 { continue }
+        let at = tsp_index(doc.items.view_of(), "input") ?? return ""
+        let item = doc.items[at]
+        let props = (item.editor_props ?? return "").encode()
+        let events = std.json.encode(item.transcript)
+        let prior = doc.seq - 1u64
+        let out = "\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false,\"resume\":$prior}\x1b\\"
+        // Seed the transcript before applying the actual last (possibly partial) update.
+        let seed = "{\"chat\":true,\"events\":$events}"
+        let field = "{\"id\":\"input\",\"k\":\"editor\",\"p\":$seed}"
+        let add = "[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[$field]}]"
+        let body = "{\"sf\":\"omp.editor\",\"s\":${doc.seq},\"ops\":[$add,[\"set\",\"input\",$props],[\"focus\",\"input\"]]}"
+        let start = 0u64
+        while start < body.len() {
+            let end = std.num.min(start + 60_000u64, body.len())
+            while !std.text.is_char_boundary(body, end) { end -= 1 }
+            let more = if end < body.len() { "m=1;" } else { "" }
+            out.push("\x1b_tsp;f;c=resume;$more")
+            out.push(body[start..end])
+            out.push("\x1b\\")
+            start = end
+        }
+        return out
+    }
+    ""
+}
+
+/// Phone clients render a VT screen. Project submitted messages and tool
+/// status only. Never forward editor props, drafts, images or terminal controls.
+pub fn TermSink.omp_mobile(sink: TermSink, structured: bool) -> Option<str> {
+    for doc in sink.tsp.docs {
+        if doc.id != "omp.editor" || doc.closed || doc.listen || doc.mode != "inline" || doc.focus != "input" { continue }
+        let at = tsp_index(doc.items.view_of(), "input") ?? return .None
+        let entries = doc.items[at].transcript
+        let rows: Vec<str> = []
+        let bytes = 0u64
+        let n = entries.len()
+        while n > 0 && bytes < 32_768u64 {
+            n -= 1
+            let e = entries[n]
+            // Each row is an independent string pair. A newline or "You"
+            // inside a reply cannot promote part of it to another message.
+            let text = if structured {
+                match e.kind {
+                    "user" | "reply" | "error" => e.text.clone(),
+                    "tool" => "${e.title}  ${e.state}",
+                    _ => continue,
+                }
+            } else { match e.kind {
+                "user" => "You  ${e.text}",
+                "reply" => "omp  ${e.text}",
+                "tool" => "${e.title}  ${e.state}",
+                "error" => "Error  ${e.text}",
+                _ => continue,
+            } }
+            let line = ""
+            for c: u32 in std.text.chars(text) {
+                if c == 10 { line.push(if structured { "\n" } else { "\r\n" }) }
+                else if c >= 32 && (c < 127 || c > 159) { let _ = line.push_scalar(c) }
+                if line.len() >= 32_768u64 { line.push("…"); break }
+            }
+            if structured { let fields: Vec<str> = [e.kind.clone(), line.clone()]; line = std.json.encode(fields) }
+            bytes += line.len() + 2
+            rows.push(line)
+        }
+        if structured {
+            let ordered: Vec<str> = []
+            while !rows.is_empty() { ordered.push(rows.pop() ?? break) }
+            return .Some("blood-chat/1\n[${std.text.join(ordered, ",")}]")
+        }
+        let out = "omp"
+        while !rows.is_empty() { out.push("\r\n"); out.push(rows.pop() ?? break) }
+        return .Some(out)
+    }
+    .None
+}
+

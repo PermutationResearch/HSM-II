@@ -49,12 +49,14 @@ test("only the owner or a listed maintainer has a wish built", async (t) => {
   const e = await done(l, s, "issue_comment", commented(50, 7, "/agent go", who("mai", "NONE")));
   assert.equal(e.state, "done", e.why);
   assert.equal(built(l), 1);
+  for (const { env } of l.envs()) assert.equal(env.AGENT_PROJECT_MODE, "isolated");
   // The change that is there now may be steered by the reviewer program.
   l.answers(change);
   const by = who("botty[bot]", "NONE", "Bot");
   const more = await done(l, s, "issue_comment", commented(51, 7, "Rename it.", by));
   assert.equal(more.why, "changed what was asked");
   assert.equal(l.agent().at(-1)[0], "resume");
+  assert.equal(l.envs().at(-1).env.AGENT_PROJECT_MODE, "isolated");
 });
 
 test("the owner's order builds a wish, and chooses how hard to think", async (t) => {
@@ -64,6 +66,7 @@ test("the owner's order builds a wish, and chooses how hard to think", async (t)
   const s = await serve(t, l);
   await done(l, s, "issue_comment", commented(1, 7, "/agent go\n/thinking hi", OWNER));
   assert.equal(built(l), 1);
+  for (const { env } of l.envs()) assert.equal(env.AGENT_PROJECT_MODE, "isolated");
   for (const call of l.agent()) assert.equal(call[call.indexOf("--think") + 1], "high", `${call}`);
   assert.ok(schema(l.agent()[0]).properties.do.enum.includes("change"));
   l.answers({ do: "nothing", answer: "" });
@@ -255,4 +258,64 @@ test("the rules of the owner and the network go to the run", (t) => {
   assert.match(ask[1], /The rules of this project for it:\n\nNever touch the logo\./);
   assert.equal(work[work.indexOf("--network") + 1], "all");
   assert.ok(readFileSync(join(l.root, "home/config.json"), "utf8").includes("logo"));
+});
+
+test("project execution inputs are refused before making a review checkout", async (t) => {
+  const l = lab(t);
+  const s = await serve(t, l);
+  const paths = [
+    ".omp/extensions/a.js",
+    ".omp/tools/b.js",
+    ".mcp.json",
+    ".o2/ovnfs.yml",
+    ".codex/config.toml",
+    "dap.yaml",
+  ];
+  const a = pull(l, 41, () => {
+    for (const path of paths) file(l, path, "{}\n");
+  });
+  l.world({ pulls: { 41: a.at_github } });
+  const e = await done(l, s, "pull_request", a.delivery("ready_for_review"));
+  assert.match(e.why, /^refused:/);
+  for (const path of paths) assert.ok(e.why.includes(path), e.why);
+  assert.deepEqual([l.agent(), l.sent()], [[], []]);
+});
+
+test("project inspection uses the watched clone without passing forge or provider credentials", (t) => {
+  const l = lab(t);
+  const inspect = join(l.bin, "fixture-inspector");
+  writeFileSync(
+    inspect,
+    `#!${process.execPath}
+const env = process.env;
+console.log(JSON.stringify({
+  args: process.argv.slice(2),
+  mode: env.AGENT_PROJECT_MODE,
+  cwd: process.cwd(),
+  checkout: env.CHECKOUT_BIN,
+  leaked: ["GH_TOKEN", "ISSUES_PROXY_KEY", "AGENT_API_KEY"].filter(k => k in env),
+}));
+`,
+    { mode: 0o755 },
+  );
+  // Use the Terminal fallback first, then check that an operator override wins.
+  Object.assign(l.env, {
+    AGENT_BIN: "",
+    CODE_AGENT_BIN: inspect,
+    AGENT_PROJECT_MODE: "interactive",
+    GH_TOKEN: "fixture",
+    ISSUES_PROXY_KEY: "fixture",
+    AGENT_API_KEY: "fixture",
+  });
+  const result = JSON.parse(l.ok("project", "o/r", "--next"));
+  assert.equal(result.mode, "isolated");
+  assert.deepEqual(result.args, ["project", "--dir", l.src, "--next"]);
+  assert.notEqual(result.cwd, l.src);
+  assert.equal(result.checkout, l.env.CHECKOUT_BIN);
+  assert.deepEqual(result.leaked, []);
+  l.env.AGENT_BIN = inspect;
+  l.env.CODE_AGENT_BIN = "/usr/bin/false";
+  assert.deepEqual(JSON.parse(l.ok("project", "o/r")).args, ["project", "--dir", l.src]);
+  assert.notEqual(l.run("project", "other/repository").status, 0);
+  assert.deepEqual([l.gh(), l.events(), l.drafts()], [[], [], []]);
 });

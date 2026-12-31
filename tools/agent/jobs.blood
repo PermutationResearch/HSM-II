@@ -202,6 +202,32 @@ pub fn known_jobs(root: str) -> Vec<Known> needs { Machine } {
     [ x.1.clone() for x in out ]
 }
 
+/// Agent's keepers remain responsible for launching, retrying and stopping
+/// units. The daemon observes the same state after a restart. Unlike the
+/// interactive job list this never opens command text or prunes old jobs.
+pub fn daemon_units(root: str) -> Vec<str> needs { Machine } {
+    let units: Vec<str> = []
+    for e in std.sys.Fs.list(listed()) ?? [] {
+        if !(e.kind is .File) || !e.name.ends_with(".json") { continue }
+        let k = std.json.decode<Known>(file_text(std.path.join(listed(), e.name)) ?? "") ?? continue
+        if !root.is_empty() && k.root != root { continue }
+        if e.name != "${k.id}.json" || !letters_only(k.name) || k.name.is_empty() { continue }
+        let jobs = std.path.parent(k.base) ?? continue
+        let desk = std.path.parent(jobs) ?? continue
+        let owner = std.path.file_name(desk) ?? continue
+        if owner == "." || owner == ".." || desk != desk_of(owner) || k.base != std.path.join(desk, "jobs/${k.name}") { continue }
+        if !(std.sys.Fs.exists("${k.base}.json") ?? false) { continue }
+        let mode = file_text("${k.base}.mode") ?? "session"
+        if !one_of(MODES, mode) { continue }
+        let state = job_state(k.base)
+        let exit: Option<i64> = try std.num.parse_i64(std.text.trim(file_text("${k.base}.exit") ?? ""))
+        let status = if exit is .Some(_) { "ended" } else if state.keeper == 0 { "starting" } else if Posix.alive(state.keeper.to_i32()) { "running" } else { "lost" }
+        units.push("{\"id\":${std.json.encode(k.id)},\"owner\":${std.json.encode(owner)},\"mode\":${std.json.encode(mode)},\"status\":${std.json.encode(status)},\"restarts\":${state.again},\"exit\":${std.json.encode(exit)}}")
+    }
+    units.sort()
+    units
+}
+
 /// Asks it to end, and ends it after `seconds`.
 pub fn stop_job(base: str, seconds: u64) needs { Machine } {
     if !job_goes(base) { return }
@@ -454,7 +480,7 @@ pub fn ask_job(me: str, k: Known, action: str, text: str, seconds: u64) needs { 
             let e = std.json.decode<Errand>(file_text("$base.json") ?? "") ?? fail Failed { why: "${k.name} is not written down any more" }
             let owner: i32 = 0
             for i in 1..e.words.len() { if e.words[i - 1] == "--owner" { owner = (std.num.parse_i64(e.words[i]) ?? 0).to_i32(); break } }
-            if (file_text("$base.mode") ?? "session") == "session" && !Posix.alive(owner) { fail Failed { why: "its chat is over; first: agent ps mode ${k.name} detached" } }
+            if (file_text("$base.mode") ?? "session") == "session" && !Posix.alive(owner) { fail Failed { why: "its chat is over; first: code-agent ps mode ${k.name} detached" } }
             stop_job(base, 5)
             let veil = veil_of(e.root)
             launch_job(me, base, Errand { command: veil.back(e.command, false), words: [veil.back(w, false) for w in e.words], ..e.clone() })?

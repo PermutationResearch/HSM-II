@@ -1,7 +1,10 @@
 namespace agent
 
 pub struct Job {
+    /// May be empty with `issue`, which says it.
     pub task: str
+    /// An issue of the project's ledger to take, or empty.
+    pub issue: str = ""
     pub check: str
     pub dir: str
     pub rev: str
@@ -45,9 +48,16 @@ pub fn checkout_bin() -> str needs { Machine } {
     if std.sys.Env.var("CHECKOUT_BIN") is .Some(p) { return p }
     let set = knob_word("", "ovnfs", "path", "")
     if !set.is_empty() { return set }
+    beside("CHECKOUT_BIN", "checkout")
+}
+
+/// Where a program of ours is: as the person set it, beside this one, or
+/// wherever the PATH has it.
+pub fn beside(variable: str, name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var_non_empty(variable) is .Some(p) { return p }
     let me = std.sys.Process.self_path() ?? ""
-    let beside = std.path.join(std.path.parent(me) ?? "", "checkout")
-    if !me.is_empty() && (std.sys.Fs.exists(beside) ?? false) { beside } else { "checkout" }
+    let near = std.path.join(std.path.parent(me) ?? "", name)
+    if !me.is_empty() && (std.sys.Fs.exists(near) ?? false) { near } else { name.clone() }
 }
 
 /// Runs the checkout program and gives back what it prints.
@@ -59,6 +69,9 @@ pub fn checkout(words: [str]) -> str needs { Machine } fails { Failed } {
         std.sys.IoError { kind, .. } => fail Failed { why: "cannot run checkout: ${kind.message()}" },
     }
 }
+
+/// Shared by interactive and unattended repairs.
+pub fn repair_rules() -> str { "For a bug fix in a small repo, use one bounded bash call to inspect the file list, README, relevant sources and tests together. Skip planning tools. Follow the documented contract through the public callers. Identify invariants the current tests miss. Check both individual results and consistency across related outputs. Check boundary inputs, exact value preservation and failure paths, including whether work can get stuck. Reproduce with a focused assertion before editing. Make the smallest complete fix, batch related edits, run the regression and existing checks, and report evidence briefly. Keep all normal permission and safety limits." }
 
 /// What holds for every run in a checkout.
 pub fn working_rules(root: str, last: str = "") -> str needs { Machine } {
@@ -78,11 +91,13 @@ priv fn rules_for(root: str, check: str, e2b: str) -> str needs { Machine } {
     let far = if e2b.is_empty() { "" } else { " It runs on a new Linux machine that gets a copy of your files (`e2b run $e2b`), so it may not work here." }
     working_rules(root, "
 
-You are done when this command succeeds:
+${repair_rules()}
+
+The required check runs automatically:
 
     $check
 
-It is run as soon as you stop, and you are shown its output if it fails.$far So there is no need to run it yourself. But it may not cover the task: before you stop, try your change with a short script on the case in the task and on the cases next to it (empty, repeated, at the limits, in another order), and compare each result with what the documentation or the task promises. End with one or two sentences on what you changed and anything left undone.")
+You will see its output if it fails.$far Avoid repeating the full check. A passing baseline alone cannot prove the fix.")
 }
 
 /// Runs what brings the files into the project's form. Failing is like failing
@@ -128,6 +143,9 @@ pub struct Saved {
     pub tidy: str = ""
     /// The conversation so far, or empty.
     pub talk: str = ""
+    /// The issue it is for, and the ledger that has it.
+    pub issue: str = ""
+    pub ledger: str = ""
 }
 
 /// Our own folder for the run `name`, out of the agent's reach.
@@ -165,6 +183,7 @@ pub fn read_servers(path: str) -> str needs { Machine } fails { Failed } {
 /// The MCP servers of a run or chat, if it has any. They are kept here, where
 /// the agent cannot name another program to be started.
 pub fn servers_in(desk: str) -> str needs { Machine } {
+    if isolated_project() { return "" }
     let path = std.path.join(desk, "mcp.json")
     if std.sys.Fs.exists(path) ?? false { path } else { "" }
 }
@@ -172,8 +191,8 @@ pub fn servers_in(desk: str) -> str needs { Machine } {
 pub struct Place { pub name: str, pub desk: str, pub root: str }
 
 /// A new checkout of `dir`, and a folder of our own beside it.
-pub fn open_run(kind: str, dir: str, rev: str, with: [str]) -> Place needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    let name = fresh_name(kind)
+pub fn open_run(kind: str, dir: str, rev: str, with: [str], named: str = "") -> Place needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let name = if named.is_empty() { fresh_name(kind) } else { named.clone() }
     let top = host(["git", "rev-parse", "--show-toplevel"], dir) ?? std.sys.Fs.resolve(dir)?
     let there: Vec<str> = []
     for w in with { if std.sys.Fs.exists(std.path.join(top, w)) ?? false { there.push(w.clone()) } else { std.sys.Stdio.eprintln("note: ${plain(w)} is not there, so it is not taken along") } }
@@ -219,15 +238,34 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails
     if !j.e2b.is_empty() { far_options(j.e2b)? }
     if !j.second.is_empty() { let _ = second_of(j.second)? }
     let servers = if j.servers.is_empty() { "" } else { read_servers(j.servers)? }
-    let at = open_run("agent", j.dir, j.rev, j.with)?
-    if !servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(at.desk, "mcp.json"), servers)? }
+    let name = fresh_name("agent")
+    let task = std.text.trim(j.task)
+    let ledger = ""
+    if !j.issue.is_empty() {
+        ledger = ledger_of(if j.dir.is_empty() { "." } else { j.dir })?
+        let asked = issue_task(ledger, j.issue)?
+        task = if task.is_empty() { asked } else { "$asked\n\n$task" }
+        // Before a checkout is made: two runs must not do the same work.
+        claim_issue(ledger, name, j.issue)?
+    }
+    let begun = false
+    defer { if !begun && !j.issue.is_empty() { let _ = try release_issue(ledger, name, j.issue) } }
+    let at = made_ready(j, name, servers)?
     let origin = std.sys.Fs.resolve(if j.dir.is_empty() { "." } else { j.dir })?
-    let saved = Saved { origin, extensions: ext_paths(j.extensions), flags: j.flags.clone(), allow_unloaded: j.allow_unloaded, task: j.task.clone(), check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers, think: think_word(j.think)?, tidy: j.tidy.clone() }
+    let saved = Saved { origin, extensions: ext_paths(j.extensions), flags: j.flags.clone(), allow_unloaded: j.allow_unloaded, task, check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers, think: think_word(j.think)?, tidy: j.tidy.clone(), issue: j.issue.clone(), ledger: ledger.clone() }
+    begun = true
+    work(at.name, saved, false, j.limits, j.me)?
+}
+
+/// The checkout of a run, with its servers and what has to run first.
+priv fn made_ready(j: Job, name: str, servers: str) -> Place needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let at = open_run("agent", j.dir, j.rev, j.with, name)?
+    if !servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(at.desk, "mcp.json"), servers)? }
     if !j.prepare.is_empty() {
         std.sys.Stdio.eprintln("checkout: ${at.root}")
         prepare(at.name, at.root, j.network, j.prepare, j.limits.minutes)?
     }
-    work(at.name, saved, false, j.limits, j.me)?
+    at
 }
 
 /// Goes on with a run that stopped, with fresh limits and, if named, another
@@ -247,6 +285,8 @@ pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limit
     if allow_unloaded { saved.allow_unloaded = true }
     if !url.is_empty() { saved.url = url.clone() }
     if !think.is_empty() { saved.think = think_word(think)? }
+    // Given back in between, somebody else may have it now.
+    if !saved.issue.is_empty() { claim_issue(saved.ledger, name, saved.issue)? }
     prepare_again(name, saved.root, saved.network, limits.minutes)?
     let code = work(name, saved, true, limits, me, std.text.trim(say))?
     if code == 0 && !std.text.trim(say).is_empty() { more_to_post(name)? }
@@ -281,6 +321,14 @@ pub fn status_line(state: str, said: str) -> str {
     "\u{1b}]7501;state=$state:title=${coded("Agent")}:msg=${coded(clip(said, 200))}\u{1b}\\"
 }
 
+/// Says on the issue what came of the run, and to the person what is left to do.
+/// The change is not in their files yet, so the issue stays open.
+priv fn report_issue(name: str, j: Saved, good: bool, why: str) needs { Machine, std.sys.Stdio } {
+    let said = if good { "Run $name passed its check: ${j.check}\nIt waits for review: checkout diff $name -p" } else { "Run $name stopped before it was done${if why.is_empty() { "" } else { ", $why" }}. Its check: ${j.check}\nTo go on: code-agent resume $name" }
+    if (try comment_issue(j.ledger, name, j.issue, clip(said, 2_000))) is .Err(e) { std.sys.Stdio.eprintln("! nothing was noted on ${plain(j.issue)}: ${plain(e.why)}") }
+    std.sys.Stdio.eprintln(if good { "issue:   once applied: flywheel close ${plain(j.issue)} --reason \"...\"" } else { "issue:   to give it back: flywheel update ${plain(j.issue)} --status open --assignee \"\"" })
+}
+
 /// Works until the check passes, or the money, the time or the progress runs
 /// out. Leaves a diff to review.
 priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
@@ -307,6 +355,8 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
         far.close()
     }
     let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check, j.e2b), desk: desk.clone(), me: me.clone(), think: j.think.clone(), how: ways_at(j.root) }
+    let project = if j.origin.is_empty() { j.root.clone() } else { j.origin.clone() }
+    mind.rules.push(experience_open(project, shop.log))
     if mind.think == "auto" { mind.think = mind.judged_effort(j.task); shop.helpers.think = mind.think.clone() }
     keep(desk, j)?
     // Its modules guard what this run does, as they would a chat.
@@ -314,7 +364,7 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
     let loaded = try ext_load(desk, j.root, j.extensions, j.flags, false, j.origin)
     for line in ext_said(desk) { std.sys.Stdio.eprintln(plain(line)) }
     let gone = match loaded { .Ok(_) => ext_missing(desk), .Err(e) => e.why.clone() }
-    if !gone.is_empty() && !j.allow_unloaded { fail Failed { why: "not started, since what did not load may guard tool calls: $gone\nmend it, or go on without: agent resume $name --allow-unloaded" } }
+    if !gone.is_empty() && !j.allow_unloaded { fail Failed { why: "not started, since what did not load may guard tool calls: $gone\nmend it, or go on without: code-agent resume $name --allow-unloaded" } }
     if !gone.is_empty() { std.sys.Stdio.eprintln("! going on without: ${plain(gone)}") }
     if Addons.on() { let _ = ext_emit(desk, "session_start", "{}")? }
     defer { let _ = try ext_leave(desk) }
@@ -415,6 +465,7 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
             match again { .Some(a) => prompt = a.clone(), .None => { code = ended; break } }
         }
     }
+    shop.note_experience(project)
     let _ = try shop.forget()
     shop.end_jobs()
     for x in shop.end_crew() { std.sys.Stdio.eprintln("not merged: $x, see `checkout diff $x`") }
@@ -427,7 +478,9 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
     spent += shop.helped() - billed
     if spent > 0.0 { std.sys.Stdio.eprintln("cost:    $$${std.text.fmt_f64_fixed(spent, 3)}") }
     std.sys.Stdio.eprintln("log:     ${shop.log}")
-    if passed {
+    if passed && !doubts.is_empty() {
+        std.sys.Stdio.eprintln("Review incomplete. No approval recorded.")
+    } else if passed {
         std.sys.Stdio.eprintln("check passed: ${j.check}\napply:   checkout apply $name")
     } else if idle {
         std.sys.Stdio.eprintln("nothing was changed, so the check shows nothing: ${j.check}\nresume:  code-agent resume $name")
@@ -435,6 +488,9 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
         std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  code-agent resume $name")
     }
     std.sys.Stdio.eprintln("discard: checkout rm $name --force")
+    let program = checkout_bin()
+    if program.starts_with("/") && std.sys.which("checkout", .AllowScripts) is .None { std.sys.Stdio.eprintln("note:    checkout is not on your PATH; it is ${plain(program)}") }
+    if !j.issue.is_empty() { report_issue(name, j, passed && doubts.is_empty(), if !doubts.is_empty() { "${j.second} did not agree" } else if idle { "nothing was changed" } else { why.clone() }) }
     if passed && !doubts.is_empty() {
         std.sys.Stdio.eprintln("\nThe check passed, but ${j.second} did not agree:\n\n$doubts")
         tell("error", "The second model did not agree: ${j.task}", true)

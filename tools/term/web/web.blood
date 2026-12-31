@@ -3,6 +3,10 @@
 namespace web
 
 pub extern service Web {
+    priv fn live_limits(policy: [u8]) -> u32 = "hsm_web_live_limits"
+    priv fn live_limit_events(mut into: [u8]) -> u64 = "hsm_web_live_limit_events"
+    priv fn confirm_limits(ram: u32) -> u32 = "hsm_web_confirm_limits"
+    priv fn reduce_motion() -> u32 = "hsm_web_reduce_motion"
     priv fn appearance() -> u32 = "hsm_web_appearance"
     /// Puts view `view` there in window `host`, or hides it, and makes it when
     /// it is first shown. `wake` is the event the window is sent when something
@@ -14,8 +18,27 @@ pub extern service Web {
     priv fn left(view: u64) -> u32 = "hsm_web_left"
     priv fn state(mut into: [u8]) -> u64 = "hsm_web_state"
     priv fn drop_watch(host: u64, wake: u64) -> u32 = "hsm_drop_watch"
+    priv fn drop_menu(host: u64, x: f64, y: f64, presentation: u32, labels: [u8]) -> u32 = "hsm_drop_menu"
     priv fn drop_take(host: u64, mut into: [u8]) -> u64 = "hsm_drop_take"
 }
+
+/// Replace the full supervisor policy. An empty policy retires the supervisor.
+pub fn live_limits(policy: str) -> bool needs { Web } {
+    Web.live_limits(std.bytes.of_str(policy).view_of()) != 0u32
+}
+
+pub fn live_limit_events() -> str needs { Web } {
+    let room: Vec<u8> = Vec.filled<u8>(2048u64, 0u8)
+    let n = Web.live_limit_events(mut room.view_of_mut())
+    if n == 0u64 || n > room.len() { return "" }
+    std.text.from_utf8_lossy(room[0u64..n])
+}
+
+pub fn confirm_limits(ram: bool) -> bool needs { Web } {
+    Web.confirm_limits(if ram { 1u32 } else { 0u32 }) != 0u32
+}
+
+pub fn reduced_motion() -> bool needs { Web } { Web.reduce_motion() != 0u32 }
 
 pub fn system_light() -> Option<bool> needs { Web } {
     match Web.appearance() {
@@ -92,4 +115,23 @@ pub fn dropped(host: u64) -> Vec<str> needs { Web } {
         }
     }
     out
+}
+
+pub fn context_choice(host: u64, x: f32, y: f32, options: Vec<str>) -> str needs { Web } {
+    menu_choice(host, x, y, options, 0u32)
+}
+
+/// The pane owns its theme and its anchor. Other menus keep system styling.
+pub fn pane_choice(host: u64, x: f32, y: f32, options: Vec<str>, dark: bool, grip: bool) -> str needs { Web } {
+    let theme = if dark { 2u32 } else { 1u32 }
+    menu_choice(host, x, y, options, if grip { theme | 4u32 } else { theme })
+}
+
+priv fn menu_choice(host: u64, x: f32, y: f32, options: Vec<str>, presentation: u32) -> str needs { Web } {
+    let labels = std.text.join(options, "\n")
+    let choice = Web.drop_menu(host, x.to_f64(), y.to_f64(), presentation, std.bytes.of_str(labels).view_of()).to_u64()
+    if choice == 0 || choice > options.len() { return "" }
+    let label = options[choice - 1]
+    let i = std.text.find(label, "\x0b") ?? return label.clone()
+    label[0..i].clone()
 }

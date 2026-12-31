@@ -20,12 +20,31 @@ priv fn bt_setting_known(key: str) -> bool {
     false
 }
 
+/// Group serialized keys by their settings sheet. Some options still require
+/// editing the config file. Keep new uncategorized keys under Advanced.
 priv fn bt_setting_page(key: str) -> str {
     match key {
-        "theme" | "font_family" | "font_features" | "font_size" | "line_height" | "cell_width" | "padding_x" | "padding_y" | "glass" | "background_opacity" | "background_image" | "background_image_opacity" | "background_slideshow" | "unfocused_split_opacity" => "Appearance",
-        "tabs" | "widgets" | "widget_bar" | "pane_headers" | "side_hidden" | "side_auto_hide" | "side_numbers" | "new_tabs_in_home" | "interface_layout" | "pane_gap" | "show_hotkey" | "menu_bar" => "Tabs and windows",
-        "voice_record" | "voice_transcribe" | "auto_fetch" | "bring_waiting" => "Agents and Git",
-        "update_check" | "secure_keyboard_entry" => "Other",
-        _ => "Terminal",
+        "start_folder" | "shell" | "new_tabs_in_home" | "copy_on_select" | "link_click" | "web_links" => "General",
+        "update_check" | "focus_follows_mouse" | "new_pane_program" | "block_placement" | "tab_edge" => "General",
+        "bring_waiting" | "chat_style" | "fold_work" | "fold_finished_work" | "fold_thinking" | "thought_lines" | "agent_model" | "agent_engine" | "agent_opens" => "Agents",
+        "context_line" | "live_gain" | "live_noise" | "live_echo" | "live_input" => "Agents",
+        "live_output" | "keep_composer_open" | "notify_attention" | "notify_finished" | "dock_badge" | "sound_in_front" | "hibernate_idle" => "Agents",
+        "theme" | "font_family" | "font_size" | "line_height" | "cell_width" => "Appearance",
+        "font_features" | "padding_x" | "padding_y" | "background_opacity" | "glass" => "Appearance",
+        "unfocused_split_opacity" | "tabs" | "side_hidden" | "side_auto_hide" | "side_numbers" => "Appearance",
+        "widgets" | "pane_headers" | "widget_bar" | "background_image" | "background_image_opacity" => "Appearance",
+        "background_slideshow" | "interface_layout" | "pane_gap" | "tmux_status" | "agent_activity" => "Appearance",
+        "file_links" | "glimpse" => "Files & Editor",
+        "option_as_alt" | "scrollback_lines" | "keep_lines" | "fold_output" | "shell_integration" => "Terminal",
+        "confirm_large_pastes" | "sanitize_control_codes" | "program_notifications" | "quote_urls" | "scroll_speed" | "smooth_scroll" | "scrollbar" | "command_blocks" => "Terminal",
+        "native_prompt" | "native_completion" | "prompt_style" | "prompt_segments" | "hidden_links" => "Terminal",
+        "cursor_style" | "clipboard_write" | "cursor_blink" => "Terminal",
+        "command_lenses" | "lenses_disabled" => "Command views",
+        "voice_transcribe" | "voice_record" => "Carly",
+        "key_preset" | "secure_keyboard_entry" | "show_hotkey" | "quick_terminal_hotkey" => "Keyboard",
+        "auto_fetch" => "Git",
+        "confirm_close" | "menu_bar" => "Sessions",
+        "bell_visual" | "bell_haptic" => "Advanced",
+        _ => "Advanced",
     }
 }

@@ -431,6 +431,20 @@ test("with a proxy, only it holds the login, and it does only what is on its lis
     assert.match(x.stderr, /refused|not in the settings/, args.join(" "));
   }
   assert.equal(l.gh().length, before, "none of them reached gh");
+  // What posting a refusal and moving a tag need.
+  const no = forward("gh", [
+    "api",
+    "repos/o/r/issues/7/reactions",
+    "--method",
+    "POST",
+    "-f",
+    "content=-1",
+  ]);
+  assert.equal(no.status, 0, no.stderr);
+  const commit = l.git("rev-parse", "origin/main");
+  const got = forward("git", ["fetch", "-q", "origin", commit]);
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(l.git("rev-parse", "FETCH_HEAD"), commit);
   const wrong = forward("gh", ["issue", "view", "7", "--repo", "o/r"], {
     ...l.env,
     ISSUES_PROXY_KEY: "x".repeat(32),

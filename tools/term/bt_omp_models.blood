@@ -2,28 +2,34 @@ namespace bterm
 
 /// The highlighted result and the checked model are independent. Agent owns
 /// the filtered window, and only Agent can commit a new selection.
-priv const BT_MODELS_HEAD: f32 = 35.0
-priv const BT_MODELS_FOOT: f32 = 35.0
-priv const BT_MODELS_ROW: f32 = 26.0
-priv const BT_MODELS_GROUP: f32 = 25.0
-priv const BT_MODELS_RAIL: f32 = 44.0
-priv const BT_EFFORT_LABELS: [str; 6] = ["default", "minimal", "low", "medium", "high", "xhigh"]
+priv const BT_MODELS_HEAD: f32 = 36.8
+priv const BT_MODELS_FOOT: f32 = 34.96
+priv const BT_MODELS_ROW: f32 = 27.6
+priv const BT_MODELS_GROUP: f32 = 23.92
+priv const BT_MODELS_RAIL: f32 = 47.0
+priv const BT_MODELS_INSET: f32 = 9.2
+priv const BT_MODELS_LIST_TOP: f32 = 1.84
+priv const BT_EFFORT_LABELS: [str; 7] = ["default", "minimal", "low", "medium", "high", "xhigh", "max"]
 
-/// Keep the selected row on screen and omit partial rows and orphan headings.
+/// A single section has no heading, even when all matches are recent.
+priv fn bt_models_grouped(p: BtOmpPicker) -> bool { p.recent > 0 && p.recent < p.total }
+
+/// Keep the selected row on screen and omit partial rows.
 /// Pointer routing uses the same half-open window as the renderer.
 priv fn bt_models_window(panel: BtOmpPicker, box: BtPickerBox) -> (u64, u64) {
     if panel.rows.is_empty() { return (0, 0) }
-    let space = box.bottom - box.top - BT_MODELS_HEAD - BT_MODELS_FOOT - BT_MODELS_GROUP - BT_MODELS_ROW
+    let group = if bt_models_grouped(panel) { BT_MODELS_GROUP } else { 0.0 }
+    let space = box.bottom - box.top - BT_MODELS_HEAD - BT_MODELS_FOOT - BT_MODELS_LIST_TOP - group - BT_MODELS_ROW
     let first = panel.selected
     while first > 0 {
-        let cost = BT_MODELS_ROW + (if panel.offset + first == panel.recent { BT_MODELS_GROUP } else { 0.0 })
+        let cost = BT_MODELS_ROW + (if panel.offset + first == panel.recent { group } else { 0.0 })
         if space < cost { break }
         space -= cost
         first -= 1
     }
     let end = panel.selected + 1
     while end < panel.rows.len() {
-        let cost = BT_MODELS_ROW + (if panel.offset + end == panel.recent { BT_MODELS_GROUP } else { 0.0 })
+        let cost = BT_MODELS_ROW + (if panel.offset + end == panel.recent { group } else { 0.0 })
         if space < cost { break }
         space -= cost
         end += 1
@@ -38,43 +44,77 @@ priv fn bt_models_providers(p: BtOmpPicker, box: BtPickerBox) -> (u64, u64) {
 }
 
 priv fn bt_effort_index(x: f32, w: f32) -> u64 {
-    let span = std.f32.max(1.0, w - 22.0)
-    std.f32.min(5.0, std.f32.max(0.0, (x - 11.0) * 5.0 / span + 0.5)).to_u64()
+    let span = std.f32.max(1.0, w)
+    let last = (BT_EFFORT_LABELS.len() - 1).to_f32()
+    std.f32.min(last, std.f32.max(0.0, x * last / span + 0.5)).to_u64()
+}
+
+priv fn bt_models_empty_top(box: BtPickerBox) -> f32 {
+    std.f32.max(0.0, (box.bottom - box.top - BT_MODELS_HEAD - BT_MODELS_FOOT - BT_MODELS_LIST_TOP - 56.0) * 0.5)
+}
+
+/// Resolve a point from the actual event. Rows include disabled models so
+/// they can explain availability on hover, but never activate on press.
+priv fn bt_models_hit(p: BtOmpPicker, box: BtPickerBox, x: f32, y: f32, right: f32) -> Option<BtPickerHover> {
+    if !box.floating || p.awaiting_scope || x < box.side || x >= right || y < box.top || y >= box.bottom { return .None }
+    let dx = x - box.side
+    if y >= box.bottom - BT_MODELS_FOOT {
+        if dx < BT_MODELS_RAIL { return .Some(BtPickerHover { kind: "brain", x, y }) }
+        let span = right - box.side - BT_MODELS_RAIL - 12.0
+        if dx >= BT_MODELS_RAIL + span { return .None }
+        let index = bt_effort_index(dx - BT_MODELS_RAIL, span)
+        return .Some(BtPickerHover { kind: "effort", index, x, y })
+    }
+    let pos = box.top + BT_MODELS_HEAD
+    if dx < BT_MODELS_RAIL {
+        if y < pos { return .Some(BtPickerHover { kind: "provider", x, y }) }
+        if y < pos + 4.0 { return .None }
+        let (first, end) = bt_models_providers(p, box)
+        let k = ((y - pos - 4.0) / 28.0).to_u64() + first
+        if k >= end { return .None }
+        return .Some(BtPickerHover { kind: "provider", index: k + 1, x, y, label: p.providers[k].clone() })
+    }
+    pos += BT_MODELS_LIST_TOP
+    // Outside the highlight is a gutter, not part of the option.
+    if dx < BT_MODELS_RAIL + 1.0 + BT_MODELS_INSET || x >= right - BT_MODELS_INSET { return .None }
+    let (first, end) = bt_models_window(p, box)
+    for i in first..end {
+        if bt_models_grouped(p) && (i == first || p.offset + i == p.recent) { pos += BT_MODELS_GROUP }
+        if y >= pos && y < pos + BT_MODELS_ROW {
+            // Right inset, row padding, status icon and its gap precede
+            // the score cell. A blank score still belongs to the row.
+            let score_end = right - BT_MODELS_INSET - 9.2 - 13.0 - 9.2
+            if x >= score_end - 47.84 && x < score_end {
+                let score = bt_omp_intelligence(p.rows[i].label)
+                if !score.is_empty() {
+                    return .Some(BtPickerHover { kind: "score", index: i, x, y, label: score, route: p.rows[i].label.clone() })
+                }
+            }
+            return .Some(BtPickerHover { kind: "row", index: i, x, y, label: p.rows[i].label.clone() })
+        }
+        pos += BT_MODELS_ROW
+    }
+    .None
 }
 
 priv fn bt_models_press(p: BtOmpPicker, box: BtPickerBox, x: f32, y: f32, right: f32, w: f32) -> str {
     if x < box.side || x >= w - box.right || y < box.top || y >= box.bottom { return "\x1b" }
-    if x >= right { return "" }
-    let dx = x - box.side
-    if y >= box.bottom - BT_MODELS_FOOT {
-        if dx < BT_MODELS_RAIL { return "\x14" }
-        let span = right - box.side - BT_MODELS_RAIL - 12.0
-        if dx < BT_MODELS_RAIL + span {
-            let index = bt_effort_index(dx - BT_MODELS_RAIL, span)
-            return "\x1b[96;$index~"
-        }
-        return ""
+    if p.rows.is_empty() && !p.query.is_empty() {
+        let top = box.top + BT_MODELS_HEAD + BT_MODELS_LIST_TOP + bt_models_empty_top(box) + 26.0
+        let center = (box.side + BT_MODELS_RAIL + 1.0 + right) * 0.5
+        if x >= center - 56.0 && x < center + 56.0 && y >= top && y < top + 30.0 { return "\x1b" }
     }
-    let pos = box.top + BT_MODELS_HEAD
-    if dx < BT_MODELS_RAIL {
-        if y < pos { return "\x1b[97;0~" }
-        if y < pos + 4.0 { return "" }
-        let (first, end) = bt_models_providers(p, box)
-        let n = ((y - pos - 4.0) / 28.0).to_u64() + 1 + first
-        if n <= end { return "\x1b[97;$n~" }
-        return ""
-    }
-    let (first, end) = bt_models_window(p, box)
-    for i in first..end {
-        if i == first || p.offset + i == p.recent { pos += BT_MODELS_GROUP }
-        if y >= pos && y < pos + BT_MODELS_ROW { return "\x1b[98;$i~" }
-        pos += BT_MODELS_ROW
-    }
+    let hit = bt_models_hit(p, box, x, y, right) ?? return ""
+    let i = hit.index
+    if hit.kind == "brain" { return "\x14" }
+    if hit.kind == "effort" { return "\x1b[96;$i~" }
+    if hit.kind == "provider" { return "\x1b[97;$i~" }
+    if (hit.kind == "row" || hit.kind == "score") && bt_picker_available(p.rows[i]) { return "\x1b[98;$i~" }
     ""
 }
 
-priv fn bt_models_dim(pal: ChPalette) -> ui.Color { ch_tone(pal, 0xA8A5BD, 0x676673) }
-priv fn bt_models_edge(pal: ChPalette) -> ui.Color { ch_tone(pal, 0x21212A, 0xE2E2E7) }
+priv fn bt_models_dim(pal: ChPalette) -> ui.Color { ch_tone(pal, 0xA8A5BA, 0x676767) }
+priv fn bt_models_edge(pal: ChPalette) -> ui.Color { ch_tone(pal, 0x24232B, 0xE2E2E7) }
 
 priv fn bt_models_title(row: BtOmpChoice) -> str {
     if !row.name.is_empty() { return row.name.clone() }
@@ -85,7 +125,7 @@ priv fn bt_models_title(row: BtOmpChoice) -> str {
 }
 
 priv fn bt_models_role_outline(mut c: ui.canvas.Ctx, ink: ui.Color, width: f32) {
-    let pen = ui.canvas.StrokeStyle { ink, width: 0.9, dash_period: 5.0, dash_duty: 0.55 }
+    let pen = ui.canvas.StrokeStyle { ink, width: 0.9, dash_period: 5.0, dash_duty: 0.55, caps: ui.CAP_DASH }
     c.line(bt_mark_pt(8.0, 0.8), bt_mark_pt(width - 8.0, 0.8), pen)
     c.line(bt_mark_pt(8.0, 15.2), bt_mark_pt(width - 8.0, 15.2), pen)
     c.arc(bt_mark_pt(8.0, 8.0), 7.2, 1.5708, 4.7124, pen)
@@ -94,13 +134,13 @@ priv fn bt_models_role_outline(mut c: ui.canvas.Ctx, ink: ui.Color, width: f32) 
 
 priv fn bt_models_chip(mut v: ui.View<BtMsg>, pal: ChPalette, label: str, kind: str) {
     let dim = bt_models_dim(pal)
-    if kind == "role" && label != "default" {
-        let width = bt_bar_text_w(label) + 3.0
+    if kind == "automatic" {
+        let width = v.measure_text(label, bt_omp_font(10.12, ui.FACE_MEDIUM)) + 12.88
         let edge = ch_tone(pal, 0x393947, 0xB0B0C2)
         v.stack("role", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 16.0 } }) { mut v =>
             v.canvas("border", ui.Size { w: width, h: 16.0 }, |mut c, _| { bt_models_role_outline(mut c, edge, width) })
             v.row("body", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.text("label", label.clone(), ch_text_style(mut v, dim, 10.5, ui.FACE_MEDIUM))
+                v.text("label", label.clone(), bt_omp_text(mut v, dim, 10.12, ui.FACE_MEDIUM))
             }
         }
         return
@@ -109,59 +149,199 @@ priv fn bt_models_chip(mut v: ui.View<BtMsg>, pal: ChPalette, label: str, kind: 
     let bg = if kind == "free" { ch_tone(pal, 0x1A2A2A, 0xDCECE3) } else if kind == "ctx" { ch_tone(pal, 0x30251E, 0xF7E8D0) } else { ch_tone(pal, 0x202029, 0xE7E7EC) }
     let chip = v.style(ui.Style { bg: .Some(bg), corners: .Capsule, clip_children: true })
     v.row("chip", ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, style: chip, align: .Center, gap: 5.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-        if label == "default" {
+        if kind == "role" {
             let dot = v.style(ui.Style { corners: .Circle, bg: .Some(ch_tone(pal, 0xC4B4FF, 0x7758B2)) })
             v.rect("dot", ui.Box { w: .Fixed { pt: 4.5 }, h: .Fixed { pt: 4.5 }, style: dot })
         }
-        v.text("label", label.clone(), ch_text_style(mut v, ink, 10.5, ui.FACE_MEDIUM))
+        v.text("label", label.clone(), bt_omp_text(mut v, ink, 10.12, ui.FACE_MEDIUM))
     }
 }
 
-priv fn bt_models_item(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpChoice, selected: bool, i: u64, width: f32) {
-    let ink = ch_tone(pal, 0xDAD7EA, 0x343339)
-    let dim = bt_models_dim(pal)
+priv fn bt_role_label(value: str) -> str {
+    if value.starts_with("~") { value[1..value.len()].clone() } else { value.clone() }
+}
+
+/// The selected model and the hovered option have independent layers.
+/// A pale selection bar needs dark ink, including on role labels.
+priv fn bt_models_highlight(pal: ChPalette, selected: bool, hovered: bool) -> ui.Color {
+    if !selected {
+        if !hovered { return ui.Color.clear() }
+        return ch_tone(pal, if pal.focused { 0x191921 } else { 0x212128 }, 0xE6E6EA)
+    }
+    if !pal.is_dark { return ui.Color.from_rgb(if hovered { 0xD6D6DE } else { 0xDDDDDF }, 1.0) }
+    if pal.focused { return ui.Color.from_rgb(0x2D2C35, 1.0) }
+    ui.Color.from_rgb(if hovered { 0xA8A5BA } else { 0xADAABF }, 1.0)
+}
+
+priv fn bt_models_row_palette(pal: ChPalette, selected: bool) -> ChPalette {
+    if selected && !pal.focused { ChPalette { is_dark: false, ..pal } } else { pal }
+}
+
+priv fn bt_models_hot(p: BtOmpPicker, kind: str, index: u64) -> bool {
+    let .Some(hit) = p.hover else { return false }
+    !hit.leaving && hit.index == index && (hit.kind == kind || (kind == "row" && hit.kind == "score"))
+}
+
+priv fn bt_models_tool(pal: ChPalette, selected: bool, hot: bool) -> ui.Style {
+    let bg = if hot { ch_tone(pal, 0x252533, 0xE7E7ED) }
+        else if selected { ch_tone(pal, 0x31313E, 0xDEDEE4) }
+        else { ui.Color.clear() }
+    ui.Style { radius: 7.0, bg: .Some(bg), transition: .Snap }
+}
+
+priv fn bt_models_hint(p: BtOmpPicker, hit: BtPickerHover) -> (str, str) {
+    if hit.kind == "brain" { return ("Thinking", "") }
+    if hit.kind == "effort" { return ("Thinking", "←→") }
+    if hit.kind != "provider" { return (hit.label.clone(), "") }
+    // The first rail button in Blood clears the provider filter.
+    if hit.index == 0 { return ("All providers", "Tab") }
+    let name = match hit.label {
+        "deepseek" => "DeepSeek", "openai" => "OpenAI", "openai-codex" => "Codex",
+        "refuseless" => "Refuseless", "ollama" => "Ollama", "openrouter" => "OpenRouter",
+        "anthropic" => "Anthropic", _ => hit.label.clone(),
+    }
+    // Never report a page's partial count as the size of a provider.
+    if !p.query.is_empty() { return (name, "") }
+    if p.provider == hit.index { return (name, "${p.total}") }
+    if p.provider > 0 || p.offset > 0 || p.rows.len() != p.total { return (name, "") }
+    let count = 0u64
+    let prefix = "${hit.label}/"
+    for row in p.rows { if row.label.starts_with(prefix) { count += 1 } }
+    (name, if count > 0 { "$count" } else { "" })
+}
+
+priv fn bt_models_tip_alpha(hit: BtPickerHover) -> f32 {
+    if hit.ms < BT_PICKER_DELAY_MS { return 0.0 }
+    if hit.reduced { return if hit.leaving { 0.0 } else { 1.0 } }
+    let enter = 0.4 + 0.6 * bt_rail_out(hit.ms - BT_PICKER_DELAY_MS, 100)
+    if !hit.leaving { return enter }
+    enter * (1.0 - bt_rail_ease(hit.exit_ms, BT_PICKER_EXIT_MS))
+}
+
+priv fn bt_models_tip_anchor(hit: BtPickerHover, width: f32, w: f32, h: f32, height: f32 = 24.0) -> (f32, f32) {
+    let x = std.f32.max(8.0, std.f32.min(w - width - 8.0, hit.x - width * 0.5))
+    let y = if hit.y + 32.0 + height <= h { hit.y + 24.0 } else { std.f32.max(8.0, hit.y - 12.0 - height) }
+    (x, y)
+}
+
+/// Paint in pane coordinates above both the clipped list and the chart.
+/// The hint has no pointer handlers, so it never takes ownership of a row.
+priv fn bt_models_tip(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, w: f32, h: f32) {
+    let .Some(hit) = p.hover else { return }
+    let alpha = bt_models_tip_alpha(hit)
+    if alpha <= 0.0 { return }
+    let (label, key) = bt_models_hint(p, hit)
+    if label.is_empty() { return }
+    let font = bt_omp_font(12.0, ui.FACE_REGULAR)
+    let badge = if key.is_empty() { 0.0 } else { v.measure_text(key, bt_omp_font(11.0, ui.FACE_MEDIUM)) + 16.0 }
+    let material = if hit.reduced { 1.0 } else { bt_rail_out(hit.ms - BT_PICKER_DELAY_MS, BT_PICKER_FADE_MS) }
+    let width = std.f32.min(std.f32.min(w - 16.0, 280.0), v.measure_text(label, font) + 17.0 + badge)
+    let lines: Vec<str> = []
+    let rest = label.clone()
+    while !rest.is_empty() {
+        let cols = std.num.min(64u64, std.text.str_width(rest))
+        let (head, tail) = bt_omp_wrap(rest, cols)
+        while cols > 2 && v.measure_text(head, font) > width - 16.0 - badge {
+            cols -= 1
+            let (shorter, remaining) = bt_omp_wrap(rest, cols)
+            head = shorter
+            tail = remaining
+        }
+        lines.push(head)
+        if tail.len() >= rest.len() { break }
+        rest = tail
+    }
+    let height = 8.0 + 16.0 * lines.len().to_f32()
+    let (x, y) = bt_models_tip_anchor(hit, width, w, h, height)
+    let ink = ch_tone(pal, 0xF2F2F2, 0x202029)
+    let style = v.style(ui.Style {
+        bg: .Some(ch_tone(pal, 0x15151F, 0xFAFAFE).with_alpha(0.94 * material)),
+        radius: 8.0, clip_children: true, transition: .Snap, opacity: alpha,
+        scale: 0.97 + 0.03 * material, anchor_x: 0.5, anchor_y: 0.0,
+        shadow_alpha: 0.35 * material, shadow_blur: 7.0, shadow_dy: 2.0,
+    })
+    v.col("tip_anchor", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { transition: .Snap, snap_children: true }) }) { mut v =>
+        v.row("hint", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style, pad: ui.Insets.xy(8.0, 0.0), gap: 6.0, align: .Center }) { mut v =>
+            v.col("lines", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                for i in 0u64..lines.len() {
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center }) { mut v =>
+                        v.text("body", lines[i].clone(), bt_omp_text(mut v, ink, 12.0, ui.FACE_REGULAR))
+                    }
+                }
+            }
+            if !key.is_empty() {
+                let chip = v.style(ui.Style { radius: 4.0, bg: .Some(ch_fg(pal, 0.08)) })
+                v.row("badge", ui.Box { w: .Fixed { pt: badge - 6.0 }, h: .Fixed { pt: 16.0 }, style: chip, align: .Center, justify: .Center }) { mut v =>
+                    v.text("key", key, bt_omp_text(mut v, ink, 11.0, ui.FACE_MEDIUM))
+                }
+            }
+            v.decorative()
+        }
+    }
+}
+
+priv fn bt_models_item(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpChoice, selected: bool, hovered: bool, i: u64, width: f32) {
+    // The active row and the current route can be different.
+    let row_pal = bt_models_row_palette(pal, selected)
+    let ink = ch_tone(row_pal, 0xDCD8F0, 0x25242D)
+    let dim = bt_models_dim(row_pal)
     let parts = std.text.split(row.detail, " | ")
+    let enabled = bt_picker_available(row)
     let current = !parts.is_empty() && parts[0] == "Current"
     let title = bt_models_title(row)
     let context = if parts.len() > 1 { parts[1].clone() } else { "" }
     // Flag shorter windows, without filling every row with 1M badges.
-    let short = !context.ends_with("k") || (std.num.parse_u64(context[0..context.len() - 1]) ?? 0) < 500
+    let short = context.ends_with("k") && (std.num.parse_u64(context[0..context.len() - 1]) ?? 0) < 272
     let score = bt_omp_intelligence(row.label)
-    let hover = if selected { ch_tone(pal, 0x383846, 0xD6D6DE) } else { ch_tone(pal, 0x24242F, 0xE6E6EA) }
-    let bg = if selected { ch_tone(pal, 0x30303C, 0xDDDDDF) } else { ui.Color.clear() }
-    let style = v.style(ui.Style { bg: .Some(bg), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(hover), radius: 8.0, clip_children: true })
-    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_ROW }, style, pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+    let bg = bt_models_highlight(pal, selected, hovered)
+    let style = v.style(ui.Style { bg: .Some(bg), transition: .Snap, radius: 8.0, clip_children: true })
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_ROW }, style, pad: ui.Insets { left: 11.0, right: 9.2, top: 0.0, bottom: 0.0 }, align: .Center, gap: 9.2 }) { mut v =>
         bt_omp_button(mut v, .Picker)
-        v.describe(ch_selection(selected), if title == row.label { title.clone() } else { "$title · ${row.label}" })
+        let spoken = if title == row.label { title.clone() } else { "$title · ${row.label}" }
+        if current { spoken.push(", current model") }
+        if !enabled { spoken.push(", unavailable in local engine") }
+        if !row.roles.is_empty() {
+            for role in std.text.split(row.roles, ",") {
+                if role.starts_with("~") { spoken.push(", automatic role ${bt_role_label(role)}") }
+                else { spoken.push(", role $role") }
+            }
+        }
+        if !context.is_empty() { spoken.push(", context $context") }
+        v.describe(ch_selection(selected), spoken)
         bt_omp_provider_mark(mut v, pal, row.label)
-        let text = ch_text_style(mut v, ink, 13.0, ui.FACE_REGULAR)
-        let available = width - 105.0
-        let title_w = std.f32.min(available, std.text.str_width(title).to_f32() * 6.85 + 10.0)
+        let font = bt_omp_font(12.88, ui.FACE_REGULAR)
+        let text = bt_omp_text(mut v, if selected || enabled { ink } else { dim }, font.size_pt, ui.FACE_REGULAR)
+        // 16 pt mark, 47.84 pt score, 13 pt state, four gaps and row padding.
+        let available = width - 16.0 - 47.84 - 13.0 - 4.0 * 9.2 - 20.2
+        let title_w = std.f32.min(available, v.measure_text(title, font) + 1.0)
         v.text_box("title", title, .Fixed { pt: title_w }, .Hug, text)
         let spare = available - title_w
         v.row("tags", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             if !row.roles.is_empty() {
                 let roles = std.text.split(row.roles, ",")
                 for k in 0u64..roles.len() {
-                    let role = roles[k].clone()
+                    let role = bt_role_label(roles[k])
+                    let automatic = roles[k].starts_with("~")
                     if role.is_empty() { continue }
-                    spare -= bt_bar_text_w(role) + (if role == "default" { 12.0 } else { 7.0 })
+                    spare -= v.measure_text(role, bt_omp_font(10.12, ui.FACE_MEDIUM)) + (if automatic { 12.88 } else { 21.5 }) + (if k == 0 { 0.0 } else { 4.0 })
                     if spare < 0.0 { break }
                     v.row_ix(k, ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
-                        bt_models_chip(mut v, pal, role, "role")
+                        bt_models_chip(mut v, row_pal, role, if automatic { "automatic" } else { "role" })
                     }
                 }
             }
             if short && !context.is_empty() && spare >= 65.0 {
                 v.row("context", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
-                    bt_models_chip(mut v, pal, "ctx $context", "ctx")
+                    bt_models_chip(mut v, row_pal, "ctx $context", "ctx")
                 }
                 spare -= 65.0
             }
-            if parts.len() > 2 && parts[2] == "free" && spare >= 36.0 { bt_models_chip(mut v, pal, "free", "free") }
+            if parts.len() > 2 && parts[2] == "free" && spare >= 36.0 { bt_models_chip(mut v, row_pal, "free", "free") }
         }
-        v.text_box("int", score, .Fixed { pt: 22.0 }, .Hug, ch_text_style(mut v, dim, 12.0, ui.FACE_REGULAR))
-        v.text_box("current", if current { "✓" } else { "" }, .Fixed { pt: 13.0 }, .Hug, ch_text_style(mut v, ch_tone(pal, 0x6BD9AD, 0x18734A), 14.0, ui.FACE_MEDIUM))
+        v.row("score", ui.Box { w: .Fixed { pt: 47.84 }, h: .Fill, align: .Center, justify: .End }) { mut v =>
+            v.text("int", score, bt_omp_text(mut v, if selected { ink } else { dim }, 11.04, ui.FACE_REGULAR))
+        }
+        bt_picker_status(mut v, row_pal, enabled, current, dim)
     }
 }
 
@@ -173,8 +353,8 @@ priv fn bt_models_options(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker,
     v.row("body", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
         v.col("sources", ui.Box { w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, pad: ui.Insets.xy(6.0, 4.0), style: clip }) { mut v =>
             for k in start..stop {
-                let st = v.style(ui.Style { radius: 7.0, bg: .Some(if k + 1 == p.provider { ch_tone(pal, 0x31313E, 0xDEDEE4) } else { ui.Color.clear() }), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x252533, 0xE7E7ED)) })
-                v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, style: st, align: .Center, justify: .Center }) { mut v =>
+                let st = v.style(bt_models_tool(pal, k + 1 == p.provider, bt_models_hot(p, "provider", k + 1)))
+                v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, style: st, pad: ui.Insets { left: 3.0, right: 0.0, top: 0.0, bottom: 0.0 }, align: .Center, justify: .Center }) { mut v =>
                     bt_omp_button(mut v, .Picker)
                     v.describe(ch_selection(k + 1 == p.provider), p.providers[k].clone())
                     bt_omp_provider_mark(mut v, pal, p.providers[k])
@@ -182,23 +362,33 @@ priv fn bt_models_options(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker,
             }
         }
         v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(bt_models_edge(pal)) }) })
-        v.col("results", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(9.0, 0.0), style: clip }) { mut v =>
+        v.col("results", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: BT_MODELS_INSET, right: BT_MODELS_INSET, top: BT_MODELS_LIST_TOP, bottom: 0.0 }, style: clip }) { mut v =>
             if p.rows.is_empty() {
-                v.spacer("space", .Fill, .Fixed { pt: 16.0 })
-                let hint = if p.query.is_empty() { "No models yet. Use /login or enter provider/model." } else { "No matches. Enter a full model ID or edit the search." }
-                v.text_box("empty", hint, .Fill, .Hug, ch_text_style(mut v, dim, 12.0, ui.FACE_REGULAR))
-            }
-            for i in first..end {
-                if i == first || p.offset + i == p.recent {
-                    let recent = p.offset + i < p.recent
-                    let group = if recent { "Recent" } else { "All" }
-                    let count = if recent { p.recent } else { p.total - p.recent }
-                    v.row(group, ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_GROUP }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                        v.text("section", group, ch_text_style(mut v, dim, 12.0, ui.FACE_MEDIUM))
-                        v.text("total", "$count", ch_text_style(mut v, dim, 10.0, ui.FACE_REGULAR))
+                v.spacer("space", .Fill, .Fixed { pt: bt_models_empty_top(box) })
+                let hint = if p.query.is_empty() { "No models available" } else if p.query.starts_with("@") { "No roles match “${p.query}”" } else { "No models match “${p.query}”" }
+                let reveal = v.style(ui.Style { transition: .Snap, clip_children: true })
+                v.col("empty", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, style: reveal }) { mut v =>
+                    v.row("hint", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.text("label", hint, bt_omp_text(mut v, dim, 12.88, ui.FACE_REGULAR))
+                    }
+                    if !p.query.is_empty() {
+                        let action = v.style(ui.Style { radius: 8.0, transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x292833, 0xE1E1E7)) })
+                        v.row("clear", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 30.0 }, style: action, align: .Center, justify: .Center }) { mut v =>
+                            bt_omp_button(mut v, .Picker)
+                            v.describe(0u8, "Clear search · Escape")
+                            v.text("action", "Clear search", bt_omp_text(mut v, ch_ink(pal), 12.0, ui.FACE_MEDIUM))
+                        }
                     }
                 }
-                bt_models_item(mut v, pal, p.rows[i], i == p.selected, i, width - BT_MODELS_RAIL - 18.0)
+            }
+            for i in first..end {
+                if bt_models_grouped(p) && (i == first || p.offset + i == p.recent) {
+                    bt_models_heading(mut v, p, p.offset + i < p.recent, dim)
+                }
+                bt_models_item(mut v, pal, p.rows[i], i == p.selected, bt_models_hot(p, "row", i), i, width - BT_MODELS_RAIL - 1.0 - 2.0 * BT_MODELS_INSET)
+            }
+            if bt_models_all_hint(p, box, first, end) {
+                bt_models_heading(mut v, p, false, dim)
             }
         }
     }
@@ -207,51 +397,88 @@ priv fn bt_models_options(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker,
 priv fn bt_draw_models(mut v: ui.View<BtMsg>, pal: ChPalette, p: BtOmpPicker, box: BtPickerBox, w: f32, h: f32) {
     let dim = bt_models_dim(pal)
     let rail = bt_picker_rail(p, w)
-    let tool = v.style(ui.Style { transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x252533, 0xE7E7ED)), radius: 8.0 })
     let width = w - box.side - box.right - rail
     let height = box.bottom - box.top
-    let fog = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(ui.motion.SWIFT.enter), bg: .Some(ui.Color.from_rgb(0x000000, if pal.is_dark { 0.26 } else { 0.055 })), clip_children: true })
-    let sheet = v.style(ui.Style { fade_enter: true, fade_exit: true, transition: .Curve(ui.motion.SWIFT.enter), enter_dy: 6.0,
-        bg: .Some(ch_tone(pal, 0x101016, 0xEEEEF0)), clip_children: true, radius: 17.0,
+    let fog = v.style(ui.Style { transition: .Snap, snap_children: true, bg: .Some(ui.Color.from_rgb(0x000000, if pal.is_dark { 0.26 } else { 0.055 })), clip_children: true })
+    let drop = p.home_bottom > 0.0 && box.top >= p.home_bottom
+    let reveal = bt_list_frame(p.frontier_ms, drop, height)
+    // Keep rows at their final layout width throughout the presentation transform.
+    let sheet = v.style(ui.Style { transition: .Snap,
+        scale: reveal.scale, anchor_x: 0.0, anchor_y: 0.0, opacity: reveal.opacity,
+        bg: .Some(ch_tone(pal, if pal.focused { 0x0D0D13 } else { 0x15151C }, 0xEEEEF0).with_alpha(reveal.fill)), clip_children: true, radius: 17.0,
         border: .Some(ch_tone(pal, 0x22222C, 0xD4D4D8)), border_w: 1.0,
-        shadow_alpha: if pal.is_dark { 0.44 } else { 0.14 }, shadow_blur: 14.0, shadow_dy: 7.0,
+        shadow_alpha: reveal.fill * (if pal.is_dark { 0.44 } else { 0.14 }), shadow_blur: 14.0, shadow_dy: 7.0,
     })
     let edge = v.style(ui.Style { bg: .Some(bt_models_edge(pal)) })
-    v.row("picker", ui.Box { style: fog, w: .Fill, h: .Fixed { pt: h }, gap: 10.0, pad: ui.Insets { left: box.side, right: box.right, top: box.top, bottom: 0.0 } }) { mut v =>
-        v.col("list", ui.Box { style: sheet, w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
-            v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_HEAD - 1.0 }, align: .Center }) { mut v =>
-                v.row("all", ui.Box { style: tool, w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    bt_omp_button(mut v, .Picker)
-                    v.describe(ch_selection(p.provider == 0), "All providers")
-                    bt_omp_icon(mut v, "person.2", "◎", dim)
+    v.row("picker", ui.Box { style: fog, w: .Fill, h: .Fixed { pt: h }, gap: 10.0, pad: ui.Insets { left: box.side, right: box.right, top: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("models", ui.Box { w: .Fixed { pt: width }, h: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: box.top + reveal.dy, bottom: 0.0 } }) { mut v =>
+            v.col("list", ui.Box { style: sheet, w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
+                v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_HEAD - 1.0 }, align: .Center }) { mut v =>
+                    v.row("all", ui.Box { style: v.style(bt_models_tool(pal, false, bt_models_hot(p, "provider", 0))), pad: ui.Insets { left: 3.0, right: 0.0, top: 0.0, bottom: 2.0 }, w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        bt_omp_button(mut v, .Picker)
+                        v.describe(ch_selection(p.provider == 0), "All providers")
+                        bt_picker_users(mut v, dim)
+                    }
+                    v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: edge })
+                    v.row("search", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.xy(14.0, 0.0), align: .Center }) { mut v =>
+                        bt_picker_search(mut v, dim)
+                        v.row("query", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                            if !p.query.is_empty() { v.text("value", p.query.clone(), bt_omp_text(mut v, ch_ink(pal), 12.88, ui.FACE_REGULAR)) }
+                            v.rect("caret", ui.Box { w: .Fixed { pt: 0.75 }, h: .Fixed { pt: 17.0 }, style: v.style(ui.Style { bg: .Some(ch_ink(pal)) }) })
+                            if p.query.is_empty() { v.text_box("hint", "Search, @ for roles…", .Fill, .Hug, bt_omp_text(mut v, dim, 12.88, ui.FACE_REGULAR)) }
+                        }
+                        v.text_box("int", "Int", .Fixed { pt: 46.0 }, .Hug, bt_omp_text(mut v, dim, 11.04, ui.FACE_MEDIUM))
+                    }
                 }
-                v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: edge })
-                v.row("search", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.xy(14.0, 0.0), align: .Center }) { mut v =>
-                    bt_omp_icon(mut v, "magnifyingglass", "⌕", dim)
-                    v.text_box("query", if p.query.is_empty() { "Search, @ for roles…" } else { p.query.clone() }, .Fill, .Hug, ch_text_style(mut v, if p.query.is_empty() { dim } else { ch_ink(pal) }, 13.0, ui.FACE_REGULAR))
-                    v.text_box("int", "Int", .Fixed { pt: 46.0 }, .Hug, ch_text_style(mut v, dim, 12.0, ui.FACE_MEDIUM))
+                v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: edge })
+                bt_models_options(mut v, pal, p, box, width)
+                v.rect("base", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: edge })
+                v.row("thinking", ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_FOOT - 1.0 }, align: .Center }) { mut v =>
+                    v.row("brain", ui.Box { style: v.style(bt_models_tool(pal, false, bt_models_hot(p, "brain", 0))), pad: ui.Insets { left: 6.5, right: 0.0, top: 0.0, bottom: 2.0 }, w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        bt_omp_button(mut v, .Picker)
+                        v.describe(ch_selection(false), "Cycle reasoning effort · Ctrl-T")
+                        bt_omp_brain(mut v, pal)
+                    }
+                    let level = bt_omp_effort_level(p.effort)
+                    let model = if p.rows.is_empty() { "" } else { p.rows[p.selected].label.clone() }
+                    bt_omp_effort(mut v, pal, width - BT_MODELS_RAIL - 12.0, level.to_f32() / (BT_EFFORT_LABELS.len() - 1).to_f32(), p.effort, model, p.animate_effort)
                 }
-            }
-            v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: edge })
-            bt_models_options(mut v, pal, p, box, width)
-            v.rect("base", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: edge })
-            v.row("thinking", ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_FOOT - 1.0 }, align: .Center }) { mut v =>
-                v.row("brain", ui.Box { style: tool, w: .Fixed { pt: BT_MODELS_RAIL }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    bt_omp_button(mut v, .Picker)
-                    v.describe(ch_selection(false), "Cycle reasoning effort · Ctrl-T")
-                    bt_omp_brain(mut v, pal)
-                }
-                // Match omp_effort_tick for imported names while retaining the original label.
-                let level: u64 = if p.effort == "max" { 5 } else if p.effort == "persistent" { 4 } else { 0 }
-                for i in 0u64..BT_EFFORT_LABELS.len() { if BT_EFFORT_LABELS[i] == p.effort { level = i } }
-                let model = if p.rows.is_empty() { "" } else { p.rows[p.selected].label.clone() }
-                bt_omp_effort(mut v, pal, width - BT_MODELS_RAIL - 12.0, level.to_f32() / 5.0, p.effort, model)
             }
         }
         if rail > 0.0 {
-            v.col("chart", ui.Box { style: sheet, w: .Fixed { pt: rail - 10.0 }, h: .Fixed { pt: height } }) { mut v =>
-                bt_omp_frontier(mut v, pal, p, rail - 10.0, height)
+            let frame = bt_frontier_frame(p.frontier_ms, drop, height)
+            let scale = frame.scale
+            let chart = v.style(ui.Style {
+                transition: .Snap, opacity: frame.opacity,
+                bg: .Some(ch_tone(pal, if pal.focused { 0x0D0D13 } else { 0x15151B }, 0xEEEEF0).with_alpha(frame.fill)),
+                clip_children: true, radius: 17.0 * scale,
+                border: .Some(ch_tone(pal, 0x22222C, 0xD4D4D8)), border_w: scale,
+                shadow_alpha: frame.fill * (if pal.is_dark { 0.44 } else { 0.14 }),
+                shadow_blur: 14.0 * scale, shadow_dy: 7.0 * scale,
+            })
+            let span = rail - 10.0
+            v.col("preview", ui.Box { w: .Fixed { pt: span }, h: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: box.top + frame.dy, bottom: 0.0 } }) { mut v =>
+                v.col("chart", ui.Box { style: chart, w: .Fixed { pt: span * scale }, h: .Fixed { pt: height * scale } }) { mut v =>
+                    bt_omp_frontier(mut v, pal, p, span, height, scale)
+                }
             }
         }
+    }
+}
+
+/// Show the next section when its count fits but its first row does not.
+/// The heading itself has no hit target.
+priv fn bt_models_all_hint(p: BtOmpPicker, box: BtPickerBox, first: u64, end: u64) -> bool {
+    if !bt_models_grouped(p) || end <= first || p.offset + end != p.recent { return false }
+    let used = BT_MODELS_HEAD + BT_MODELS_FOOT + BT_MODELS_LIST_TOP + 2.0 * BT_MODELS_GROUP + (end - first).to_f32() * BT_MODELS_ROW
+    box.bottom - box.top >= used
+}
+
+priv fn bt_models_heading(mut v: ui.View<BtMsg>, p: BtOmpPicker, recent: bool, dim: ui.Color) {
+    let group = if recent { "Recent" } else { "All" }
+    let count = if recent { p.recent } else { p.total - p.recent }
+    v.row(group, ui.Box { w: .Fill, h: .Fixed { pt: BT_MODELS_GROUP }, align: .Center, gap: 6.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+        v.text("section", group, bt_omp_text(mut v, dim, 11.04, ui.FACE_MEDIUM))
+        v.text("total", "$count", bt_omp_text(mut v, dim, 10.0, ui.FACE_REGULAR))
     }
 }

@@ -53,6 +53,33 @@ priv fn Cache.load_all(mut c: Cache, store: str, oids: Vec<str>) needs { Disk } 
     }
 }
 
+// The source is only a candidate. Verify the exact Git blob before
+// caching its bytes. Missing, replaced or later-edited files fall back
+// to Git, as do links and remote exports.
+priv fn Cache.local_blob(mut c: Cache, x: Export, path: str, n: Node) -> bool needs { Disk } {
+    if x.source.is_empty() || x.apart || n.oid.len() != 40 || n.size > 8_388_608 { return false }
+    let at = std.path.join(x.source, path)
+    let real = try std.sys.Fs.resolve(at)
+    if !(real is .Ok(found) && found == at) { return false }
+    let stat = try std.sys.Fs.lstat(at)
+    if !(stat is .Ok(info) && info.kind is .File && info.len == n.size) { return false }
+    let opened = try std.sys.Fs.open(at, .ReadNonBlockNoFollow)
+    let .Ok(fd) = opened else { return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("blob ${n.size}\0")
+    let start = bytes.len()
+    while bytes.len() - start < n.size {
+        let offset = bytes.len() - start
+        let got = try std.sys.Fs.read_at(fd, offset, n.size - offset, mut bytes)
+        if !(got is .Ok(count) && count > 0) { return false }
+    }
+    if hex(std.crypto.sha1(bytes.view_of())[0..20]) != n.oid { return false }
+    c.blobs.insert(n.oid.clone(), bytes.view_of()[start..bytes.len()].to_vec())
+    c.bytes += n.size
+    true
+}
+
 /// Gets the files that tend to be read next together with `path`: those beside
 /// it, then those of the folders after its own. Starting Git once for each
 /// file, or even for each folder, took much of the time of a first read.
@@ -60,6 +87,7 @@ pub fn Cache.ahead(mut c: Cache, x: Export, path: str) needs { Disk } fails { Re
     let asked = match x.tree.get_view(path) { .Some(found) => found.to_owned(), .None => return }
     // Held already: nothing to look around for, on what is most reads.
     if asked.kind != FILE || c.blobs.contains(asked.oid) { return }
+    if c.local_blob(x, path, asked) { return }
     let room = std.num.min(c.limit / 2, 33554432)
     let total = asked.size
     let oids: Vec<str> = [asked.oid.clone()]

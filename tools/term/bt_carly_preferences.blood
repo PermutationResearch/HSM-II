@@ -1,0 +1,39 @@
+namespace bterm
+
+priv fn bt_carly_model(value: str) -> Result<str, str> {
+    let name = value.trim().clone()
+    if name.starts_with("-") || name.contains("\n") || name.contains("\r") || name.contains("\u{0}") {
+        return .Err("Use one model name or role")
+    }
+    .Ok(name)
+}
+
+priv fn bt_carly_memory_dir() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".config")
+    let agent = std.sys.Env.var("AGENT_CONFIG") ?? std.path.join(root, "agent")
+    std.path.join(agent, "memory")
+}
+
+priv fn bt_carly_agent(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    let prefs = m.tool_prefs.look
+    v.col("agent", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Agent")
+        if !m.tool_prefs.error.is_empty() { ch_settings_error(mut v, pal, m.tool_prefs.error) }
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            v.row("agent", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "Agent", "")
+                for (name, title) in [("code", "Blood"), ("omp", "OMP CLI")] {
+                    let selected = prefs.carly_agent == name
+                    let style = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    v.button_box(name, title, .Fixed { pt: 78.0 }, .Fixed { pt: 28.0 }, style, .SettingsAux("carly_agent", name.clone()))
+                    v.describe(ch_selection(selected), title)
+                }
+            }
+            bt_settings_field(mut v, pal, m, "carly_model", "Model", prefs.carly_model, "Agent default")
+        }
+        let note = if prefs.carly_agent == "omp" { "Starts the installed OMP CLI with its own sign-ins and tools. Use a trusted project. Choose a model or role such as @smol." } else { "New Carly conversations use this Blood Agent model. Leave empty for the configured default." }
+        v.text_box("note", note, .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+        bt_settings_link(mut v, pal, "open_carly_memory", "Open memory", "folder")
+        bt_settings_link(mut v, pal, "new_carly_block", "New conversation", "square.and.pencil")
+    }
+}

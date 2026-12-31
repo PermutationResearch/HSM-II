@@ -1,0 +1,62 @@
+namespace bterm
+
+priv fn bt_autosave_path() -> str needs { std.sys.Env } {
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+    std.path.join(state, "look/autosave")
+}
+
+priv fn bt_plugin_pause_path() -> str needs { std.sys.Env } {
+    std.path.join(bt_plugin_home(), ".disabled")
+}
+
+priv fn bt_plugins_enabled() -> bool needs { std.sys.Env, std.sys.Fs } {
+    !(std.sys.Fs.exists(bt_plugin_pause_path()) ?? true)
+}
+
+priv fn bt_workspace_marker(path: str, on: bool) -> Result<(), str> needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists(path) ?? return .Err("Cannot inspect preference")
+    if exists == on { return .Ok(()) }
+    if on {
+        let dir = std.path.parent(path) ?? return .Err("Missing parent folder")
+        if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) || (try std.sys.Fs.write_atomic(path, "")) is .Err(_) {
+            return .Err("Cannot enable preference")
+        }
+    } else if (try std.sys.Fs.remove(path)) is .Err(_) { return .Err("Cannot disable preference") }
+    .Ok(())
+}
+
+priv fn bt_workspace_look(mut prefs: LookPrefs, key: str, value: str) -> Result<(), str> {
+    match key {
+        "git_commits" => {
+            let n = if value.is_empty() { 200u64 } else { std.num.parse_u64(value) ?? 0u64 }
+            if n < 1 || n > 10000 { return .Err("Choose 1 to 10000 commits") }
+            prefs.git_commits = n
+        },
+        "notebook_format" if value == "png" || value == "retina" || value == "svg" => prefs.notebook_format = value.clone(),
+        "git_prune" => prefs.git_prune = value == "true",
+        "git_ff" => prefs.git_ff = value == "true",
+        "git_author" => prefs.git_author = value == "true",
+        "git_date" => prefs.git_date = value == "true",
+        "git_sha" => prefs.git_sha = value == "true",
+        "editor_lsp" => prefs.editor_lsp = value == "true",
+        "db_wrap" => prefs.db_wrap = value == "true",
+        _ => return .Err("Unknown Look preference"),
+    }
+    .Ok(())
+}
+
+priv fn bt_workspace_figures(mut v: ui.View<BtMsg>, pal: ChPalette, current: str) {
+    v.col("outputs", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Outputs")
+        v.row("figures", ch_row_box()) { mut v =>
+            ch_row_labels(mut v, pal, "Figure format", "")
+            for (name, title) in [("png", "PNG"), ("retina", "Retina"), ("svg", "SVG")] {
+                let selected = current == name
+                let style = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                v.button_box(name, title, .Fixed { pt: 64.0 }, .Fixed { pt: 28.0 }, style, .SettingsAux("notebook_format", name.clone()))
+                v.describe(ch_selection(selected), title)
+            }
+        }
+        v.text_box("hint", "Applies to Matplotlib in new Python Jupyter kernels. SVG is saved in the notebook.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 12.0, ui.FACE_REGULAR))
+    }
+}

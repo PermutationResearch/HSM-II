@@ -24,7 +24,8 @@ pub fn Places.export(p: Places, what: str) -> Export needs { Disk } fails { Refu
     if r.lazy {
         let listing = p.listing_file(what)
         x.linked = kind_of(listing) is .Some(_)
-        let rows = if x.linked { read(listing)? } else { x.listed(r.below)? }
+        if !x.linked { x.source = r.source.clone() }
+        let rows = if x.linked { read(listing)? } else { p.local_rows(x, r.below)? }
         x.add_rows(rows, r.created)?
         x.gone_file = p.gone_file(what)
         x.borrowed = r.borrowed.clone()
@@ -32,6 +33,15 @@ pub fn Places.export(p: Places, what: str) -> Export needs { Disk } fails { Refu
         for path in gone_paths(x.gone_file)? { x.gone.insert(path.clone(), true) }
     }
     x
+}
+
+// Bound repeat listing work to one immutable Git tree per state folder.
+pub fn Places.local_rows(p: Places, e: Export, tree: str) -> str needs { Disk } fails { Refused } {
+    let file = std.path.join(p.state, ".last-tree")
+    if (try read(file)) is .Ok(rows) && rows.starts_with("$tree\n") { return rows[tree.len() + 1..rows.len()].clone() }
+    let rows = e.listed(tree)?
+    let _ = try write(file, "$tree\n$rows")
+    rows
 }
 
 /// The files of a tree in the export's store, one row each with its size.

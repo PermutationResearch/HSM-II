@@ -51,8 +51,16 @@ and does not use the GitHub proxy.
 
 A wish is built only on the word of the owner or of somebody in `maintainers`.
 A program in `reviewers` is followed on our pull requests and never starts one.
-A pull request that changes what steers the bot (`.issues.json`, `.agent/`,
-`.agents/`) is not read or checked out, at any commit; the draft is a thumbs down.
+Before running a watched clone, use `issues project owner/name` to list launch
+inputs, or add `--next` for a read-only Flywheel suggestion. The report uses the
+watched path and the Blood Agent chosen by `AGENT_BIN`, then `CODE_AGENT_BIN`,
+then `code-agent`. Use matching builds. See [project inspection](../agent/README.md#before-opening-an-unfamiliar-project).
+
+Jobs set `AGENT_PROJECT_MODE=isolated` so interactive extension and MCP approvals
+cannot authorize a bot. Review and synchronization refuse changes to `.issues.json`,
+`.agent/`, `.agents/`, `.omp/`, recognized MCP and language server or debugger
+manifests, checkout rules and Flywheel gate policy before opening a review
+checkout. Both sides of a rename count. The refusal itself is a draft.
 
 A maintainer can order something with a comment that starts with `/agent`:
 
@@ -106,31 +114,32 @@ issue and reading a pull request take a `light` slot, where `cargo` may not
 compile: work that needs it is done again in a slot of `parallel`, and so is the
 building that a sorting leads to. Cleanups start no model and wait for no slot.
 
-| For each repository                                                    |                                                                                                                                                                    |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `profile`                                                              | How it is built and tested: `rust`, `python`, `npm`, `bun`, `go`, or one of your own `profiles`                                                                    |
-| `check`                                                                | Must pass, besides the new test                                                                                                                                    |
-| `gates`: `[{"name": "lint", "run": "make lint"}]`                      | More that must pass. `when` (files) and `script` (in package.json) say where it fits; `"changes": true` is for a formatter, whose changes go into the pull request |
-| `prepare`, `with`                                                      | A command for a new checkout, such as `npm ci`; folders to take along, such as `target`                                                                            |
-| `own`                                                                  | Read more `gates`, `prepare` and `with` from `.issues.json` in the default branch                                                                                  |
-| `engine`, `model`, `url`, `second`, `network`                          | As for `code-agent`. With `models`, each piece of work takes one of them                                                                                           |
-| `think`                                                                | `high`. Also a level as above, `auto`, or `""` for the engine's own way                                                                                            |
-| `budget`, `minutes`, `release_minutes`                                 | 2, 40, 60. For each call of `code-agent`: an issue takes two calls, sorting and mending                                                                            |
-| `maintainers`, `reviewers`, `skip`                                     | Who may give orders, whose reviews are followed, whose pull requests are not read                                                                                  |
-| `review`, `wishes`, `quiet_hours`, `release`, `tag`, `release_rounds`  | `true`, `false`, 4, none, `v`, 5. A failed run is a release if its commit message starts with `release`, or if we moved a tag there                                |
-| `labels`: `[{"name": "linux", "when": "only on Linux"}]`               | Labels besides the kind, with a `color` if you like. `issues labels owner/name` makes them and sets them right                                                     |
-| `ranks`: `["merge", "touch up", "decide", "later"]`                    | Labels for pull requests, the best first                                                                                                                           |
-| `protect`: `[".github", "deploy.sh"]`                                  | A review names these if they are changed                                                                                                                           |
-| `template`, `wish_template`: `["## Cause", "## Fix"]`                  | Headings that the text of a pull request must have                                                                                                                 |
-| `ask`, `assign`                                                        | Who is asked to review our pull requests, and who is assigned                                                                                                      |
-| `author`: `"Robo <robo@example.com>"`                                  | Who the commits are by, instead of you                                                                                                                             |
-| `parallel`                                                             | How much is worked on at once here                                                                                                                                 |
-| `eyes`                                                                 | Offer to put eyes on what came in                                                                                                                                  |
-| `max_image_bytes`                                                      | The largest picture that goes along with a text, 8388608 if nothing is said                                                                                        |
-| `toolchains`, `env`                                                    | See "The project's tools" and "Cache folders"                                                                                                                      |
-| `shared_caches`, `private_caches`, `reclaim_dirs`, `reclaim_max_depth` | See "Cache folders"                                                                                                                                                |
-| `artifact_caches`                                                      | See "Saved build output"                                                                                                                                           |
-| `rules`                                                                | What else the model should know when it sorts and answers. Another one stands beside `repos`, for all                                                              |
+| For each repository                                                    |                                                                                                                                                                                   |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `profile`                                                              | How it is built and tested: `rust`, `python`, `npm`, `bun`, `go`, or one of your own `profiles`                                                                                   |
+| `check`                                                                | Must pass, besides the new test                                                                                                                                                   |
+| `gates`: `[{"name": "lint", "run": "make lint"}]`                      | More that must pass. `when` (files) and `script` (in package.json) say where it fits; `"changes": true` is for a formatter, whose changes go into the pull request                |
+| `prepare`, `with`                                                      | A command for a new checkout, such as `npm ci`; folders to take along, such as `target`                                                                                           |
+| `ledger`                                                               | Enter each issue that is worked on in the [Flywheel](../flywheel/README.md) ledger of the clone, claim it, note the change and its pull request, and close it once that is merged |
+| `own`                                                                  | Read more `gates`, `prepare` and `with` from `.issues.json` in the default branch                                                                                                 |
+| `engine`, `model`, `url`, `second`, `network`                          | As for `code-agent`. With `models`, each piece of work takes one of them                                                                                                          |
+| `think`                                                                | `high`. Also a level as above, `auto`, or `""` for the engine's own way                                                                                                           |
+| `budget`, `minutes`, `release_minutes`                                 | 2, 40, 60. For each call of `code-agent`: an issue takes two calls, sorting and mending                                                                                           |
+| `maintainers`, `reviewers`, `skip`                                     | Who may give orders, whose reviews are followed, whose pull requests are not read                                                                                                 |
+| `review`, `wishes`, `quiet_hours`, `release`, `tag`, `release_rounds`  | `true`, `false`, 4, none, `v`, 5. A failed run is a release if its commit message starts with `release`, or if we moved a tag there                                               |
+| `labels`: `[{"name": "linux", "when": "only on Linux"}]`               | Labels besides the kind, with a `color` if you like. `issues labels owner/name` makes them and sets them right                                                                    |
+| `ranks`: `["merge", "touch up", "decide", "later"]`                    | Labels for pull requests, the best first                                                                                                                                          |
+| `protect`: `[".github", "deploy.sh"]`                                  | A review names these if they are changed                                                                                                                                          |
+| `template`, `wish_template`: `["## Cause", "## Fix"]`                  | Headings that the text of a pull request must have                                                                                                                                |
+| `ask`, `assign`                                                        | Who is asked to review our pull requests, and who is assigned                                                                                                                     |
+| `author`: `"Robo <robo@example.com>"`                                  | Who the commits are by, instead of you                                                                                                                                            |
+| `parallel`                                                             | How much is worked on at once here                                                                                                                                                |
+| `eyes`                                                                 | Offer to put eyes on what came in                                                                                                                                                 |
+| `max_image_bytes`                                                      | The largest picture that goes along with a text, 8388608 if nothing is said                                                                                                       |
+| `toolchains`, `env`                                                    | See "The project's tools" and "Cache folders"                                                                                                                                     |
+| `shared_caches`, `private_caches`, `reclaim_dirs`, `reclaim_max_depth` | See "Cache folders"                                                                                                                                                               |
+| `artifact_caches`                                                      | See "Saved build output"                                                                                                                                                          |
+| `rules`                                                                | What else the model should know when it sorts and answers. Another one stands beside `repos`, for all                                                                             |
 
 To use a gateway, name it under `providers` in the
 [settings of `code-agent`](../agent/README.md), and set `engine` to `local` and
@@ -271,7 +280,10 @@ profiles, which bubblewrap needs to confine the model's commands inside it.
   the model has worked is not repeated by itself, since that costs money again:
   `issues retry ID`.
 - Work goes on if the server stops. The next one takes over what was cut off, and
-  goes on with the change where it stood.
+  goes on with the change where it stood. If only a worker died, the `code-agent`
+  it had started is ended first.
+- What ended more than 30 days ago moves to `events/old`, once a day, and leaves
+  the lists of work. `issues ls --all`, `find`, `log` and `retry` still know it.
 - Keys and passwords that a program prints are left out of logs and drafts. Only
   those with a known form are found.
 - The folder holds private issues and the webhook's secret; only you can open it.

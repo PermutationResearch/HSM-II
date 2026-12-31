@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 95] = [
+priv const ORDERS: [(str, str); 99] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -61,6 +61,7 @@ priv const ORDERS: [(str, str); 95] = [
     ("/skills", "the skills there are"),
     ("/commands", "your own commands"),
     ("/mcp", "the MCP servers of this chat; add FILE"),
+    ("/experience", "show approved procedures, failure patterns and pending reviews; /experience history"),
     ("/memory", "what stays known between chats; /memory add FACT, drop N, find, tidy, about QUESTION, view, stats, diagnose, queue, sync or clear"),
     ("/learn", "keep what later chats should know from this one"),
     ("/init", "write an AGENTS.md for this project"),
@@ -74,6 +75,9 @@ priv const ORDERS: [(str, str); 95] = [
     ("/hub", "the helpers as they work (also Alt-A)"),
     ("/settings", "change settings from a list (also Alt-S)"),
     ("/hotkeys", "which keys do what"),
+    ("/knowledge", "read locally, pin /route, unpin, ask /route QUESTION, feedback useful|miss"),
+    ("/project", "inspect this checkout and launch files, or /project next for Flywheel"),
+    ("/flywheel", "issues that can start; /flywheel ID claims one and starts on it; drop ID, close ID WHY"),
     ("/worktree", "go on in a checkout of its own; with a name, called that (also /wt)"),
     ("/shell", "a shell with the limits the model has; /shell COMMAND runs that in the terminal"),
     ("/fast", "answers sooner for more money, where the server has that"),
@@ -85,7 +89,7 @@ priv const ORDERS: [(str, str); 95] = [
     ("/dictate", "speak instead of typing; again to stop"),
     ("/live", "talk with it by voice; again to stop (also Ctrl-L)"),
     ("/say", "reads the last answer aloud, or TEXT; /say on or off for every answer"),
-    ("/trust", "ask again whether to start the MCP servers this project names"),
+    ("/trust", "review and approve or disable project MCP servers"),
     ("/pack", "choose a plugin to add; or list, find, add, remove, on, off, upgrade, market"),
     ("/restart", "read all settings and instructions again"),
     ("/collab", "share this chat live: view for a link that only looks, stop, status, list, or a relay"),
@@ -114,6 +118,9 @@ priv fn Talk.commit_mine(mut t: Talk, rest: str, mut v: View) needs { Machine, s
 }
 
 pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    // A command can replace credentials, MCP configuration or the active session
+    // in place. Reopen from disk on the next turn even if the path is unchanged.
+    stop_omp()
     if !t.ext_lets(word, rest, v)? { return .Stay }
     let modes = t.ext_modes()
     let then = t.order(word, rest, mut v)?
@@ -136,7 +143,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/collab" => t.collab(rest, mut v)?,
         "/leave" => t.collab("stop", mut v)?,
         "/join" => {
-            if !v.screen { fail Failed { why: "use: agent join LINK" } }
+            if !v.screen { fail Failed { why: "use: code-agent join LINK" } }
             for s in shared_now() { if s.desk == t.mind.desk { fail Failed { why: "this chat is shared itself; /leave first" } } }
             let _ = link_of(rest, t.set.word("", "collab", "relay", ""))?
             hand_over("${quoted(t.mind.me)} join", rest)?
@@ -202,6 +209,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "talk.jsonl"))
             let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "todo.json"))
             t.settle()?
+            let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "compacted"))
             t.shop.keep_file("forgotten", "${exchanges(t.name).len()}")?
             let _ = ext_emit(t.mind.desk, "session_switch", "{\"reason\":\"new\"}")?
             let _ = ext_emit(t.mind.desk, "session_clear", "{}")?
@@ -248,7 +256,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
                 let got = choose_one("Model ·", all, "", at) ?? return .Stay
                 name = all[got.at].clone()
             }
-            if !name.is_empty() { name = if name == "next" || name == "prev" { t.next_model(name == "prev")? } else { t.model_named(name)? }; t.select_model(name)? }
+            if !name.is_empty() { name = if name == "next" || name == "prev" { t.next_model(name == "prev")? } else { t.model_named(name, !native_omp())? }; t.select_model(name)? }
             v.say("${DIM}model: ${if t.kept.model.is_empty() { "the engine's own" } else { plain(t.kept.model) }}$OFF\n")?
         },
         "/think" => {
@@ -260,7 +268,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
                 for k in 0..6 { if levels[k] == t.kept.think { at = (k + 1) % 6 } }
                 word = if at == 0 { "default" } else { levels[at].clone() }
             }
-            if !word.is_empty() { t.kept.think = if word == "default" { "" } else { word.clone() }; t.mind.think = t.kept.think.clone(); t.settle()? }
+            if !word.is_empty() { t.kept.picker_model = ""; t.mind.picker_model = ""; t.kept.think = if word == "default" { "" } else { word.clone() }; t.mind.think = t.kept.think.clone(); t.settle()? }
             v.say("${DIM}thinking: ${if t.kept.think.is_empty() { "the engine's default" } else { t.kept.think }}$OFF\n")?
         },
         "/activity" => {
@@ -400,9 +408,14 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             }
         },
         "/vibe" => {
-            if t.directing() { t.shop.tools = tools_left(t.set, ""); v.say("${DIM}the model works itself again$OFF\n")?; return .Stay }
+            if t.directing() {
+                // What it could not use before, it still cannot.
+                t.shop.tools = if t.shop.tools == HANDS_OFF { "" } else { t.shop.tools[0..t.shop.tools.len() - HANDS_OFF.len() - 1].clone() }
+                v.say("${DIM}the model works itself again$OFF\n")?
+                return .Stay
+            }
             if t.shop.helpers.most == 0 { t.shop.helpers.most = 3 }
-            t.shop.tools = HANDS_OFF.clone()
+            t.shop.tools = if t.shop.tools.is_empty() { HANDS_OFF.clone() } else { "${t.shop.tools},$HANDS_OFF" }
             v.say("${DIM}the model only directs; up to ${t.shop.helpers.most} helpers do the work. /vibe ends it$OFF\n")?
             if !rest.is_empty() { t.turn(rest, mut v)? }
         },
@@ -463,6 +476,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             far.close()
             v.say("${if all.is_empty() { "${DIM}none; /mcp add FILE$OFF" } else { plain(all) }}\n")?
         },
+        "/experience" => t.experience_order(rest, v)?,
         "/memory" => { t.memory_order(rest, mut v)? },
         "/learn" => { Halt.rearm(); v.begin(); t.learn(mut v)? },
         "/init" => t.turn("$INIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?,
@@ -480,6 +494,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/hub" => t.hub(mut v)?,
         "/settings" => t.panel(mut v)?,
         "/hotkeys" => t.hotkeys(v)?,
+        "/project" | "/knowledge" => v.say("${local_page(mut t, word, rest)?}\n")?,
+        "/flywheel" => t.flywheel(rest, mut v)?,
         "/worktree" | "/wt" => {
             let at = own_copy(t.kept.root, if rest.is_empty() { fresh_name("wt") } else { rest }, "", [])?
             wt_made(at)
@@ -562,12 +578,12 @@ pub fn Talk.weigh(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Fai
 }
 
 pub fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } {
-    if t.kept.engine is .Omp { return [row.value.clone() for row in t.omp_catalog("", false)?] }
+    if t.kept.engine is .Omp || t.native_catalog_enabled() { return [row.value.clone() for row in t.omp_catalog("", false)? if row.available] }
     choose(t.kept.model, t.kept.url)?.place.offered(20)?
 }
 
 priv fn Talk.picker_models(t: Talk) -> Vec<str> needs { Machine } fails { Failed } {
-    if t.kept.engine is .Omp { return t.models_here()? }
+    if t.kept.engine is .Omp || t.native_catalog_enabled() { return t.models_here()? }
     if t.kept.engine is .Local { return choose(t.kept.model, t.kept.url)?.place.offered(200)? }
     []
 }
@@ -576,7 +592,7 @@ priv fn Talk.picker_models(t: Talk) -> Vec<str> needs { Machine } fails { Failed
 /// `agent config set modelRoles.X` saves. The role `default` is this chat's too.
 priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } fails { Failed } {
     let all: Vec<str> = if v.screen { t.picker_models()? } else { [] }
-    if all.is_empty() { fail Failed { why: "there is no list to pick from; it is `agent config set modelRoles.NAME MODEL`" } }
+    if all.is_empty() { fail Failed { why: "there is no list to pick from; it is `code-agent config set modelRoles.NAME MODEL`" } }
     let at: u64 = 0
     for k in 0..all.len() { if all[k] == t.kept.model { at = k } }
     let model = choose_one("Model ·", all, "", at) ?? return
@@ -588,7 +604,7 @@ priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
     let role = choose_one("Role for ${all[model.at]} ·", shown, "", 0) ?? return
     // A server that has a name is saved under it, so a new chat finds it.
     let full = all[model.at].clone()
-    if t.kept.engine is .Local {
+    if t.kept.engine is .Local && !t.native_catalog_enabled() {
         for p in places()? { if p.url == std.text.trim_matches(t.kept.url, "/") { full = "${p.name}/${all[model.at]}"; break } }
     }
     // `modelRoleStorage`: all folders, this folder, or this run.
@@ -609,19 +625,38 @@ priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
 
 /// Choose an available model before leaving offline setup.
 pub fn Talk.select_model(mut t: Talk, name: str) needs { Machine } fails { Failed } {
-    if t.needs_login { model_ready(name, t.kept.url)?; t.needs_login = false }
+    // The cycle shortcuts and picker must both validate the selected route
+    // before changing the current model or saving it for resume.
+    if t.needs_login || (native_omp() && t.kept.engine is .Local && name != t.kept.model) {
+        let choice = model_ready(name, t.kept.url)?
+        if t.needs_login {
+            // A disconnected launch has no model capabilities to inherit.
+            t.mind.sees = !t.set.on_or("images", "blockImages", false) && t.set.on_or("chat", "pictures", choice.place.pictures)
+            t.mind.room = t.mind.how.room.limit(name, choice.room, t.set.number(-1.0, "chat", "context", 100_000.0).to_u64())
+            t.needs_login = false
+        }
+    }
+    if !t.kept.picker_model.is_empty() && t.kept.picker_model != name {
+        t.kept.picker_model = ""
+        t.mind.picker_model = ""
+        t.kept.think = ""
+        t.mind.think = ""
+    }
     t.kept.model = name.clone()
     t.mind.model = name.clone()
     t.settle()?
 }
 
 /// A model's name from a part of it, if only one fits.
-pub fn Talk.model_named(t: Talk, word: str) -> str needs { Machine } fails { Failed } {
+pub fn Talk.model_named(t: Talk, word: str, check_keys: bool = true) -> str needs { Machine } fails { Failed } {
     if !(t.kept.engine is .Local) { return word.clone() }
     // A name of ours, or a place and a model.
     if own_part("models")?.get_view(word) is .Some(_) { return word.clone() }
     let there = choose(word, t.kept.url)?
-    if there.place.url != std.text.trim_matches(t.kept.url, "/") { let _ = there.place.keys()?; return word.clone() }
+    if there.place.url != std.text.trim_matches(t.kept.url, "/") {
+        if check_keys { let _ = there.place.keys()? }
+        return word.clone()
+    }
     let all: Option<Vec<str>> = try t.models_here()
     let .Some(names) = all else { return word.clone() }
     if names.contains(word) { return word.clone() }
@@ -640,6 +675,8 @@ pub fn Talk.heir(t: Talk, brief: str, dir: str) -> str needs { Machine } fails {
     let kept = Kept { talk: "", branch: false, title: "", pinned: false, parent: t.name.clone(), brief: brief.clone(), ..t.kept.clone() }
     if !dir.is_empty() { kept.root = dir.clone() }
     std.sys.Fs.write_atomic(std.path.join(desk_of(other), "chat.json"), std.json.encode(kept))?
+    // An engine that is told the talk with each question needs it every time.
+    std.sys.Fs.write_atomic(std.path.join(desk_of(other), "compacted"), std.json.encode(Compacted { upto: 0, text: brief.clone() }))?
     other
 }
 

@@ -1,0 +1,31 @@
+namespace bterm
+
+test "turn usage excludes cached duplicates and never invents a cost" {
+    assert bt_footer_summary(BtOmpEvent { text: "3s · 1010 tokens in (900 cached), 190 out, $$0.0092" }) == "3s · 1.2k tok · $$0.0092 this turn"
+    assert bt_footer_summary(BtOmpEvent { ms: 2510, tokens: 900 }) == "2.5s · 900 tok this turn"
+    assert bt_footer_summary(BtOmpEvent { tokens: 9, title: "$$0.01" }) == "9 tok · $$0.01 this turn"
+    assert bt_footer_summary(BtOmpEvent {}) == ""
+}
+
+test "answer copy targets only the icon and returns unwrapped Markdown" {
+    let home = BtOmp { model: "fixture" }
+    let .Some(box) = bt_omp_layout(home, 900.0, 520.0) else { assert false; return }
+    box.top = 338.0
+    let raw = "**Ready** now\n\n猫"
+    home.events = [
+        BtOmpEvent { kind: "reply", state: "done", text: raw.clone() },
+        BtOmpEvent { kind: "status", state: "done", tokens: 100 },
+    ]
+    let chat = BtOmpChat { editor: home.clone(), box, busy: false, thread_top: 16.0 }
+    bt_event_rows(mut chat.rows, home.events, 8u64, BtOmpFolds {})
+    chat.end = chat.rows.len()
+    chat.start = chat.end - 1
+    let x = (900.0 - bt_omp_chat_width(900.0, "reader")) * 0.5
+    assert bt_footer_copy_at(chat, x + 11.0, 26.0, 900.0) == .Some(raw.clone())
+    assert bt_footer_copy_at(chat, x + 31.0, 26.0, 900.0) is .None
+    assert bt_footer_copy_at(chat, x + 11.0, 48.0, 900.0) is .None
+    chat.style = "spine"
+    let edge = (900.0 - bt_omp_chat_width(900.0, "spine")) * 0.5
+    assert bt_footer_copy_at(chat, edge + 4.0, 26.0, 900.0) is .None
+    assert bt_footer_copy_at(chat, edge + 29.0, 26.0, 900.0) == .Some(raw.clone())
+}

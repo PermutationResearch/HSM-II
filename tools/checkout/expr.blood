@@ -8,7 +8,7 @@ namespace checkout
 priv struct Seen { pub path: str, pub dir: bool, pub tracked: bool, pub ignored: bool, pub cachedir: bool, pub venvdir: bool, pub size: u64 }
 
 /// `.checkout-rules` has globs only, so that a folder named `dir` stays one.
-priv fn wants_expression(r: Rule) -> bool { r.from != ".checkout-rules" && is_expression(r.pattern) }
+priv fn wants_expression(r: Rule) -> bool { r.from != ".checkout-rules" && r.pattern != "secret" && is_expression(r.pattern) }
 
 /// Whether a rule's pattern needs the paths of the folder to be looked at.
 priv fn is_expression(pattern: str) -> bool {

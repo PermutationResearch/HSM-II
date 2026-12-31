@@ -25,3 +25,28 @@ test "an older read goes, but not from before a thought that Claude signed" {
     c.prune(mut signed)
     assert signed == before
 }
+
+test "an older read stays while no later one gave the file" {
+    let talk = read_twice("")
+    talk[4] = "{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"Failed: the file is locked\"}"
+    let before = talk.clone()
+    Compacting {}.prune(mut talk)
+    assert talk == before
+}
+
+test "a shorter form of a talk keeps calls with their answers, and the newest part" {
+    let long: str = std.text.repeat("word ", 4_000)
+    let all: Vec<str> = [
+        "{\"role\":\"system\",\"content\":\"rules\"}",
+        "{\"role\":\"user\",\"content\":${std.json.encode(long)}}",
+        "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}",
+        "{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":${std.json.encode(long)}}",
+        "{\"role\":\"user\",\"content\":\"last\"}",
+    ]
+    let some = condensed(all, 100_000)
+    assert some.len() == 5 && some[0] == all[0] && some[2] == all[2] && some[4] == all[4]
+    assert some[1].len() < 5_000 && some[3].len() < 5_000 && some[3].contains("\"tool_call_id\":\"a\"")
+    // An answer whose call is left out goes too.
+    let few = condensed(all, 1_000)
+    assert few.len() == 3 && few[0] == all[0] && few[2] == all[4]
+}

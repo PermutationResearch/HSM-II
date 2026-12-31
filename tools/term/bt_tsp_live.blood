@@ -12,7 +12,7 @@ priv fn bt_tsp_hello(payload: str, cols: u64) -> Option<BtTspReply> {
     for i in 0u64..versions.len() {
         let version = versions.at(i) ?? continue
         if version.as_u64() == .Some(1u64) {
-            return .Some(BtTspReply { kind: "r", body: "{\"r\":\"hello\",\"v\":1,\"term\":\"bterm\",\"cols\":$cols,\"kinds\":[\"col\",\"card\",\"text\",\"table\",\"button\",\"input\",\"editor\"],\"features\":[\"flow\",\"dock\"],\"credits\":2,\"apc\":65536}" })
+            return .Some(BtTspReply { kind: "r", body: "{\"r\":\"hello\",\"v\":1,\"term\":\"bterm\",\"cols\":$cols,\"kinds\":[\"col\",\"card\",\"text\",\"table\",\"button\",\"otp\",\"date\",\"calendar\",\"menu\",\"switch\",\"slider\",\"select\",\"tabs\",\"input\",\"editor\"],\"features\":[\"flow\",\"dock\",\"hold\"],\"credits\":2,\"apc\":65536}" })
         }
     }
     .None
@@ -50,6 +50,10 @@ priv fn bt_tsp_flush(mut app: BtApp, wi: u64, pi: u64, mux: view BtMux) needs { 
     let pane = app.wins[wi].model.panes[pi].id
     let pending = std.mem.replace(mut app.wins[wi].model.panes[pi].state.term.sink.tsp_pending, Vec.new<(str, str, u64)>())
     for (verb, doc, seq) in pending {
+        if verb == "typed" {
+            let _ = bt_type_into(mut app, wi, pane, doc, mux)
+            continue
+        }
         let reply = if verb == "q" {
             bt_tsp_hello(doc, app.wins[wi].model.panes[pi].state.term.size().cols) ?? continue
         } else if verb == "error" {

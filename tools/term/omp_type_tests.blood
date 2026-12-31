@@ -1,0 +1,42 @@
+namespace bterm
+
+test "omp type slots preserve monospace, weights and the measured shell body" {
+    assert bt_omp_font(13.0, ui.FACE_MONO).face == ui.FACE_MONO
+    assert bt_omp_font(14.0, ui.FACE_REGULAR).face == BT_OMP_REGULAR
+    assert bt_omp_font(13.0, ui.FACE_MEDIUM).face == BT_OMP_MEDIUM
+    assert bt_omp_font(18.0, ui.FACE_SEMIBOLD).face == BT_OMP_SEMIBOLD
+    let e = BtOmpEvent { kind: "tool", title: "Bash", state: "done", id: "s", text: "$$ seq 1 26\n${std.text.repeat("line\n", 25u64)}26" }
+    for open in [false, true] {
+        let rows: Vec<BtOmpRow> = []
+        bt_tool_block(mut rows, e, 90u64, BtOmpFolds { all: open })
+        let height: f32 = 0.0
+        for i in 1u64..rows.len() { height += rows[i].height }
+        assert height == (if open { 472.0 } else { 228.0 })
+    }
+}
+
+test "a running Bash command has one 36 pt inset line and a display-only prompt" {
+    let e = BtOmpEvent { kind: "tool", title: "Shell", state: "running", id: "s", text: "$$ sleep 12 && seq 1 26", ms: 810 }
+    let rows: Vec<BtOmpRow> = []
+    bt_tool_block(mut rows, e, 90u64, BtOmpFolds {})
+    assert rows.len() == 2 && rows[1].first && rows[1].last && rows[1].height == 36.0
+    assert bt_shell_source(rows[1].text, true) == "sleep 12 && seq 1 26"
+    assert bt_shell_source(rows[1].text, false) == e.text
+}
+
+test "omp Retina shell rows retain the half-point baseline in grouped work" {
+    assert bt_shell_pitch(0.0) == 16.0 && bt_shell_pitch(1.0) == 16.0 && bt_shell_pitch(2.0) == 16.5
+    let e = BtOmpEvent { kind: "tool", title: "Shell", state: "done", id: "s", text: "$$ sleep 12 && seq 1 26\n${std.text.repeat("line\n", 25u64)}26" }
+    for open in [false, true] {
+        let rows: Vec<BtOmpRow> = []
+        let folds = BtOmpFolds { fold_finished: false, shell_pitch: bt_shell_pitch(2.0) }
+        bt_fold_set(mut folds, "s", open)
+        bt_event_rows(mut rows, [e.clone(), BtOmpEvent { kind: "reply", state: "done", text: "Done" }], 90u64, folds)
+        let height: f32 = 0.0
+        for i in 2u64..rows.len() {
+            if rows[i].role is .Gap { break }
+            height += rows[i].height
+        }
+        assert height == (if open { 485.0 } else { 233.0 })
+    }
+}

@@ -6,27 +6,66 @@ namespace agent
 
 priv const BAR_ITEMS: str = "mode path git pr collab stream cost"
 
+/// Only advertise the keyboard route if Shift+Tab still means cycle.
+/// A custom binding may have reassigned or explicitly disabled it.
+priv fn omp_cycle_bound(line: Line) -> bool {
+    for pair in line.remap { if pair.0 == "\x1b[Z" { return false } }
+    for pair in line.keys { if pair.0 == "\x1b[Z" { return pair.1 == "/think next" } }
+    false
+}
+
+priv fn omp_model_levels(model: std.json.Value) -> Vec<str> {
+    let levels: Vec<str> = []
+    for item in parts_of(dig(model, ["thinking"])) {
+        let name = item.as_str() ?? continue
+        match name {
+            "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent" => if !levels.contains(name) { levels.push(name.clone()) },
+            _ => {},
+        }
+    }
+    levels
+}
+
+priv fn omp_next_effort(models: std.json.Value, id: str, current: str) -> str {
+    for model in parts_of(models) {
+        if text_at(model, "id") != id { continue }
+        let levels = omp_model_levels(model)
+        if levels.is_empty() { return "" }
+        for i in 0u64..levels.len() {
+            if levels[i] == current { return levels[(i + 1) % levels.len()].clone() }
+        }
+        return levels[0].clone()
+    }
+    ""
+}
+
 /// The bar as `name TAB text` lines: the provider if asked, the model, the
 /// effort, the folder, branch and pull request, the rest as listed, the cost.
 /// A terminal that lacks room drops from the end.
 priv fn Talk.bar_lines(t: Talk, branch: str) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
-    if !t.needs_login && t.set.yes("composer", "providerIcon") {
-        if t.kept.engine is .Omp {
+    let effort = t.kept.think.clone()
+    let icon = t.set.yes("composer", "providerIcon")
+    if !t.needs_login && (icon || native_omp()) {
+        if t.kept.engine is .Omp && icon {
             let span = std.text.splitn(t.kept.model, "/", 2u64)
             if span.len() == 2 && !span[0].is_empty() { out.push("provider\t${omp_field(span[0])}") }
         } else if t.kept.engine is .Local {
-            let chosen = try choose(t.mind.model, t.mind.url)
-            match chosen { .Ok(c) => out.push("provider\t${c.place.name}"), .Err(_) => {} }
+            if (try t.mind.choice()) is .Ok(c) {
+                if icon { out.push("provider\t${c.place.name}") }
+                if native_omp() && !c.think.is_empty() { effort = if c.think == "none" { "off" } else { c.think.clone() } }
+            }
         }
     }
     out.push("model\t${if t.needs_login { "No model connected" } else if t.kept.model.is_empty() { "own model" } else { t.kept.model }}")
-    if !t.kept.think.is_empty() { out.push("effort\t${t.kept.think}") }
+    if !effort.is_empty() { out.push("effort\t$effort") }
     let named: Vec<str> = []
     if t.set.value("composer", "bar") is .Some(_) { named = t.set.list("composer", "bar") } else { for n in std.text.split(BAR_ITEMS, " ") { named.push(n.clone()) } }
     let order: Vec<str> = []
     for first in ["path", "git", "pr"] { if named.contains(first) { order.push(first.clone()) } }
     for n in named { if !order.contains(n) && n != "cost" { order.push(n.clone()) } }
+    // A terminal must not suspend a chat that will act on its own.
+    if t.every > 0 { out.push("every\tevery ${t.every} s") }
     if named.contains("cost") { order.push("cost") }
     for n in order {
         let text: str = match n {
@@ -49,9 +88,11 @@ pub fn Talk.tell_bar(t: Talk, surface: str = "") needs { Machine, std.sys.Stdio 
     // Display metadata for the native model chip. Keep the actual model
     // identifier in the normal report for routing and older terminals.
     let window = 0u64
-    if ours && native_omp() && t.kept.engine is .Omp && !t.needs_login && t.set.value("ompImport", "models") is .Some(models) {
+    let has_effort = !t.kept.think.is_empty()
+    if ours && native_omp() && (t.kept.engine is .Omp || t.kept.engine is .Local) && !t.needs_login && t.set.value("ompImport", "models") is .Some(models) {
         for m in parts_of(models) {
             if text_at(m, "id") != t.kept.model { continue }
+            has_effort = has_effort || !omp_model_levels(m).is_empty()
             let title = omp_field(text_at(m, "name"))
             if !title.is_empty() { lines.push("omp_label\t$title") }
             window = dig(m, ["contextWindow"]).as_u64() ?? dig(m, ["context"]).as_u64() ?? 0u64
@@ -62,7 +103,14 @@ pub fn Talk.tell_bar(t: Talk, surface: str = "") needs { Machine, std.sys.Stdio 
     }
     if ours && !surface.is_empty() { lines.push("omp_chat\t$surface") }
     if ours && native_omp() {
-        if Addons.noted("omp_model") != t.kept.model { Addons.note("omp_usage", "") }
+        if has_effort && !t.needs_login && Addons.noted("omp_cycle") == "on" {
+            let style = if t.set.on_or("statusLine", "compactThinkingLevel", true) { "compact" } else { "full" }
+            lines.push("omp_effort\t$style")
+        }
+        if Addons.noted("omp_session") != t.name || Addons.noted("omp_model") != t.kept.model {
+            omp_reset_context()
+            Addons.note("omp_session", t.name)
+        }
         if (try spinner_pace(t.set)) is .Ok(pace) { lines.push("omp_pace\t${pace / 1_000_000}") }
         Addons.note("omp_model", t.kept.model)
         Addons.note("omp_window", "$window")

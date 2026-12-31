@@ -106,7 +106,7 @@ priv fn bt_report_picture(dir: str, opts: BtFeedback) -> Result<str, str> needs 
 
 /// Keep the report independent of the person's configuration and pane text.
 priv fn bt_report_body(kind: str, message: str, picture: str, log: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let out = "# Blood Terminal $kind\n\n$message$picture\n\n## Build\n\nBlood 0.0.23\n"
+    let out = "# Blood Terminal $kind\n\n$message$picture\n\n## Build\n\nBlood 0.0.26\n"
     let cmd = std.sys.command("/usr/bin/uname")
     std.sys.arg(mut cmd, "-srm")
     if (try std.sys.Process.run_status(cmd)) is .Ok(ran) { out.push("${ran.stdout.trim()}\n") }

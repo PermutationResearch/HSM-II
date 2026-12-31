@@ -31,9 +31,12 @@ const localSuites = new Map([
   ["node:tools/durable-js", `${blood}; also needs the pinned dquickts library`],
   ["node:tools/e2b", blood],
   ["node:tools/flywheel", blood],
+  ["node:tools/grouped-commit", `${blood}; set BLOOD_DURABLE to the built server`],
   ["node:tools/issues", `${blood}; also needs CHECKOUT_BIN and AGENT_BIN`],
+  ["node:tools/knowledge:native", "Trusted Blood and HSM executables, see tools/ci/README.md"],
   ["node:tools/look", `${blood}; build the terminal workspace first`],
   ["node:tools/term", `${blood}; built bterm, look and keep in one bundle`],
+  ["node:tools/term/session", "KEEP_BIN set to the built Keep program"],
   ["node:tools/microvm", `${blood}; boots microVMs`],
   ["node:scripts:agent-stack", "macOS sandbox-exec, ovnfs, code-index, oc and omp"],
   ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
@@ -460,6 +463,21 @@ function inventory(root) {
   );
   const extraGroups = new Map();
   const unassignedJavaScriptTests = [];
+  // Only these integration files need native programs. New knowledge tests
+  // default to full CI, whose reporter rejects skips.
+  const nativeKnowledge = new Set(
+    [
+      "cache",
+      "context",
+      "cross-worker",
+      "delta",
+      "feedback",
+      "integration",
+      "omp-cache-benchmark",
+      "project",
+      "transport-benchmark",
+    ].map((name) => `tools/knowledge/${name}.test.mjs`),
+  );
   for (const path of standalone) {
     const source = readFileSync(join(root, path), "utf8");
     const runner = /["']bun:test["']/.test(source)
@@ -478,11 +496,27 @@ function inventory(root) {
       !trackedSet.has(`${cwd}/SKILL.md`)
     )
       cwd = posix.dirname(cwd);
-    const id = `${runner}:${posix.dirname(path)}`;
+    const id = nativeKnowledge.has(path)
+      ? "node:tools/knowledge:native"
+      : path === "tools/term/limits_scope.test.mjs"
+        ? "node:tools/term:limits"
+        : `${runner}:${posix.dirname(path)}`;
     if (!extraGroups.has(id)) extraGroups.set(id, { runner, cwd, inputs: [] });
     extraGroups.get(id).inputs.push(path);
   }
   for (const [id, { runner, cwd, inputs }] of extraGroups) {
+    if (id === "node:tools/knowledge:native") {
+      suites.push({
+        id,
+        kind: "node",
+        runner: "bash",
+        cwd: ".",
+        args: ["tools/ci/native.sh", ...inputs],
+        inputs,
+        requirements: { notes: ["Local offline fixtures with explicit executable paths"] },
+      });
+      continue;
+    }
     const args = runner === "bun" ? ["test"] : ["--experimental-strip-types", "--test"];
     if (id === "node:tools/term") args.push("--test-concurrency=1");
     const notes = [

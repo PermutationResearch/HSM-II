@@ -11,7 +11,7 @@ priv const BT_CLOSED_KEPT: u64 = 20u64
 priv struct BtSavedNode { kept: str = "", cwd: str = "", dir: str = "", permille: u64 = 500, first: u64 = 0, second: u64 = 0 }
 
 @derive(std.Json)
-priv struct BtSavedTab { name: str = "", root: u64 = 0, focused: u64 = 0, nodes: Vec<BtSavedNode> = [] }
+priv struct BtSavedTab { name: str = "", tint: str = "", cpu_budget: u64 = 0, ram_budget: u64 = 0, scope_budget: bool = false, root: u64 = 0, focused: u64 = 0, nodes: Vec<BtSavedNode> = [] }
 
 @derive(std.Json)
 priv struct BtSavedWindow { key: u64 = 0, session: str = "main", locked: bool = false, active: u64 = 0, tabs: Vec<BtSavedTab> = [] }
@@ -52,6 +52,10 @@ priv fn bt_save_node(m: BtWinModel, tab: LyTab, at: u64, depth: u64, mut out: Bt
 priv fn bt_save_tab(m: BtWinModel, idx: u64) -> BtSavedTab {
     let out: BtSavedTab = BtSavedTab {}
     if idx >= m.ws.tabs.len() { return out }
+    out.tint = m.ws.tabs[idx].tint.clone()
+    out.cpu_budget = m.ws.tabs[idx].cpu_budget
+    out.ram_budget = m.ws.tabs[idx].ram_budget
+    out.scope_budget = m.ws.tabs[idx].scope_budget
     if m.ws.tabs[idx].title is .Some(t) { out.name = t.clone() }
     out.root = bt_save_node(m, m.ws.tabs[idx], m.ws.tabs[idx].root, 0u64, mut out)
     out
@@ -102,6 +106,15 @@ priv fn bt_restore_tab(mut ws: LyWorkspace, saved: BtSavedTab) -> Vec<BtLeaf> {
     let seen: Vec<bool> = Vec.filled<bool>(saved.nodes.len(), false)
     tab.root = bt_build_node(mut ws, saved, saved.root, mut seen, mut tab, mut leaves)
     if tab.focused.raw == 0u64 && !leaves.is_empty() { tab.focused = leaves[0u64].pane }
+    tab.tint = saved.tint.clone()
+    tab.cpu_budget = bt_budget_checked(saved.cpu_budget, false)
+    tab.ram_budget = bt_budget_checked(saved.ram_budget, true)
+    tab.scope_budget = saved.scope_budget
+    if tab.scope_budget && (tab.cpu_budget != saved.cpu_budget || tab.ram_budget != saved.ram_budget) {
+        // Refuse this malformed policy at launch instead of silently dropping a cap.
+        tab.cpu_budget = 0
+        tab.ram_budget = 0
+    }
     if !saved.name.is_empty() { tab.title = .Some(saved.name.clone()) }
     ws.tabs.push(tab)
     ws.active = ws.tabs.len() - 1u64

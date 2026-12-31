@@ -80,17 +80,25 @@ pub fn look(s: Settings, r: Repo, all: bool) -> u64 needs { Own } fails { Refuse
         let open = if r.forgejo.is_empty() { pages("repos/${r.name}/issues?state=open&sort=created&direction=asc")? } else { r.forge_pages("/issues?state=open")? }
         for x in open { news.push(x.clone()) }
     }
+    let waiting = std.path.join(home(), "index/${flat(r.name)}.drafts")
+    let drafted: Vec<str> = [x.clone() for x in std.text.lines(std.sys.Fs.read_text(waiting) ?? "") if !x.is_empty()]
+    let before = drafted.clone()
     for i in news {
         let n = number_at(i, ["number"])
         let pull = !dig(i, ["pull_request"]).is_null()
         let open = text_at(i, ["state"]) == "open"
         let fresh = stamp(text_at(i, ["created_at"])) >= start || all
         let kind = if pull { "pull_request" } else { "issues" }
-        if open && !fresh || !open && stamp(text_at(i, ["closed_at"])) < start { continue }
+        // It was a draft when we saw it, and is none now.
+        let ready = open && pull && r.forgejo.is_empty() && drafted.contains("$n") && !(dig(i, ["draft"]).as_bool() ?? false)
+        if open && !fresh && !ready || !open && stamp(text_at(i, ["closed_at"])) < start { continue }
         let whole = if pull && !r.forgejo.is_empty() { r.forge("/pulls/$n")? } else if pull { gh(["api", "repos/${r.name}/pulls/$n"])? } else { i.clone() }
-        let said = arrive(s, kind, as_event(r.name, if open { "opened" } else { "closed" }, "\"${if pull { "pull_request" } else { "issue" }}\":${whole.encode()}"))?
+        drafted = [x.clone() for x in drafted if x != "$n"]
+        if open && pull && (dig(whole, ["draft"]).as_bool() ?? false) { drafted.push("$n") }
+        let said = arrive(s, kind, as_event(r.name, if ready { "ready_for_review" } else if open { "opened" } else { "closed" }, "\"${if pull { "pull_request" } else { "issue" }}\":${whole.encode()}"))?
         if said.starts_with("taken") { taken += 1 }
     }
+    if drafted != before { put(waiting, std.text.join(drafted, "\n"))? }
     let comments = if r.forgejo.is_empty() { pages("repos/${r.name}/issues/comments?sort=updated&direction=asc&since=$from")? } else { r.forge_pages("/issues/comments?since=$from")? }
     for item in comments {
         let c = if r.forgejo.is_empty() { item.clone() } else { r.forge_comment(item) }

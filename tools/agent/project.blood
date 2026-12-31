@@ -1,0 +1,110 @@
+namespace agent
+
+// Unattended jobs must never reuse the operator's interactive project approvals.
+pub fn isolated_project() -> bool needs { std.sys.Env } {
+    std.sys.Env.var("AGENT_PROJECT_MODE") == .Some("isolated")
+}
+
+// Inspect each component without traversing a project-provided link. An
+// unreadable path is not evidence that the project has no launch hooks.
+priv fn surface_kind(root: str, relative: str) -> str needs { std.sys.Fs } {
+    let path = root.clone()
+    for name in std.text.split(relative, "/") {
+        path = std.path.join(path, name)
+        let found = try std.sys.Fs.lstat(path)
+        match found {
+            .Err(e) => return if e.kind is .NotFound { "" } else { "unreadable" },
+            .Ok(s) => match s.kind {
+                .Symlink => return "link",
+                .File => return "file",
+                .Dir => {},
+                _ => return "special",
+            },
+        }
+    }
+    "directory"
+}
+
+priv fn project_inputs() -> Vec<str> {
+    let paths = [p.clone() for p in PROJECT_FOLDERS]
+    for p in SERVER_FILES { paths.push(p.0.clone()) }
+    for p in [".codex/config.toml", ".omp/mcp.json", ".omp/settings.json", ".omp/plugin-overrides.json", ".agent/plugin-overrides.json", ".agent/config.json", ".issues.json", ".o2/ovnfs.yml", ".checkout-rules", ".beads/policy.yaml"] { paths.push(p.clone()) }
+    for stem in ["lsp", "dap"] {
+        for folder in ["", ".agent", ".omp", ".claude"] {
+            for f in files_in(folder, stem) { paths.push(f.clone()) }
+        }
+    }
+    paths
+}
+
+// The checkout keeps this record outside the copy. Never infer a source
+// from a matching directory name alone, a file in the copy, or a Git remote.
+priv fn copy_source(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let name = std.path.file_name(root) ?? return ""
+    let home = std.sys.Env.var("HOME") ?? return ""
+    let state = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    let base = std.sys.Env.var_non_empty("CHECKOUTS_STATE") ?? std.path.join(state, "checkouts")
+    if !base.starts_with("/") || surface_kind(base, "$name/record.json") != "file" { return "" }
+    let file = std.path.join(base, "$name/record.json")
+    let record = std.json.Value.parse(file_text(file) ?? return "") ?? return ""
+    if text_at(record, "name") != name || text_at(record, "path") != root { return "" }
+    let source = text_at(record, "source")
+    if source.starts_with("/") { source } else { "" }
+}
+
+// A report belongs only to the operator, never to a bot or a model turn.
+// Use the native reader unless a trusted helper has been selected explicitly.
+priv fn knowledge_report(dir: str, route: str) -> str needs { Machine } fails { Failed } {
+    if isolated_project() { fail Failed { why: "knowledge is disabled for isolated jobs" } }
+    let url = std.sys.Env.var_non_empty("BLOOD_KNOWLEDGE_URL") ?? fail Failed { why: "set BLOOD_KNOWLEDGE_URL to the local blood-knowledge snapshot" }
+    if !url.starts_with("http://127.0.0.1:") { fail Failed { why: "expected a local blood-knowledge snapshot" } }
+    if !route.starts_with("/") || route.starts_with("//") || plain(route) != route {
+        fail Failed { why: "expected a local route starting with /" }
+    }
+    let root = std.sys.Fs.resolve(dir) ?? fail Failed { why: "cannot resolve project folder" }
+    let bin = std.sys.Env.var_non_empty("BLOOD_KNOWLEDGE_BIN") ?? return knowledge_native(url, root, route)?
+    if !bin.starts_with("/") { fail Failed { why: "set BLOOD_KNOWLEDGE_BIN to an absolute executable path" } }
+    let cmd = std.sys.command(bin)
+    std.sys.in_dir(mut cmd, "/")
+    for arg in ["read", "--dir", root, "--route", route.clone()] { std.sys.arg(mut cmd, arg) }
+    cmd.env = .Some(["BLOOD_KNOWLEDGE_URL=$url", "PATH=/usr/bin:/bin"])
+    let result = talk(cmd, "") ?? fail Failed { why: "cannot run BLOOD_KNOWLEDGE_BIN" }
+    if result.code != 0 { fail Failed { why: plain(clip(result.note, 500)) } }
+    plain(result.text)
+}
+
+priv fn local_report(dir: str, word: str, rest: str) -> str needs { Machine } fails { Failed } {
+    if word == "/knowledge" { return knowledge_report(dir, if rest.is_empty() { "/" } else { rest.clone() })? }
+    if !rest.is_empty() && rest != "next" { return "Use /project or /project next" }
+    project_report(dir, rest == "next")?
+}
+
+// A local report only. Never run git, a model, the extension host or MCP here.
+// In particular do not expose args, headers, environment or project file text.
+pub fn project_report(dir: str, next: bool) -> str needs { Machine } fails { Failed } {
+    let start = std.sys.Fs.resolve(dir) ?? fail Failed { why: "cannot resolve project folder" }
+    if surface_kind(start, ".") != "directory" { fail Failed { why: "expected a project folder" } }
+    let p = project_of(start)
+    let (ledger, source) = (p.ledger.clone(), p.source.clone())
+    let paths = project_inputs()
+    let review: Vec<str> = []
+    for root in p.roots {
+        for x in paths {
+            let kind = surface_kind(root, x)
+            if !kind.is_empty() { review.push("  ${std.json.encode(std.path.join(root, x))} ($kind)") }
+        }
+    }
+    let lines: Vec<str> = ["Folder  ${std.json.encode(start)}", "Checkout  ${std.json.encode(checkout_bin())}", "Flywheel  ${if ledger.is_empty() { "no project ledger" } else { std.json.encode(ledger) }}"]
+    if !source.is_empty() { lines.push("Checkout source  ${std.json.encode(source)}") }
+    if isolated_project() { lines.push("Isolated job   Project extensions, tools and MCP are disabled") }
+    if review.is_empty() { lines.push("No known project launch files found") }
+    else {
+        lines.push("Review before running code or granting write access")
+        for line in review { lines.push(line.clone()) }
+    }
+    if next {
+        let said = flywheel(ledger, "", ["next"])?
+        lines.push("\nFlywheel suggestion (untrusted project text)\n${plain(std.text.trim(said))}")
+    }
+    std.text.join(lines, "\n")
+}

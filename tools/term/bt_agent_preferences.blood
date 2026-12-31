@@ -1,0 +1,355 @@
+namespace bterm
+
+priv fn bt_pref_toggle(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, label: str, on: bool) {
+    ch_settings_toggle(mut v, key, pal, label, on, .SetPreference(key.clone(), if on { "false" } else { "true" }, false))
+}
+
+/// Both alternatives stay visible, and each writes its own explicit value.
+priv fn bt_pref_pair(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, title: str, current: str,
+    left: str, left_value: str, right: str, right_value: str, quoted: bool) {
+    v.row(key, ch_row_box()) { mut v =>
+        ch_row_labels(mut v, pal, title, "")
+        for (label, value) in [(left.clone(), left_value.clone()), (right.clone(), right_value.clone())] {
+            let selected = current == value
+            let style = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+            let width: f32 = if label.len() > 9u64 { 130.0 } else { 65.0 }
+            v.button_box(value, label, .Fixed { pt: width }, .Fixed { pt: 28.0 }, style, .SetPreference(key.clone(), value.clone(), quoted))
+            v.describe(ch_selection(selected), "$title · $label")
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum BtPreferenceMenu { Engine, Tab, Right, Below }
+
+/// Ask only on user-initiated actions. A programmatic split with its own
+/// command and a restored keeper must never stop at the chooser.
+priv fn bt_ask_for_program(cfg: BtConfig, action: BtAction) -> Option<BtPreferenceMenu> {
+    if cfg.new_pane_program != "ask" { return .None }
+    match action {
+        .NewTab => .Some(BtPreferenceMenu.Tab),
+        .SplitRight => .Some(BtPreferenceMenu.Right),
+        .SplitDown => .Some(BtPreferenceMenu.Below),
+        _ => .None,
+    }
+}
+
+priv fn bt_pref_engine_label(engine: str) -> str {
+    match engine {
+        "omp" => "omp", "codex" => "Codex", "claude" => "Claude", "local" => "Local", _ => "Profile",
+    }
+}
+
+priv fn bt_pref_engine_choices(current: str) -> Vec<str> {
+    let options: Vec<str> = []
+    for name in ["profile", "omp", "codex", "claude", "local"] {
+        let label = bt_pref_engine_label(name)
+        options.push(if current == name { "✓  $label" } else { label.clone() })
+    }
+    options
+}
+
+priv fn bt_pref_engine_choice(current: str, picked: str) -> Option<str> {
+    let options = bt_pref_engine_choices(current)
+    let engines: Vec<str> = ["profile", "omp", "codex", "claude", "local"]
+    for i in 0u64..engines.len() {
+        if options[i] == picked && engines[i] != current { return .Some(engines[i].clone()) }
+    }
+    .None
+}
+
+priv fn bt_preferred_agent(cfg: BtConfig) -> str needs { std.sys.Env } {
+    let args = bt_agent_launch_words(cfg)
+    let words = bt_agent_words(args.view_of())
+    bt_login_line(words.view_of())
+}
+
+/// Native menus are presented between event batches, like the voice device
+/// chooser. Only a recognized selection can save a preference or open a pane.
+priv fn bt_show_preference_menu(mut app: BtApp, win_id: u64, menu: BtPreferenceMenu, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.is_headless { return }
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let options: Vec<str> = if menu == .Engine { bt_pref_engine_choices(app.cfg.agent_engine) } else { ["Shell", "Agent"] }
+    let choice = web.context_choice(app.wins[wi].sh.host_handle(), app.wins[wi].pointer_x, app.wins[wi].pointer_y, options)
+    if menu == .Engine {
+        let engine = bt_pref_engine_choice(app.cfg.agent_engine, choice) ?? return
+        if bt_set(mut app, win_id, "agent_engine", engine, true, mux, now_ns) is .Err(why) {
+            bt_set_toast(mut app, win_id, why.clone(), now_ns)
+        }
+        return
+    }
+    if choice != "Shell" && choice != "Agent" { return }
+    let cmd = if choice == "Agent" { bt_preferred_agent(app.cfg) } else { "" }
+    if menu == .Tab {
+        let cwd = bt_focused_cwd(app, win_id)
+        bt_open_tab(mut app, win_id, cwd, cmd, mux, now_ns)
+    } else {
+        let dir = if menu == .Right { SplitDir.Horizontal } else { SplitDir.Vertical }
+        bt_exec_split(mut app, win_id, dir, cmd, mux, now_ns)
+    }
+}
+
+/// Only the New Tab and explicit Split actions consult this preference.
+/// Programmatic commands, restored keepers and initial windows retain their owners.
+priv fn bt_new_pane_command(app: BtApp, tab: bool) -> str needs { std.sys.Env } {
+    if app.is_headless || app.is_demo || !app.to_show.is_empty() { return "" }
+    if app.cfg.new_pane_program == "shell" { return "" }
+    if app.cfg.new_pane_program == "agent" { return bt_preferred_agent(app.cfg) }
+    let standard = bt_chat_launch("", tab, false)
+    if !standard.is_empty() && app.cfg.agent_engine != "profile" { return bt_preferred_agent(app.cfg) }
+    standard
+}
+
+/// A move crossing the pane boundary changes keyboard focus without
+/// synthesizing a click or selecting text. Captured drags bypass this handler.
+priv fn bt_mouse_focus(mut m: BtWinModel, x: f32, y: f32) -> bool {
+    if !m.cfg.focus_follows_mouse || !m.is_focused || !(m.overlay is BtOverlay.None) { return false }
+    if m.ws.front is .Some(_) || bt_over_desk(m, x, y) || x < bt_side_w(m) { return false }
+    let res = ly_compute_rects(m.ws, bt_ws_bounds(m), bt_gap(m.cfg))
+    if bt_hit_divider(res.dividers.view_of(), x, y) is .Some(_) { return false }
+    let hit = bt_hit_pane(res.panes.view_of(), x, y) ?? return false
+    // Approaching the pane menu previews its controls. Only entering the
+    // underlying content should redirect keystrokes to another session.
+    if bt_grip_zone(hit.rect, x, y) != .Hidden && bt_grip_allowed(m, hit.pane) { return false }
+    let from_desk = m.desk_focused
+    m.desk_focused = false
+    if ly_active_pane(m.ws) == .Some(hit.pane) { return from_desk }
+    ly_focus_pane(mut m.ws, hit.pane)
+}
+
+/// Try ordinary navigation first. To wrap, evaluate the same spatial
+/// scores from just beyond the opposite edge without cycling through panes.
+priv fn bt_focus_with_edge(mut m: BtWinModel, dir: NavDir, bounds: LyRect) -> bool {
+    if ly_focus_dir(mut m.ws, dir, bounds) { return true }
+    if m.cfg.tab_edge == "stay" || m.ws.front is .Some(_) || m.ws.active >= m.ws.tabs.len() { return false }
+    if m.ws.tabs[m.ws.active].zoomed is .Some(_) { return false }
+    if m.cfg.tab_edge == "next" {
+        if m.ws.tabs.len() < 2u64 { return false }
+        return ly_cycle_tab(mut m.ws, if dir == .Left || dir == .Up { -1i64 } else { 1i64 })
+    }
+    if m.cfg.tab_edge != "wrap" { return false }
+    let active = ly_active_pane(m.ws) ?? return false
+    let placed = ly_compute_rects(m.ws, bounds, 0.0f32)
+    let src: Option<LyRect> = .None
+    for p in placed.panes { if p.pane == active { src = .Some(p.rect); break } }
+    let origin = src ?? return false
+    match dir {
+        .Left => { origin.x += bounds.w },
+        .Right => { origin.x -= bounds.w },
+        .Up => { origin.y += bounds.h },
+        .Down => { origin.y -= bounds.h },
+    }
+    let best: Option<(PaneId, LyNavScore)> = .None
+    for p in placed.panes {
+        if p.pane == active { continue }
+        let score = ly_eval_nav_candidate(origin, p.rect, dir, 0.001f32) ?? continue
+        if best is .Some(prior) && !ly_nav_is_better(score, prior.1, 0.001f32) { continue }
+        best = .Some((p.pane, score))
+    }
+    let picked = best ?? return false
+    ly_focus_pane(mut m.ws, picked.0)
+}
+
+priv fn bt_settings_general(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    v.col("general", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Tabs and splits")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            v.row("new_pane_program", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "New tabs and splits open", "")
+                for (name, title) in [("shell", "Shell"), ("agent", "Agent"), ("ask", "Ask every time"), ("profile", "Default")] {
+                    if name == "ask" && !(m.platform is ui.terminal.HostPlatform.MacOs) { continue }
+                    let selected = m.cfg.new_pane_program == name
+                    let st = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    let width: f32 = if name == "ask" { 110.0 } else { 62.0 }
+                    v.button_box(name, title, .Fixed { pt: width }, .Fixed { pt: 28.0 }, st, .SetPreference("new_pane_program", name.clone(), true))
+                    v.describe(ch_selection(selected), "New tabs and splits open · $title")
+                }
+            }
+            v.row("block_placement", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "Place new blocks", "")
+                for (name, title) in [("fit", "Where they fit"), ("right", "Right"), ("below", "Below")] {
+                    let selected = m.cfg.block_placement == name
+                    let st = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    let width: f32 = if name == "fit" { 112.0 } else { 64.0 }
+                    v.button_box(name, title, .Fixed { pt: width }, .Fixed { pt: 28.0 }, st, .SetPreference("block_placement", name.clone(), true))
+                    v.describe(ch_selection(selected), "Place new blocks · $title")
+                }
+            }
+            bt_settings_field(mut v, pal, m, "shell", "Shell", m.cfg.shell, "Login shell")
+            bt_pref_pair(mut v, pal, "new_tabs_in_home", "New tabs start in", if m.cfg.new_tabs_in_home { "true" } else { "false" },
+                "Current directory", "false", "Start folder", "true", false)
+            bt_settings_field(mut v, pal, m, "start_folder", "Start folder", m.cfg.start_folder, "~")
+            v.row("tab_edge", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "At the edge of a tab", "")
+                for (name, title) in [("stay", "Stay"), ("next", "Next tab"), ("wrap", "Wrap around")] {
+                    let selected = m.cfg.tab_edge == name
+                    let st = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    let width: f32 = if name == "wrap" { 108.0 } else { 74.0 }
+                    v.button_box(name, title, .Fixed { pt: width }, .Fixed { pt: 28.0 }, st, .SetPreference("tab_edge", name.clone(), true))
+                    v.describe(ch_selection(selected), "At the edge of a tab · $title")
+                }
+            }
+            bt_pref_toggle(mut v, pal, "focus_follows_mouse", "Focus follows mouse", m.cfg.focus_follows_mouse)
+        }
+    }
+    v.col("selection", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Selection")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            ch_settings_toggle(mut v, "copy_select", pal, "Copy on select", m.cfg.copy_on_select, .ToggleCopyOnSelect)
+        }
+    }
+    v.col("links", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Links")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_pref_pair(mut v, pal, "link_click", "Open links with", m.cfg.link_click, "Click", "click", "Modifier-click", "cmd", true)
+            bt_pref_pair(mut v, pal, "web_links", "Open web links in", m.cfg.web_links, "Blood", "pane", "Default browser", "system", true)
+        }
+    }
+}
+
+/// This policy gates only desktop notifications. The in-app inbox still
+/// records missed activity, and errors remain visible independently of success.
+priv fn bt_agent_notifies(cfg: BtConfig, mood: keep.Mood) -> bool {
+    match mood {
+        .Blocked => cfg.notify_attention,
+        .Done => cfg.notify_finished,
+        .Error => true,
+        _ => false,
+    }
+}
+
+/// Program OSC alerts have their own preference, independent of agent status.
+priv fn bt_filter_program_notes(mut news: keep.News, enabled: bool) {
+    if enabled { return }
+    news.notes.clear()
+    news.listed.clear()
+}
+
+priv fn bt_foreground_sound(cfg: BtConfig, mood: keep.Mood, front: bool, focused: bool) -> bool {
+    cfg.sound_in_front && front && !focused && bt_agent_notifies(cfg, mood)
+}
+
+priv fn bt_agent_alert(mut app: BtApp, wi: u64, pi: u64, news: keep.News) needs { std.sys.Process } {
+    let pane = app.wins[wi].model.panes[pi].id
+    if news.calls is .Some(report) {
+        app.wins[wi].model.panes[pi].unread_agent = !bt_in_sight(app.wins[wi].model, pane)
+        if !app.cfg.sound_in_front || app.is_headless || app.is_demo || !(std.os.target() is .MacOs) { return }
+        let front = false
+        for w in app.wins { if w.model.is_focused { front = true } }
+        let focused = app.wins[wi].model.is_focused && ly_active_pane(app.wins[wi].model.ws) == .Some(pane)
+        if bt_foreground_sound(app.cfg, report.mood, front, focused) {
+            bt_in_background("exec /usr/bin/afplay /System/Library/Sounds/Pop.aiff", [])
+        }
+    } else if !bt_has_agent_alert(app.wins[wi].model.panes[pi].reports) {
+        app.wins[wi].model.panes[pi].unread_agent = false
+    }
+}
+
+priv fn bt_has_agent_alert(reports: keep.Reports) -> bool {
+    for report in reports.all { if report.mood is .Blocked | .Done | .Error { return true } }
+    false
+}
+
+priv fn bt_badge_count(m: BtWinModel) -> u64 {
+    let count = 0u64
+    for pane in m.panes {
+        if pane.unread_agent && bt_has_agent_alert(pane.reports) { count += 1u64 }
+    }
+    count
+}
+
+priv fn bt_sync_dock_badge(mut app: BtApp) needs { ui.desktop.Host } {
+    if app.is_headless || app.is_demo || !(std.os.target() is .MacOs) { return }
+    let count = 0u64
+    if app.cfg.dock_badge {
+        for w in app.wins { count += bt_badge_count(w.model) }
+    }
+    if count == app.sent_badge { return }
+    let label: Option<str> = if count == 0 { .None } else { .Some("$count") }
+    let _ = try ui.desktop.set_dock_badge(label)
+    app.sent_badge = count
+}
+
+priv fn bt_idle_delay(cfg: BtConfig, temporary: Option<u64>) -> u64 {
+    if temporary is .Some(ns) { return ns }
+    if cfg.hibernate_idle { 900_000_000_000u64 } else { 0u64 }
+}
+
+priv fn bt_settings_agents(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    v.col("agent_defaults", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Default")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            if m.platform is ui.terminal.HostPlatform.MacOs {
+                v.row("agent_engine", ch_row_box()) { mut v =>
+                    ch_row_labels(mut v, pal, "Agent", "")
+                    let title = bt_pref_engine_label(m.cfg.agent_engine)
+                    let st = ch_segment_style(mut v, pal, .Idle)
+                    v.button_box("choose", "$title  ⌄", .Fixed { pt: 144.0 }, .Fixed { pt: 28.0 }, st, .ChooseAgentEngine)
+                    v.describe(ch_selection(false), "Agent · $title")
+                }
+            } else {
+                bt_settings_cycle(mut v, pal, "agent_engine", "Agent", m.cfg.agent_engine, ["profile", "omp", "codex", "claude", "local"])
+            }
+            if m.cfg.agent_engine == "omp" {
+                bt_settings_field(mut v, pal, m, "agent_model", "Default model", m.cfg.agent_model, "Use omp profile")
+            }
+            v.row("placement", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "Agent opens", "")
+                for name in ["split", "replace", "tab"] {
+                    let title = if name == "tab" { "New tab" } else if name == "replace" { "Replace" } else { "Split" }
+                    let selected = name == m.cfg.agent_opens
+                    let st = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    v.button_box(name, title, .Fixed { pt: 72.0 }, .Fixed { pt: 28.0 }, st, .SetPreference("agent_opens", name.clone(), true))
+                    v.describe(ch_selection(selected), "Agent opens · $title")
+                }
+            }
+            v.text_box("placement_help", "Replace parks the only idle shell in a tab. Otherwise it splits.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 11.5, ui.FACE_REGULAR))
+        }
+    }
+    v.col("agent", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Chat")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            v.row("style", ch_row_box()) { mut v =>
+                ch_row_labels(mut v, pal, "Chat style", "")
+                for title in ["Reader", "Spine", "Console"] {
+                    let name = std.text.lower(title)
+                    let selected = name == m.cfg.chat_style
+                    let st = ch_segment_style(mut v, pal, if selected { .Selected } else { .Idle })
+                    v.button_box(name, title, .Fixed { pt: 67.0 }, .Fixed { pt: 28.0 }, st, .SetPreference("chat_style", name.clone(), true))
+                    v.describe(ch_selection(selected), title)
+                }
+            }
+            bt_pref_toggle(mut v, pal, "fold_work", "Fold work", m.cfg.fold_work)
+            bt_pref_toggle(mut v, pal, "fold_finished_work", "Fold finished work", m.cfg.fold_finished_work)
+            bt_pref_toggle(mut v, pal, "fold_thinking", "Fold thinking", m.cfg.fold_thinking)
+            let lines = m.cfg.thought_lines
+            let less = std.num.max(1u64, lines.saturating_sub(1u64))
+            let more = std.num.min(5u64, lines + 1)
+            ch_settings_stepper(mut v, "thought_lines", pal, "Thought lines", "$lines",
+                .SetPreference("thought_lines", "$less", false), .SetPreference("thought_lines", "$more", false))
+            bt_pref_toggle(mut v, pal, "context_line", "Context line", m.cfg.context_line)
+            bt_pref_toggle(mut v, pal, "keep_composer_open", "Keep composer open", m.cfg.keep_composer_open)
+        }
+    }
+    bt_voice_settings(mut v, pal, m.cfg)
+    v.col("agents", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Notifications")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_pref_toggle(mut v, pal, "notify_attention", "Needs attention", m.cfg.notify_attention)
+            bt_pref_toggle(mut v, pal, "bring_waiting", "Bring to the middle", m.cfg.bring_waiting)
+            bt_pref_toggle(mut v, pal, "notify_finished", "Turn finished", m.cfg.notify_finished)
+            if std.os.target() is .MacOs {
+                bt_pref_toggle(mut v, pal, "dock_badge", "Dock badge", m.cfg.dock_badge)
+                bt_pref_toggle(mut v, pal, "sound_in_front", "Sound while Blood is in front", m.cfg.sound_in_front)
+            }
+        }
+        v.text_box("scope", "Desktop notifications apply to panes out of sight. The inbox keeps missed activity.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 11.5, ui.FACE_REGULAR))
+    }
+    v.col("hibernation", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Hibernation")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            bt_pref_toggle(mut v, pal, "hibernate_idle", "Hibernate idle panes", m.cfg.hibernate_idle)
+        }
+        v.text_box("scope", "Pause background agents after 15 minutes of reported inactivity. Focusing a pane resumes it.", .Fill, .Hug, ch_text_style(mut v, ch_quiet(pal), 11.5, ui.FACE_REGULAR))
+    }
+}

@@ -32,6 +32,7 @@ pub struct Ed {
     encoding: str = "utf-8"
     /// Long lines go on below instead of sliding.
     wrap: bool = false
+    line_numbers: str = "absolute"
     said: str = ""
     asks: str = ""
     words: str = ""
@@ -164,12 +165,21 @@ priv fn read_file(path: str, asked: str) -> (str, str) needs { Disk } fails { Fa
     }
 }
 
+priv fn editor_preferences(mut e: Ed, prefs: LookPrefs) {
+    let lower = std.text.lower(e.path)
+    let markdown = lower.ends_with(".md") || lower.ends_with(".markdown")
+    let prose = markdown || lower.ends_with(".txt") || lower.ends_with(".text") || lower.ends_with(".rst")
+    e.formed = markdown && prefs.markdown_rendered
+    e.wrap = if prose { prefs.wrap_text } else { prefs.wrap_code }
+    e.line_numbers = prefs.line_numbers.clone()
+}
+
 /// Opens `path`, which need not exist yet, with what was left unsaved.
 pub fn open_text(path: str, line: u64) -> Ed needs { Disk } fails { Failed } {
     let (encoding, disk) = if std.sys.Fs.exists(path) ?? false { read_file(path, "")? } else { ("utf-8", "") }
     let e = Ed { path: path.clone(), lines: split_lines(disk), curs: [Cur { row: 0, col: 0 }], disk: disk.clone(), encoding: encoding.clone() }
     if encoding != "utf-8" { e.said = "Read as $encoding, and saved so; alt-e reads it another way" }
-    e.formed = path.ends_with(".md") || path.ends_with(".markdown")
+    editor_preferences(mut e, look_prefs())
     e.auto = std.sys.Fs.exists(std.path.join(state_dir(), "autosave")) ?? false
     let draft = std.sys.Fs.read_text(draft_of(path)) ?? ""
     if !draft.is_empty() && draft != disk {

@@ -26,6 +26,27 @@ struct OmpStream {
     changed_thoughts: Vec<u64> = []
 }
 
+/// A burst of adjacent text deltas can share a dock frame. The caller still
+/// applies every event and its privacy filters before checking the cadence.
+struct OmpFrames { kind: str = "", sent: u64 = 0, pending: bool = false }
+
+fn OmpFrames.ready(mut f: OmpFrames, e: OmpEvent, now: u64) -> bool {
+    let kind = if e.type == "message_update" { text_at(e.assistantMessageEvent, "type") } else { "" }
+    let delta = kind == "text_delta" || kind == "thinking_delta"
+    f.pending = delta && kind == f.kind && now >= f.sent && now - f.sent < 16 && !omp_redacted(e.assistantMessageEvent)
+    f.kind = kind
+    if !f.pending { f.sent = now }
+    !f.pending
+}
+
+/// Never hold a partial frame while waiting for more output from the child.
+fn OmpFrames.flush_before_read(mut f: OmpFrames, remaining: [u8]) -> bool {
+    if !f.pending { return false }
+    for b in remaining { if b == 10 { return false } }
+    f.pending = false
+    true
+}
+
 fn OmpStream.span_index(mut s: OmpStream, mut blocks: Vec<OmpEventBlock>, key: str, kind: str, title: str, now: u64) -> u64 {
     for span in s.active {
         if span.key != key { continue }
@@ -78,6 +99,7 @@ priv fn omp_tool_title(name: str, args: std.json.Value, root: str) -> str {
     }
     if name != "read" && name != "write" && name != "edit" { return title }
     let path = text_at(args, "path")
+    if name == "edit" && path.is_empty() { path = sloppy_preview(text_at(args, "input")).0 }
     if !root.is_empty() && path.starts_with("$root/") { path = path[root.len() + 1..path.len()].clone() }
     if path.is_empty() || path.starts_with("/") || path.starts_with("~") || path.contains("..") || path.contains(":") || path.contains("\\") || path.contains("?") || path.contains("=") || path.contains("\n") || path.contains("\t") { return title }
     let label = plain(clip(path, 96))
@@ -118,6 +140,10 @@ priv fn omp_input(name: str, args: std.json.Value) -> str {
         "edit" | "apply_patch" => {
             for field in ["input", "patch", "diff"] {
                 let patch = text_at(args, field)
+                if name == "edit" && field == "input" {
+                    let preview = sloppy_preview(patch).1
+                    if !preview.is_empty() { return omp_display(preview) }
+                }
                 if !patch.is_empty() { return omp_display(patch) }
             }
             omp_change(mut lines, text_at(args, "old"), text_at(args, "new"))
@@ -440,3 +466,43 @@ fn OmpStream.update_span(mut s: OmpStream, mut v: View, e: OmpEvent, line: str, 
 }
 
 fn omp_millis() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+/// A local model emits pieces straight to View. Keep a single logical block
+/// through the turn so only the terminal decides where to wrap it.
+fn View.local_thinking(mut v: View, piece: str, end: bool) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if end && v.local_stream.thinking.piece.is_empty() { return }
+    let now = omp_millis()
+    let i = v.local_stream.span_index(mut v.events, "thought", "thought", "Thinking", now)
+    v.local_stream.thinking.piece.push(piece)
+    let text = v.local_stream.thinking.piece.clone()
+    let held = if end { 0u64 } else { v.local_veil.unfinished(text) }
+    v.events[i].text = hidden(v.local_veil.hide(plain(text[0..text.len() - held])))
+    v.events[i].expanded = v.expand_thinking
+    if end {
+        let _ = v.local_stream.finish_span(mut v.events, "thought", now)
+        v.local_stream.thinking.piece = ""
+    }
+    v.publish_events()?
+}
+
+/// Feed the same presentation logic as OMP, including custom renderers,
+/// visibility, image limits and redaction. Local calls run sequentially.
+fn View.local_tool(mut v: View, name: str, text: str, end: bool) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let event = OmpEvent { toolName: name.clone() }
+    if end {
+        event.type = "tool_execution_end"
+        let encoded = std.json.encode(text)
+        event.result = std.json.Value.parse("{\"content\":[{\"type\":\"text\",\"text\":$encoded}]}") ?? std.json.Value.Null
+    } else {
+        event.type = "tool_execution_start"
+        event.args = std.json.Value.parse(text) ?? std.json.Value.Null
+    }
+    let stream = std.mem.replace(mut v.local_stream, OmpStream { turn: 0 })
+    let changed = stream.tool_span(mut v, event, .Null, omp_millis())
+    v.local_stream = move stream
+    if changed && v.local_stream.changed_tool is .Some(i) {
+        v.events[i].title = hidden(v.local_veil.hide(v.events[i].title))
+        v.events[i].text = hidden(v.local_veil.hide(v.events[i].text))
+        v.publish_events()?
+    }
+}

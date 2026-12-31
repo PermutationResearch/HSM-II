@@ -57,7 +57,7 @@ pub fn start_news_of_us(set: Settings, me: str) -> Option<str> needs { Machine }
     let _ = start_git_said(source, ["fetch", "--quiet"])
     let n = start_git_said(source, ["rev-list", "--count", "HEAD..@{u}"])
     if n.is_empty() || n == "0" { return .None }
-    if !auto { return .Some("$n new commits of this program; `agent update` builds them") }
+    if !auto { return .Some("$n new commits of this program; `code-agent update` builds them") }
     let cmd = std.sys.command(me)
     std.sys.arg(mut cmd, "update")
     let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })

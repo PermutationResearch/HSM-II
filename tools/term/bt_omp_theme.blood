@@ -172,3 +172,20 @@ test "omp themes resolve profile settings, token chains and a full ANSI table" {
     assert bt_omp_sheet(r##"{"terminal":{"ansi":[1,2]}}"##, false) is .None
     assert bt_omp_sheet(r##"{"colors":[]}"##, false) is .None
 }
+
+/// Use resolved colours so the chooser, per-pane themes and Follow omp all
+/// select the same chat surfaces, including when the name is an alias.
+priv fn bt_is_cosmos(pal: ChPalette) -> bool {
+    pal.is_dark && pal.bg == bt_hex(0x07070du32) && pal.fg == bt_hex(0xdcd8f0u32)
+}
+
+test "Cosmos resolves the OMP name, selection, chat and terminal ANSI palette" {
+    let name = bt_omp_look("theme:\n  dark: dark-cosmos", "dark")
+    let .Some(t) = bt_theme_by_name(name) else { assert false; return }
+    assert bt_theme_index(name) == bt_theme_index("Cosmos")
+    assert bt_theme_is_dark("cosmos") == .Some(true)
+    assert t.ansi[0] == bt_hex(0x24213au32) && t.ansi[15] == bt_hex(0xf4f1ffu32)
+    let pal = ChPalette { bg: t.bg, fg: t.fg, is_dark: true, focused: true }
+    assert bt_is_cosmos(pal)
+    assert bt_omp_backdrop(true, true, ch_bg(pal, 1.0)).gradient is .Some(_)
+}

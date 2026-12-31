@@ -566,7 +566,21 @@ pub async fn run_streaming_json(
     session_id: String,
     writer: &mut impl Write,
 ) -> anyhow::Result<bool> {
+    run_streaming_json_with_prefix(config, prompt, session_id, writer, None).await
+}
+
+/// As run_streaming_json, with a caller-reviewed reference on the first request only.
+pub async fn run_streaming_json_with_prefix(
+    config: HeadlessConfig,
+    prompt: String,
+    session_id: String,
+    writer: &mut impl Write,
+    prefix: Option<hsm_agent_provider_http::ProjectPrefix>,
+) -> anyhow::Result<bool> {
     validate_host_model_binding(config.host_model_binding.as_ref(), Some(&config.model))?;
+    if prefix.is_some() && config.provider_protocol != ProviderProtocol::OpenAiCompatible {
+        anyhow::bail!("project references require an OpenAI-compatible chat transport");
+    }
     let journal = match config.journal_path.clone() {
         Some(journal_path) => Some(Arc::new(
             tokio::task::spawn_blocking(move || open_locked_journal(&journal_path))
@@ -575,12 +589,14 @@ pub async fn run_streaming_json(
         )),
         None => None,
     };
-    let mut runtime = build_runtime_session(
+    let (mut runtime, _) = build_runtime_session_with_resume(
         &config,
         &session_id,
         journal,
         RuntimeSurface::HeadlessCli,
         None,
+        None,
+        prefix,
     )?;
     let host_model_binding = config.host_model_binding.clone();
     let terminal = runtime
@@ -731,18 +747,6 @@ pub async fn run_replay_streaming_json_with_overrides_and_timeout(
     Ok(terminal.is_success())
 }
 
-fn build_runtime_session(
-    config: &HeadlessConfig,
-    session_id: &str,
-    journal: Option<Arc<File>>,
-    surface: RuntimeSurface,
-    mcp_catalog: Option<Arc<mcp_bridge::McpToolCatalog>>,
-) -> anyhow::Result<RuntimeSession> {
-    let (runtime, _) =
-        build_runtime_session_with_resume(config, session_id, journal, surface, mcp_catalog, None)?;
-    Ok(runtime)
-}
-
 type ProviderStateCapture = Arc<Mutex<Option<ProviderResumeState>>>;
 
 struct StateCapturingExecutor {
@@ -780,6 +784,7 @@ fn build_runtime_session_with_resume(
     surface: RuntimeSurface,
     mcp_catalog: Option<Arc<mcp_bridge::McpToolCatalog>>,
     resume: Option<ProviderResumeState>,
+    prefix: Option<hsm_agent_provider_http::ProjectPrefix>,
 ) -> anyhow::Result<(RuntimeSession, ProviderStateCapture)> {
     let durable_cursor = config
         .journal_path
@@ -810,12 +815,13 @@ fn build_runtime_session_with_resume(
     });
     let service = match config.provider_protocol {
         ProviderProtocol::OpenAiCompatible => {
-            let provider_config = OpenAiCompatibleConfig::new(
+            let mut provider_config = OpenAiCompatibleConfig::new(
                 config.provider_base_url.clone(),
                 config.model.clone(),
                 config.request_timeout,
             )
             .with_api_key(config.api_key.clone());
+            provider_config.project_prefix = prefix;
             let model = match journal {
                 Some(journal) => OpenAiCompatibleModel::with_journal(provider_config, journal),
                 None => OpenAiCompatibleModel::new(provider_config),
@@ -1513,6 +1519,7 @@ async fn prepare_loaded_acp_worker(
         RuntimeSurface::ProtocolAdapter,
         mcp_catalog,
         Some(resume),
+        None,
     )
     .map_err(AcpLoadPreparationError::Runtime)?;
     let claim = authority
@@ -1732,6 +1739,7 @@ where
                                 journal.clone(),
                                 RuntimeSurface::ProtocolAdapter,
                                 mcp_catalog.clone(),
+                                None,
                                 None,
                             ) {
                                 Ok(runtime) => runtime,
