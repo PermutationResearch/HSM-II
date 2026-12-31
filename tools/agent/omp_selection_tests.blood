@@ -1,0 +1,76 @@
+namespace agent
+
+test "native draft selection copies original UTF8 across wraps and replaces a paste once" {
+    let l = Line { home: true, text: "green 🌱 plant\nsecond", at: 5 }
+    let _ = l.take(std.bytes.of_str("\x1b[93;1~"))
+    let dock = omp_editor_props(l, l.rows(10, true), "")
+    assert dock.selection_text == "green 🌱 plant\nsecond"
+    assert dock.row_starts.len() > 2
+    let _ = l.take(std.bytes.of_str("\x1b[200~abc\nxyz\x1b[201~"))
+    assert l.text == "abc\nxyz" && l.at == 7 && l.draft_span() is .None
+    let _ = l.take(std.bytes.of_str("\x1b[1;2D\x1b[1;2D\x1b[93;2~"))
+    assert l.text == "abc\nx"
+}
+
+test "native draft drag handles reverse selection and never splits a scalar" {
+    let l = Line { home: true, text: "a🌱b", at: 5, home_starts: [0u64] }
+    let _ = l.take(std.bytes.of_str("\x1b[94;0;2;1~"))
+    assert l.at == 5 && l.draft_span() is .None
+    let _ = l.take(std.bytes.of_str("\x1b[94;0;1;1~"))
+    assert l.draft_span() == .Some((1u64, 5u64))
+    let _ = l.take(std.bytes.of_str("x"))
+    assert l.text == "axb" && l.at == 2
+}
+
+test "native fragmented paste waits for the closing marker and replaces once" {
+    let l = Line { home: true, text: "draft", at: 5, remap: [("x", "\r"), ("y", "@dequeue")] }
+    let _ = l.take(std.bytes.of_str("\x1b[93;1~"))
+    assert l.take(std.bytes.of_str("\x1b[20")) == .Nothing && l.paste_active()
+    assert l.take(std.bytes.of_str("0~")) == .Nothing
+    assert l.take(std.bytes.of_str("xy")) == .Nothing
+    let bytes = std.bytes.of_str("🌱\r\ttail\x1b")
+    for i in 0u64..bytes.len() {
+        assert l.take(bytes[i..i + 1]) == .Nothing
+        assert l.text == "draft" && l.draft_span() == .Some((0u64, 5u64))
+    }
+    l.settle()
+    assert l.take(std.bytes.of_str("[201")) == .Nothing && l.text == "draft"
+    assert l.take(std.bytes.of_str("~\x1b[201~")) == .Nothing
+    assert !l.paste_active() && l.text == "xy🌱\n\ttail" && l.draft_span() is .None
+    assert l.undone.len() == 1
+}
+
+test "native fragmented paste keeps secret and large payloads out of the draft" {
+    let large = Line { menu_from: 3 }
+    let _ = large.take(std.bytes.of_str("\x1b[200~one\ntwo"))
+    assert large.text.is_empty() && large.offered.is_empty()
+    let _ = large.take(std.bytes.of_str("\nthree\x1b[201~"))
+    assert large.text.is_empty() && large.offered == "one\ntwo\nthree"
+    let secret = Line { veils: true, menu_from: 1 }
+    let suffix = std.text.repeat("x", 24)
+    let _ = secret.take(std.bytes.of_str("\x1b[200~sk-"))
+    let _ = secret.take(std.bytes.of_str(suffix))
+    assert secret.text.is_empty() && secret.secret.is_empty()
+    let _ = secret.take(std.bytes.of_str("\x1b[201~"))
+    assert secret.secret == "sk-$suffix" && secret.text.is_empty() && secret.offered.is_empty()
+    let dock = omp_editor_props(secret, secret.rows(80), "")
+    assert !omp_editor_frame(dock, 1, secret.text).contains(suffix)
+}
+
+test "native Copy Draft keeps exact tabs and rows outside the editor viewport" {
+    let rows = std.text.repeat("quoted \"🌱\"\n", 24)
+    for raw in ["tab\tfield", "$rows-end"] {
+        let l = Line { home: true, text: raw.clone(), at: raw.len() }
+        let top = 0u64
+        let visible = omp_draft(l, 80, 40, mut top)
+        if raw.contains("\n") { assert top > 0 && visible.rows.len() == 18 }
+        let dock = omp_editor_props(l, visible, "")
+        assert dock.text != raw
+        let props = std.json.Value.parse(omp_editor_json(dock, raw)) ?? std.json.Value.Null
+        assert text_at(props, "source_text") == raw && text_at(props, "text") == dock.text
+        assert text_at(props, "bar").is_empty()
+        assert omp_editor_frame(dock, 2, raw).contains("\"source_text\"")
+        assert !omp_editor_frame(dock, 3, dock.text).contains("\"source_text\"")
+        assert !omp_editor_frame(dock, 4).contains("\"source_text\"")
+    }
+}

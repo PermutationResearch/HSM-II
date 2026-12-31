@@ -70,7 +70,7 @@ pub fn Shop.tool_web_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
 pub fn Shop.web_search(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<ToolSearchCall>("web_search", input)?
     if !one_of(["", "day", "week", "month", "year"], a.recency) { fail Failed { why: "recency is day, week, month or year" } }
-    if !a.provider.is_empty() && !knob_on(s.root, "providers", "webSearchProviderChoice", false) { fail Failed { why: "the person chooses the search engine; they can let you with `agent config providers.webSearchProviderChoice true`" } }
+    if !a.provider.is_empty() && !knob_on(s.root, "providers", "webSearchProviderChoice", false) { fail Failed { why: "the person chooses the search engine; they can let you with `code-agent config providers.webSearchProviderChoice true`" } }
     let shown = if a.limit > 0 { a.limit } else if a.num_search_results > 0 { a.num_search_results } else { 8 }
     let asked = if a.num_search_results > 0 { a.num_search_results } else { shown }
     s.search_with(a.query, asked, a.provider, WebTune { recency: a.recency.clone(), max_tokens: a.max_tokens, temperature: a.temperature }, shown)?

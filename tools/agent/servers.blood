@@ -13,6 +13,7 @@ priv fn servers_of(path: str) -> std.json.Value needs { std.sys.Fs } fails { Fai
 pub fn usual_servers(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let out: Vec<str> = []
     let seen: Vec<str> = []
+    if isolated_project() { return "" }
     let files: Vec<str> = [own_file()]
     for p in packs(root) { files.push(std.path.join(p, "mcp.json")) }
     for f in files {

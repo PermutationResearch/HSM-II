@@ -121,6 +121,13 @@ priv fn counts(desk: str) -> Vec<u64> needs { std.sys.Fs } {
     out
 }
 
+/// Fractional premium units, reported by some providers. Legacy token
+/// files have only the six original counters.
+fn premium_requests(desk: str) -> f64 needs { std.sys.Fs } {
+    let parts = std.text.split(file_text(std.path.join(desk, "tokens")) ?? "", " ")
+    if parts.len() > 6 { std.num.parse_f64(parts[6]) ?? 0.0 } else { 0.0 }
+}
+
 /// The tokens of the chat so far: sent, received, read from the cache, and how
 /// fast the last answer came.
 pub fn Talk.tokens(t: Talk) -> (u64, u64, u64, u64) needs { std.sys.Fs } {
@@ -136,10 +143,11 @@ priv fn Talk.spent_ms(t: Talk) -> u64 needs { std.sys.Fs } { counts(t.mind.desk)
 /// `first` when its first word came.
 pub fn Mind.count_tokens(m: Mind, u: Usage, asked: i64, first: i64) needs { std.sys.Fs, std.sys.Clock } {
     let had = counts(m.desk)
+    let premium = premium_requests(m.desk) + u.premiumRequests
     let now = std.sys.Clock.wall().ns
     let took: u64 = if first > 0 { (now - first).to_u64() } else { 0 }
     let rate: u64 = if took > 0 { u.completion_tokens * 1_000_000_000 / took } else { 0 }
-    let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "tokens"), "${had[0] + u.prompt_tokens} ${had[1] + u.completion_tokens} ${had[2] + u.prompt_cache_hit_tokens} $rate ${had[4] + u.cache_creation_tokens} ${had[5] + (now - asked).to_u64() / 1_000_000}")
+    let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "tokens"), "${had[0] + u.prompt_tokens} ${had[1] + u.completion_tokens} ${had[2] + u.prompt_cache_hit_tokens} $rate ${had[4] + u.cache_creation_tokens} ${had[5] + (now - asked).to_u64() / 1_000_000} $premium")
 }
 
 /// `12.3k` for a count of thousands; nothing for none.

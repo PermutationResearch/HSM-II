@@ -2,6 +2,52 @@
 /// applies at once.
 namespace look
 
+/// Shared with Blood Terminal's Databases and Notebooks settings.
+@derive(std.Json)
+priv struct LookPrefs {
+    show_hidden: bool = false,
+    line_numbers: str = "absolute",
+    markdown_rendered: bool = true,
+    wrap_code: bool = false,
+    wrap_text: bool = false,
+    db_rows: u64 = 500,
+    db_foreign: bool = false,
+    db_null: str = "",
+    notebook_python: str = "",
+    notebook_stop: bool = true,
+    notebook_lines: bool = false,
+    notebook_timing: bool = false,
+    editor_keys: Vec<str> = [],
+    editor_lsp: bool = true,
+    git_prune: bool = false,
+    git_ff: bool = true,
+    git_commits: u64 = 200,
+    git_author: bool = true,
+    git_date: bool = true,
+    git_sha: bool = true,
+    db_wrap: bool = false,
+    notebook_format: str = "png",
+    carly_agent: str = "code",
+    carly_model: str = "",
+}
+
+priv fn look_prefs_path() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".config")
+    std.path.join(root, "look/terminal.json")
+}
+
+priv fn look_prefs() -> LookPrefs needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(look_prefs_path()) ?? return LookPrefs {}
+    let prefs = std.json.decode<LookPrefs>(text) ?? return LookPrefs {}
+    if prefs.db_rows < 1 || prefs.db_rows > 100000 { prefs.db_rows = 500 }
+    if prefs.git_commits < 1 || prefs.git_commits > 10000 { prefs.git_commits = 200 }
+    prefs
+}
+
+priv fn notebook_python(prefs: LookPrefs) -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("LOOK_PYTHON") ?? if prefs.notebook_python.is_empty() { "python3" } else { prefs.notebook_python.clone() }
+}
+
 priv fn page_of_key(key: str) -> str {
     for p in ["theme", "font", "cursor", "padding", "window", "opacity", "blur", "color", "line_", "mono", "bold"] { if key.starts_with(p) { return "Appearance" } }
     for p in ["scroll", "shell", "copy", "paste", "quote", "bell", "option", "clipboard", "file_links"] { if key.starts_with(p) { return "Terminal" } }
@@ -31,4 +77,37 @@ pub fn set_pref(key: str, value: str) -> str needs { Disk } fails { Failed } {
     let bterm = std.sys.Env.var("HSM_BTERM") ?? fail Failed { why: "This works inside Blood Terminal" }
     let _ = said_by("/", bterm, ["ctl", "set", key.clone(), value.clone()], 0)?
     "$key is now $value"
+}
+
+test "Look settings preserve command defaults and pass SQLite display values as argv" {
+    let prefs = LookPrefs {}
+    assert prefs.db_rows == 500 && !prefs.db_foreign && prefs.db_null.is_empty()
+    assert prefs.notebook_stop && !prefs.notebook_timing && !prefs.notebook_lines
+    assert sqlite_args("file", "select 1", true, prefs) == ["-header", "-column", "file", "select 1"]
+    prefs.db_null = "(not set)"
+    prefs.db_foreign = true
+    assert sqlite_args("file", "select 1", true, prefs) == ["-header", "-column", "-nullvalue", "(not set)", "-cmd", "PRAGMA foreign_keys=ON", "file", "select 1"]
+    assert sqlite_args("file", "update", false, prefs) == ["-cmd", "PRAGMA foreign_keys=ON", "file", "update"]
+    let .Ok(got) = try std.json.decode<LookPrefs>(std.json.encode(prefs)) else { assert false; return }
+    assert got.db_foreign && got.db_null == "(not set)"
+}
+
+test "graph column visibility affects labels without changing the commit target" {
+    let fields: Vec<str> = ["* ", "abc", "now", "Ada", "Update"]
+    assert graph_label(fields.view_of(), LookPrefs {}) == "* abc  Update  · Ada, now"
+    assert graph_label(fields.view_of(), LookPrefs { git_sha: false, git_date: false }) == "* Update  · Ada"
+    assert graph_label(fields.view_of(), LookPrefs { git_author: false }) == "* abc  Update  · now"
+    assert fields[1] == "abc"
+}
+
+test "SQLite wrapping is limited to tabular query output" {
+    let prefs = LookPrefs { db_wrap: true }
+    assert sqlite_args("file", "select 1", true, prefs) == ["-header", "-cmd", ".mode column --wrap 40 --wordwrap on", "file", "select 1"]
+    assert sqlite_args("file", "update", false, prefs) == ["file", "update"]
+}
+
+test "Carly model is one quoted argument and empty keeps the existing launch" {
+    assert carly_model_command("code-agent chat --acp", "") == "code-agent chat --acp"
+    assert carly_model_command("agent", "test; echo") == "agent --model='test; echo'"
+    assert carly_model_command("agent", "--tools") == "agent"
 }

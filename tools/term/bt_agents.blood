@@ -23,6 +23,8 @@ if [ -f "$HOME/.config/look/native-chat" ] && [ -x "$__bt_look" ]; then
   done
   unset __bt_a
 fi
+# Inventory the current pane's launch hooks without opening a chat.
+bt-project() { "${CODE_AGENT_BIN:-code-agent}" project --dir "$PWD" "$@"; }
 # The answer is printed as it comes; a command it ends with waits to be accepted.
 __bt_ask() {
   local out cmd question sh=bash
@@ -75,6 +77,10 @@ if test -f "$HOME/.config/look/native-chat" -a -x "$__bt_look"
   for a in claude codex copilot agy vibe code-agent
     eval "function $a; if test (count \$argv) -eq 0; \"\$__bt_look\" chat (string replace -- -agent '' $a); else; command $a \$argv; end; end"
   end
+end
+function bt-project
+  set -l agent "$CODE_AGENT_BIN"; test -n "$agent"; or set agent code-agent
+  "$agent" project --dir "$PWD" $argv
 end
 function '?'
   if not set -q argv[1]
@@ -184,6 +190,18 @@ priv fn bt_login_line(words: [str]) -> str {
     out
 }
 
+/// A fresh chat uses the guarded agent. An attached process already owns
+/// its command, and an explicit program must retain its arguments.
+priv fn bt_chat_tab_command(chat: bool, agent: str, cmd: str = "", attaching: bool = false) -> str {
+    if !chat || attaching || !cmd.is_empty() || !agent.starts_with("/") { return cmd.clone() }
+    "exec ${desk.quoted(agent)}"
+}
+
+priv fn bt_chat_launch(cmd: str, ordinary: bool, attaching: bool) -> str needs { std.sys.Env } {
+    let chat = ordinary && std.sys.Env.var("BTERM_CHAT_WINDOW") == .Some("1")
+    bt_chat_tab_command(chat, std.sys.Env.var_non_empty("CODE_AGENT_BIN") ?? "", cmd, attaching)
+}
+
 priv fn bt_agent_words(words: [str]) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = [std.sys.Env.var_non_empty("CODE_AGENT_BIN") ?? "code-agent"]
     for w in words { out.push(w.clone()) }
@@ -202,12 +220,67 @@ priv fn bt_run_beside(mut app: BtApp, win_id: u64, line: str, stay: bool, mux: v
     .Some(kept)
 }
 
+/// Restrict the engine preference to a new, unqualified chat. Commands
+/// supplied by the caller (including explicit models and resumes) win.
+priv fn bt_agent_chat_words(engine: str) -> Vec<str> {
+    if engine == "omp" || engine == "claude" || engine == "codex" || engine == "local" {
+        return ["chat", "--engine", engine.clone()]
+    }
+    ["chat"]
+}
+
+/// An explicit shell mark is the only signal that a prompt is waiting.
+/// The cursor alone cannot tell an empty line from a draft being edited.
+priv fn bt_idle_prompt(mut term: vt.Terminal) -> bool {
+    if term.is_alt_screen() || bt_agent_prompt(term) || term.prompt_marks_len() == 0 { return false }
+    let .Some(mark) = term.prompt_mark_at(term.prompt_marks_len() - 1) else { return false }
+    if !(mark.phase is .Input) { return false }
+    bt_span_text(mut term, vt.AbsPoint.new(mark.abs_row, mark.col), .None).is_empty()
+}
+
+priv fn bt_replaceable_shell(mut m: BtWinModel) -> Option<PaneId> {
+    let pane = ly_active_pane(m.ws) ?? return .None
+    if ly_pane_count(m.ws.tabs[m.ws.active]) != 1 { return .None }
+    let pi = bt_find_pane_idx(m.panes.view_of(), pane) ?? return .None
+    if m.panes[pi].kept.is_empty() || !m.panes[pi].running || m.panes[pi].block || m.panes[pi].is_remote { return .None }
+    if !bt_idle_prompt(mut m.panes[pi].state.term) { return .None }
+    .Some(pane)
+}
+
 /// A new pane with the agent doing `words`. A chat is remembered as one, so that
 /// text for the agent finds it.
 priv fn bt_agent_open(mut app: BtApp, win_id: u64, words: [str], stay: bool, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    let all: Vec<str> = bt_agent_words(words)
-    let got: Option<str> = bt_run_beside(mut app, win_id, bt_login_line(all.view_of()), stay, mux, now_ns)
-    if got is .Some(kept) && !words.is_empty() && words[0u64] == "chat" { app.extra.chats.push(kept.clone()) }
+    if words.len() != 1 || words[0] != "chat" || stay {
+        let all = bt_agent_words(words)
+        let got = bt_run_beside(mut app, win_id, bt_login_line(all.view_of()), stay, mux, now_ns)
+        if got is .Some(kept) && !words.is_empty() && words[0] == "chat" { app.extra.chats.push(kept.clone()) }
+        return
+    }
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let args = bt_agent_launch_words(app.cfg)
+    let all = bt_agent_words(args.view_of())
+    let line = bt_login_line(all.view_of())
+    let old = ly_active_pane(app.wins[wi].model.ws)
+    let before = app.next_mux_id
+    let replace = app.cfg.agent_opens == "replace" && bt_replaceable_shell(mut app.wins[wi].model) is .Some(_)
+    if app.cfg.agent_opens == "tab" {
+        let dir = bt_focused_cwd(app, win_id)
+        bt_open_tab(mut app, win_id, dir, line, mux, now_ns)
+    } else {
+        bt_new_block(mut app, win_id, line, mux, now_ns)
+    }
+    let current = ly_active_pane(app.wins[wi].model.ws) ?? return
+    if app.next_mux_id == before || old == .Some(current) { return }
+    let pi = bt_active_index(app, wi) ?? return
+    let name = app.wins[wi].model.panes[pi].kept.clone()
+    if !name.is_empty() { app.extra.chats.push(name.clone()) }
+    // Start the new chat before parking the shell. A failed launch or a
+    // missing keeper must never close the user's original pane.
+    if replace && old is .Some(shell) && !name.is_empty() && bt_wait_begun(app, name) {
+        bt_go_to(mut app, wi, shell, mux, now_ns)
+        bt_park(mut app, win_id, mux, now_ns)
+        bt_go_to(mut app, wi, current, mux, now_ns)
+    }
 }
 
 /// A fresh omp chat can have a focused dock without any VT rows or
@@ -422,7 +495,7 @@ priv fn bt_copy_chat_link(mut app: BtApp, win_id: u64) -> Result<str, str> needs
         let live = std.json.decode<BtTerminalChat>(text) ?? continue
         if live.pane != "@kept:$kept" || !bt_chat_name(live.name) || !bt_chat_name(live.session) { continue }
         let url = if live.name == "omp" { "tern://omp?session=${live.session}" } else { "bterm://chat/${live.name}/${live.session}" }
-        if !app.is_headless { let _ = app.wins[wi].sh.clipboard_write(url) }
+        if !bt_clip_write(mut app, wi, url) { return bt_refuse("could not copy the chat link") }
         return bt_done("$url\n")
     }
     bt_refuse("no live chat in this pane")

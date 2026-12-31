@@ -74,6 +74,15 @@ priv fn menu_row(word: str, cols: u64, help: Help, selected: bool) -> str {
     "$lead$DIM$label$OFF$summary$gap$ink$status$OFF"
 }
 
+priv fn composer_shape(help: Help) -> str needs { Addons } {
+    let chosen = Addons.noted("composer_shape")
+    if chosen.is_empty() { help.shape.clone() } else { chosen }
+}
+
+priv fn omp_home_allowed(line: Line, help: Help, shape: str) -> bool needs { Addons } {
+    !line.vim && !help.ime_safe && !line.soft && Addons.noted("ascii") != "on" && (shape.is_empty() || shape == "band")
+}
+
 /// Lets the person type, starting with what came in during the last answer.
 priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
     let tty: std.os.Fd = std.os.from_raw(1i32)
@@ -82,13 +91,16 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let soft = line.soft
     defer { if soft { let _ = try std.sys.Stdio.write_out("\u{1b}[?25h") } }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
-    let structured = line.home && Addons.noted("program_status") != "off" && std.sys.Stdio.is_tty(2) && std.sys.Env.var("BTERM_OMP_TSP") == .Some("1")
+    let structured = line.home && omp_dock_available()
     if !structured { line.close_dock() }
     let draft_top: u64 = 0
+    let live_panel = LivePanel {}
+    let last_voice = ""
     let up: u64 = 0
     let drawn: str = ""
     let early: Vec<u8> = []
     std.sync.Shared.with_mutex(typed) { mut t => { early = t.clone(); t.clear() } }
+    if line.home { line.completion_project(root) }
     // `line` itself may also hold keys, which came after a return.
     if help.starts_normal && line.vim && line.text.is_empty() { line.normal = true }
     let asked = line.take(early)
@@ -130,6 +142,8 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             if was != cols { return Typed.Order { text: "/redraw" } }
         }
         let voiced = voice_line(desk)
+        let live_card = if structured { live_panel.card(desk) } else { "" }
+        if live_card.is_empty() { live_panel = LivePanel {} }
         // `"+p`: what is on the clipboard is put.
         if !line.v.wants_clipboard.is_empty() {
             let how = line.v.wants_clipboard.clone()
@@ -171,14 +185,13 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         if !line.send.is_empty() { std.sys.Stdio.write_out(line.send)?; line.send = "" }
         if !line.to_file.is_empty() { line.spill(desk) }
         // Text on its way is left as typed, without the chrome around it.
-        let chosen: str = Addons.noted("composer_shape")
-        let shape: str = if asked is .Nothing { if chosen.is_empty() { help.shape.clone() } else { chosen } } else { "" }
+        let shape: str = if asked is .Nothing { composer_shape(help) } else { "" }
         // The native omp view supplies the band. A second PTY band hides
         // the editor markers Blood Terminal needs after closing the picker.
         if line.home && shape == "band" { shape = "" }
         // Keep confirmations and extension widgets in the full editor. A
         // suggestion or line wrap is still ordinary editing in the same view.
-        if line.vim || !shape.is_empty() || help.ime_safe || line.soft || Addons.noted("ascii") == "on" { line.home = false }
+        if !omp_home_allowed(line, help, shape) { line.home = false }
         // The 48-column minimum belongs to the ANSI border. Blood lays
         // out the structured editor in points, independently of PTY cells.
         let home = line.home && asked is .Nothing && (structured || line.note.is_empty() && spoken.note.is_empty() && voiced.is_empty() && high >= 16 && cols >= 48)
@@ -231,16 +244,21 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 let room = most - (last - first)
                 let count = std.num.min(line.ways.shown, if room > 2 { room - 2 } else { 0 })
                 let near = command_choices(word, commands, count)
-                if !near.is_empty() && cols >= 43 { extra.push("  ${BLUE}Commands$OFF   ${DIM}Tab cycles   Enter runs$OFF") }
                 if home && line.at == line.text.len() {
+                    line.rank_choices(mut near, false)
                     line.home_menu = near.clone()
                     if line.home_index >= near.len() { line.home_index = 0 }
+                }
+                if !near.is_empty() && cols >= 43 {
+                    let hint = if home && line.promoted { "Tab or Enter fills" } else { "Tab cycles   Enter runs" }
+                    extra.push("  ${BLUE}Commands$OFF   ${DIM}$hint$OFF")
                 }
                 for k in 0..near.len() { extra.push(menu_row(near[k], cols, help, !line.home_menu.is_empty() && k == line.home_index)) }
             } else if show && offers.is_empty() && word.len() > 1 && word.starts_with("@") {
                 if files is .None { files = .Some(names_here(root)) }
                 let near = like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())
                 if home && line.at == line.text.len() {
+                    line.rank_choices(mut near, true)
                     line.home_menu = ["@$n " for n in near]
                     if line.home_index >= near.len() { line.home_index = 0 }
                 }
@@ -330,6 +348,17 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             },
             .Find => { line.close_dock(); std.sys.Stdio.write_out(done)?; return .Find },
             .Order => {
+                // A stale native button must never become a chat prompt.
+                if line.order.starts_with("omp-live:") {
+                    if structured && !live_card.is_empty() {
+                        let action = std.num.parse_u64(line.order["omp-live:".len()..line.order.len()].clone()) ?? 0u64
+                        live_panel.press(desk, action)
+                    }
+                    // A click and the next typed characters can share one PTY read.
+                    asked = line.take([])
+                    drawn = ""
+                    continue
+                }
                 if line.order == "/settings" && !line.full.on && side_folded(up, cols, high) is .Some(over) {
                     std.sys.Stdio.write_out(over)?
                     up = 0
@@ -339,7 +368,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 }
                 // Keep a model click's draft on the primary screen. Repainting it
                 // as submitted text would add an unsent turn to the transcript.
-                if line.home && (line.order == "/model pick" || line.order == "omp-git" || line.order == "omp-folder") {
+                if line.home && (omp_returns_to_editor(line.order) || line.order == "omp-git" || line.order == "omp-folder") {
                     if line.dock_seq == 0 { line.clear_picker = "\r$back\x1b[J" }
                 } else { line.close_dock(); std.sys.Stdio.write_out(done)? }
                 return .Order { text: line.order.clone() }
@@ -347,10 +376,12 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             .Picture => { line.close_dock(); std.sys.Stdio.write_out(done)?; return .Picture },
             .Editor => { line.close_dock(); std.sys.Stdio.write_out(done)?; return .Editor },
             // Untouched, it is not drawn again, which would end a selection.
-            .Nothing => if out != drawn {
+            .Nothing => if out != drawn || live_card != last_voice {
+                last_voice = live_card.clone()
                 if dock is .Some(editor) {
                     line.home_starts = text.starts.clone()
                     let next = editor.clone()
+                    next.voice = live_card.clone()
                     next.root = root.clone()
                     next.selected = line.home_index
                     for name in line.home_menu {
@@ -390,8 +421,10 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let left: Vec<u8> = []
         line.full.chosen = ""
         if line.full.on { left = line.full.take(bytes.view_of(), mut line.note) } else { for i in 0..bytes.len() { left.push(bytes.view_of()[i]) } }
-        let to_line = !spoken.key(left, mut line, help.holds && !line.no_hold, desk, me)
-        asked = if !to_line { .Nothing } else if Addons.noted("composer") == "on" { hooked_take(desk, mut line, left) } else { line.take(left) }
+        asked = if line.paste_active() { line.take(left) }
+            else if spoken.key(left, mut line, help.holds && !line.no_hold, desk, me) { .Nothing }
+            else if Addons.noted("composer") == "on" { hooked_take(desk, mut line, left) }
+            else { line.take(left) }
         if !line.full.chosen.is_empty() {
             line.order = if line.full.chosen.starts_with("@") { "/pinned ${line.full.chosen[1..line.full.chosen.len()]}" } else { "/links ${line.full.chosen}" }
             std.sys.Stdio.write_out(line.full.follow(cols, high))?
@@ -399,7 +432,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         }
         if spoken.look(mut line, desk) && goes_off(help.submit, mut line) { asked = .Send }
         if !(asked is .Complete) { offers = []; turn = 0 }
-        if help.emoji && asked is .Nothing && left.len() == 1 && left[0] == 32 { line.emoticon() }
+        if !line.paste_active() && help.emoji && asked is .Nothing && left.len() == 1 && left[0] == 32 { line.emoticon() }
     }
     .End
 }
@@ -518,7 +551,7 @@ pub fn shared_start(names: [str], start: str) -> str {
 
 /// Match omp 19.8.14's computeEditorMaxHeight. The visible range moves
 /// only when the caret exits it. Submission still uses the complete Line.
-priv fn omp_draft(line: Line, cols: u64, high: u64, mut top: u64) -> Rows {
+fn omp_draft(line: Line, cols: u64, high: u64, mut top: u64) -> Rows {
     let r = line.rows(std.num.min(cols, 76u64), true)
     let limit = std.num.max(6u64, std.num.min(18u64, high.saturating_sub(12u64)))
     if r.rows.len() <= limit { top = 0; return r }

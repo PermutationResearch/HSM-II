@@ -1,0 +1,89 @@
+namespace jobs
+
+test "a queued job can be claimed and completed only once" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        provide { Api(prepare_statements()?, std.sync.Atomic.new<bool>(false)) } {
+            schema()?
+            let data = r#"{"queue":"index","payload":"text"}"#
+            assert http.call(.Put, "/v1/jobs/a", "", data).status == 201
+            assert http.call(.Post, "/v1/jobs/a/complete").status == 409
+            assert http.call(.Post, "/v1/jobs/a/claim").status == 200
+            assert http.call(.Post, "/v1/jobs/a/claim").status == 409
+            assert http.call(.Post, "/v1/jobs/a/complete").status == 200
+            assert http.call(.Post, "/v1/jobs/a/complete").status == 409
+            let response = http.call(.Get, "/v1/jobs/a")
+            assert response.status == 200
+            let job = std.json.decode_bytes<Job>(response.body.as_bytes())?
+            assert job.state == "done" && job.id == "a"
+        }
+    }
+}
+
+test "a retry preserves running state and a conflicting payload never replaces the job" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        provide { Api(prepare_statements()?, std.sync.Atomic.new<bool>(false)) } {
+            schema()?
+            let original = r#"{"queue":"index","payload":"first"}"#
+            assert http.call(.Put, "/v1/jobs/b", "", original).status == 201
+            assert http.call(.Post, "/v1/jobs/b/claim").status == 200
+            let changed = r#"{"queue":"index","payload":"second"}"#
+            assert http.call(.Put, "/v1/jobs/b", "", changed).status == 409
+            let response = http.call(.Put, "/v1/jobs/b", "", original)
+            assert response.status == 200
+            let job = std.json.decode_bytes<Job>(response.body.as_bytes())?
+            assert job.state == "running" && job.queue == "index" && job.payload == "first"
+        }
+    }
+}
+
+test "malformed or empty input never creates a job" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        provide { Api(prepare_statements()?, std.sync.Atomic.new<bool>(false)) } {
+            schema()?
+            for body in ["", "{", "null", "{}", r#"{"queue":"x","payload":""}"#] {
+                assert http.call(.Put, "/v1/jobs/c", "", body).status == 400
+            }
+            assert http.call(.Get, "/v1/jobs/c").status == 404
+            assert http.call(.Post, "/v1/jobs/c/claim").status == 404
+            assert http.call(.Post, "/v1/jobs/c/complete").status == 404
+            assert http.call(.Get, "/v1/jobs/").status == 400
+            assert http.call(.Post, "/v1/jobs//claim").status == 400
+        }
+    }
+}
+
+test "limits count UTF-8 bytes after decoding" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        provide { Api(prepare_statements()?, std.sync.Atomic.new<bool>(false)) } {
+            schema()?
+            let id = std.text.repeat("%C3%A9", 32)
+            let queue = std.text.repeat("é", 32)
+            let payload = std.text.repeat("é", 2048)
+            let body = std.json.encode(Submission { queue: queue.clone(), payload: payload.clone() })
+            let oversized = std.json.encode(Submission { queue: queue.clone(), payload: "${payload}!" })
+            assert http.call(.Put, "/v1/jobs/${id}1", "", body).status == 400
+            assert http.call(.Put, "/v1/jobs/$id", "", oversized).status == 400
+            let response = http.call(.Put, "/v1/jobs/$id", "", body)
+            assert response.status == 201
+            let job = std.json.decode_bytes<Job>(response.body.as_bytes())?
+            assert job.id == queue && job.payload == payload
+        }
+    }
+}
+
+test "values can be overwritten independently of a job with the same key" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        provide { Api(prepare_statements()?, std.sync.Atomic.new<bool>(false)) } {
+            schema()?
+            assert http.call(.Get, "/v1/values/a").status == 404
+            let data = r#"{"queue":"index","payload":"text"}"#
+            assert http.call(.Put, "/v1/jobs/a", "", data).status == 201
+            assert http.call(.Put, "/v1/values/a", "", r#"{"value":"first"}"#).status == 200
+            assert http.call(.Put, "/v1/values/a", "", r#"{"value":"second"}"#).status == 200
+            assert http.call(.Put, "/v1/values/a", "", r#"{"value":""}"#).status == 400
+            let row = http.call(.Get, "/v1/values/a")
+            assert std.json.decode_bytes<Entry>(row.body.as_bytes())?.value == "second"
+            assert http.call(.Get, "/v1/jobs/a").status == 200
+        }
+    }
+}

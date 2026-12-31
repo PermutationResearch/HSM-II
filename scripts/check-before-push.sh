@@ -95,6 +95,12 @@ node scripts/check-format.mjs --base "$base" || status=1
 step "gitleaks on commits since $base_ref"
 gitleaks git --log-opts="$base..HEAD" --redact --no-banner || status=1
 
+if [ -n "$(git diff --name-only "$base" HEAD -- tools scripts/ci-suite-inventory.mjs)" ]; then
+  step "Blood port regression checks"
+  node --test --test-concurrency=1 tools/ci/*.test.mjs tools/knowledge/omp/*.test.mjs \
+    tools/agent/managed-mac/*.test.mjs tools/term/limits_scope.test.mjs || status=1
+fi
+
 step "offline security review since $base_ref"
 node scripts/security-review.mjs "$base" HEAD || status=1
 

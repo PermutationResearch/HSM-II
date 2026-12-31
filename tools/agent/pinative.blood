@@ -141,7 +141,7 @@ pub fn Caller.translate_pi(mut c: Caller, move f: Far, pick: Choice, live: bool,
         f.end()
         let read = try whole_answer(pick.place.tongue, pick.model, text)
         match read {
-            .Ok(a) => { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0); c.answer(200, "{\"message\":${pi_message(pick, a.said, a.thought, a.calls, a.usage, pi_reason(a.calls, ""))}}") },
+            .Ok(a) => { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0); c.answer(200, "{\"message\":${pi_message(pick, a.said, a.thought, a.calls, a.usage, pi_reason(a.calls, if a.short() { "length" } else { "" }))}}") },
             .Err(x) => c.answer(502, trouble_as(.Chat, 502, x.why)),
         }
         return

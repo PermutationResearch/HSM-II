@@ -1,0 +1,14 @@
+namespace bterm
+
+/// A headless app has no host window. Keep clipboard transfers between
+/// its panes local to the process and forget the contents on exit.
+priv fn bt_clip_write(mut app: BtApp, wi: u64, text: str) -> bool needs { ui.WindowHost } {
+    if !app.is_headless { return app.wins[wi].sh.clipboard_write(text) }
+    app.headless_clipboard = .Some(text.clone())
+    true
+}
+
+priv fn bt_clip_read(app: BtApp, wi: u64) -> Option<str> needs { ui.WindowHost } {
+    if !app.is_headless { return app.wins[wi].sh.clipboard_read() }
+    app.headless_clipboard.clone()
+}

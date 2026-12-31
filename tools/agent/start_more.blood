@@ -205,12 +205,12 @@ pub fn start_recorded(file: str) needs { std.sys.Fs, std.sys.Env } {
 /// after they have seen it and said yes.
 pub fn start_clip(file: str, title: str, description: str, server: str, token: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
     let path = if file.is_empty() { std.sys.Fs.read_text(start_last_clip()) ?? "" } else { file.clone() }
-    if path.is_empty() { fail Failed { why: "nothing is recorded yet: `agent sessions record FILE` records, or name a FILE" } }
+    if path.is_empty() { fail Failed { why: "nothing is recorded yet: `code-agent sessions record FILE` records, or name a FILE" } }
     let text = std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read $path" }
     let set = settings(std.sys.Fs.resolve(".")?, "")?
     let to = set.word(set.word(server, "stream", "serverUrl", ""), "stream", "relay", "")
     if to.is_empty() {
-        std.sys.Stdio.write_out("$path\nit was not uploaded: set stream.serverUrl (or give --server) to a server of yours, such as one running `agent relay`\n")?
+        std.sys.Stdio.write_out("$path\nit was not uploaded: set stream.serverUrl (or give --server) to a server of yours, such as one running `code-agent relay`\n")?
         return 0
     }
     if !to.starts_with("https://") && !to.starts_with("http://127.0.0.1") && !to.starts_with("http://localhost") { fail Failed { why: "$to is not https, so the recording would travel in the open" } }

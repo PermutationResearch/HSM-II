@@ -1,0 +1,121 @@
+namespace bterm
+
+test "tool disclosure follows the measured curve, reverses in place and settles under reduced motion" {
+    let d = bt_disclosure_start(BtDisclosure {}, "a", true)
+    assert bt_disclosure_step(mut d, 16u64, true)
+    assert (d.amount * 256.0 - 76.14).abs() < 0.05
+    assert bt_disclosure_step(mut d, 48u64, true)
+    assert (d.amount * 256.0 - 198.23).abs() < 0.05
+    let before = d.amount
+    d = bt_disclosure_start(d, "a", false)
+    d.anchor = .Some(BtOmpAnchor { source: 1, line: 0 })
+    assert d.amount == before
+    assert bt_disclosure_step(mut d, 16u64, true)
+    assert d.amount > 0.0 && d.amount < before && d.anchor is .Some(_)
+    assert bt_disclosure_step(mut d, 0u64, false)
+    assert d.anchor is .None && d.id.is_empty() && !bt_disclosure_step(mut d, 50u64, true)
+}
+
+test "long disclosure keeps the shell command and tail or file head while clipping a wrapped line" {
+    for shell in [true, false] {
+        let title = if shell { "Shell" } else { "Read" }
+        let body = "abcdefghij\n2\n3\n4\n5\n6\n7\n8\n9\n10\nklmnopqrst"
+        let text = if shell { "$$ a\n$body" } else { body.clone() }
+        let e = BtOmpEvent { kind: "tool", id: "long", title, state: "done", text }
+        let folds = BtOmpFolds {}
+        bt_fold_set(mut folds, "long", true)
+        // The file has six hidden short rows and a wrapped row after
+        // the first four lines. Reveal through half the next screen row.
+        let reveal: f32 = if shell { 0.25 } else { 0.8125 }
+        folds.disclosure = BtDisclosure { id: "long", amount: reveal, opening: true }
+        let rows: Vec<BtOmpRow> = []
+        bt_tool_block(mut rows, e, 8u64, folds)
+        let last = rows.len() - 1
+        assert rows[0].open && rows[last].last
+        if shell {
+            assert rows[1].text == "$$ a" && rows[2].text == "fghij" && rows[2].height == 8.0
+            assert rows[last].text == "pqrst"
+        } else {
+            assert rows[1].text == "abcde" && rows[last].text == "klmno" && rows[last].height == 18.0
+        }
+        bt_fold_set(mut folds, "long", false)
+        folds.disclosure = bt_disclosure_start(folds.disclosure, "long", false)
+        assert bt_disclosure_step(mut folds.disclosure, 300u64, true)
+        rows.clear()
+        bt_tool_block(mut rows, e, 8u64, folds)
+        let at = if shell { 2u64 } else { rows.len() - 1 }
+        let hint = if shell { "1 more line" } else { "7 more lines" }
+        assert !rows[0].open && rows[at].text == hint && rows[at].inline_expand == shell
+        if !shell {
+            assert at == 6 && rows[1].text == "abcde" && rows[2].text == "fghij"
+            assert rows[5].text == "4" && rows[5].fade
+        }
+    }
+}
+
+test "long disclosure holds the first prompt and shell header until Jump releases the logo" {
+    let home = BtOmp { model: "test", events: [
+        BtOmpEvent { kind: "user", text: "run fixture" },
+        BtOmpEvent { kind: "tool", title: "Shell", state: "done", id: "s", text: "$$ seq 1 26\n${std.text.repeat("line\n", 25u64)}26" },
+        BtOmpEvent { kind: "reply", state: "done", text: "Ready" },
+    ] }
+    let .Some(box) = bt_omp_layout(home, 1210.0, 850.0) else { assert false; return }
+    box.top = 700.0
+    let chat = BtOmpChat { editor: home.clone(), box, busy: false }
+    let folds = BtOmpFolds { fold_finished: false }
+    bt_event_rows(mut chat.rows, chat.editor.events, 90, folds)
+    bt_omp_page(mut chat, .None)
+    let top = bt_disclosure_top(chat)
+    assert top + chat.rows[1].height == 226.0
+    // The header stays at the same y as it had while running, before
+    // the completed work group was inserted.
+    let live = chat.clone()
+    live.rows.clear()
+    let call = home.events[1].clone()
+    call.state = "running"
+    bt_event_rows(mut live.rows, [home.events[0].clone(), call], 90, folds)
+    bt_omp_page(mut live, .None)
+    assert bt_disclosure_top(live) == top + chat.rows[1].height
+    let header = top + chat.rows[0].height + chat.rows[1].height + 12.0
+    let scroll = BtOmpAnchor { source: 1, line: 0, top }
+    bt_fold_set(mut folds, "s", true)
+    folds.disclosure = bt_disclosure_start(BtDisclosure {}, "s", true)
+    for delta in [0u64, 16u64, 48u64, 236u64] {
+        assert bt_disclosure_step(mut folds.disclosure, delta, true)
+        chat.rows.clear()
+        bt_event_rows(mut chat.rows, chat.editor.events, 90, folds)
+        bt_omp_page(mut chat, .Some(0u64))
+        bt_disclosure_page(mut chat, .Some(scroll.clone()), folds.disclosure)
+        assert bt_disclosure_top(chat) == top
+        assert bt_tool_hit(chat, 1007.0, header, 1210.0) is .Some(hit) && hit.id == "s"
+        assert bt_tool_copy_at(chat, 1034.0, header, 1210.0) is .Some(text) && text.ends_with("26")
+    }
+    assert chat.end < chat.rows.len() && chat.tail > 0
+    bt_omp_page(mut chat, .None)
+    bt_disclosure_page(mut chat, .None, folds.disclosure)
+    assert chat.end == chat.rows.len() && bt_disclosure_top(chat) < top
+}
+
+test "Retina first-turn expansion exposes all 26 lines without Jump" {
+    let home = BtOmp { model: "local", events: [
+        BtOmpEvent { kind: "user", text: "run fixture" },
+        BtOmpEvent { kind: "tool", title: "Shell", state: "done", id: "s", text: "$$ sleep 12 && seq 1 26\n${std.text.repeat("line\n", 25u64)}26" },
+        BtOmpEvent { kind: "reply", state: "done", text: "Local replay complete." },
+    ] }
+    let .Some(box) = bt_omp_layout(home, 1708.0, 955.0) else { assert false; return }
+    box.top = 955.0 - 108.0 - box.rise
+    let chat = BtOmpChat { editor: home.clone(), box, busy: false }
+    let folds = BtOmpFolds { fold_finished: false, shell_pitch: bt_shell_pitch(2.0) }
+    bt_event_rows(mut chat.rows, home.events, 90, folds)
+    bt_omp_page(mut chat, .None)
+    let top = bt_disclosure_top(chat)
+    bt_fold_set(mut folds, "s", true)
+    chat.rows.clear()
+    bt_event_rows(mut chat.rows, home.events, 90, folds)
+    bt_omp_page(mut chat, .Some(0u64))
+    bt_disclosure_page(mut chat, .Some(BtOmpAnchor { source: 1, line: 0, top }), folds.disclosure)
+    assert bt_disclosure_top(chat) == top
+    let visible = false
+    for i in chat.start..chat.end { if chat.rows[i].text == "26" { visible = true } }
+    assert visible
+}

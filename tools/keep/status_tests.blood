@@ -99,3 +99,28 @@ test "a note sent the kitty way is listed, a title waiting for its body" {
     assert title == "Deploy" && body == "went out"
     assert told(mut r, "\u{1b}]99;i=2:p=icon;x\u{7}").listed.is_empty()
 }
+
+test "only an agent that waits for the person may be suspended" {
+    let r = Reports {}
+    assert !only_waits(r)
+    // "model\tfake-1" and "every\tevery 60 s" in base64.
+    let _ = told(mut r, report("state=idle:id=composer:bar=bW9kZWwJZmFrZS0x"))
+    assert only_waits(r)
+    let _ = told(mut r, report("state=working"))
+    assert !only_waits(r)
+    let _ = told(mut r, report("state=done"))
+    assert only_waits(r)
+    let _ = told(mut r, report("state=working:id=helper"))
+    assert !only_waits(r)
+    let _ = told(mut r, report("state=blocked:id=helper"))
+    assert !only_waits(r)
+    let _ = told(mut r, report("state=clear:id=helper"))
+    assert only_waits(r)
+    let _ = told(mut r, report("state=idle:id=composer:bar=ZXZlcnkJZXZlcnkgNjAgcw=="))
+    assert !only_waits(r)
+    let other = Reports {}
+    let _ = told(mut other, report("state=done"))
+    assert !only_waits(other)
+    let _ = told(mut other, report("state=idle"))
+    assert only_waits(other)
+}

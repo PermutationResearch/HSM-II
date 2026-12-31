@@ -8,4 +8,4 @@ top=$PWD
 [ -n "${MV_BUILT:-}" ] || standin/build.sh
 rm -rf /tmp/cluster-test && mkdir -p /tmp/cluster-test
 sudo env MICROVM_BIN="$top/microvm" MV_GUEST="$top/standin/guest" MICROVM_KERNEL=/bin/true \
-  "$(command -v node)" "$top/standin/cluster.mjs" || { echo "cluster test failed"; exit 1; }
+  "$(command -v node)" "$top/standin/cluster.mjs" | node "$top/../ci/standin.mjs" cluster.mjs || { echo "cluster test failed"; exit 1; }

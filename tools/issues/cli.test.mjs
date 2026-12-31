@@ -72,6 +72,8 @@ test("a signed delivery of a bug becomes a change, posted only after two typed y
   assert.equal(all.status, 0, all.stdout);
   assert.match(all.stdout, /the change[^]*posted: https:\/\/github\.com\/o\/r\/pull\/50/);
   assert.equal(l.sent().length, 1, "the labels are not sent twice");
+  assert.equal(l.agent().at(-1)[0], "post");
+  for (const { env } of l.envs()) assert.equal(env.AGENT_PROJECT_MODE, "isolated");
   assert.match(l.post(d.id, "yes").stdout, /posted already/);
 });
 
@@ -289,6 +291,7 @@ test("a pull request is read at its newest commit, with notes only on lines it s
   assert.match((await s.hook("pull_request", ev())).said, /^taken/);
   const [d] = await until("the review", () => l.drafts().length && l.drafts());
   const seen = readFileSync(join(l.root, "fake/reviewed.diff"), "utf8");
+  for (const { env } of l.envs()) assert.equal(env.AGENT_PROJECT_MODE, "isolated");
   assert.match(seen, /\+echo \$\(\(\$1 \+ \$2\)\)/);
   assert.deepEqual(d.notes, [{ file: "add.sh", line: 3, body: "**blocking:** Breaks\n\nbecause" }]);
   assert.match(

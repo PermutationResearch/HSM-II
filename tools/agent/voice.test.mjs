@@ -863,9 +863,12 @@ test("a host of the RPC protocol holds a live call of its own", async (t) => {
   provider(l, far.url);
   const c = rpc(t, l);
   await c.wait((f) => f.type === "ready");
+  // The detached voice worker must follow the RPC session's state folder.
+  await c.data("open_session", { sessionDir: join(l.root, "voice-thread") });
   assert.equal((await c.call("live_connect", { sdpOffer: "" })).success, false);
   const got = await c.data("live_connect", { sdpOffer: "v=0 offer", voice: "alto" });
   assert.equal(got.voice, "alto");
+  assert.equal((await c.call("new_session")).code, "session_busy");
   assert.match(got.sdpAnswer, /^v=0 answer/u);
   await c.wait((f) => f.type === "live_transcript" && f.text === "It said there are 3 files");
   assert.match(l.asked[0].body.messages.at(-1).content, /count the files/u);

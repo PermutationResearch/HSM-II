@@ -1,0 +1,31 @@
+namespace agent
+
+priv const WORKSPACE_TOOLS: str = r##",{"name":"terminal_lua","description":"Run Luau in this chat's live window VM with approval. Globals and functions persist across calls while active. Use return help() for the API, cx:inspect(), cx:configure({pane_gap=10}), cx:ctl('ls','--json'), await, await_all and plugins. No shell interpolation. State is local to this session.","inputSchema":{"type":"object","properties":{"code":{"type":"string","minLength":1}},"required":["code"],"additionalProperties":false}},
+{"name":"canvas_read","description":"Read a Blood canvas file by absolute path, including stable shape IDs, page boxes, style and text.","inputSchema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"],"additionalProperties":false}},
+{"name":"canvas_edit","description":"Apply one undoable batch to a Blood canvas and refresh its open views. ops use op=add with shape {id,kind:rect|ellipse|arrow|text|ink,x,y,w,h,text,color,fill,strokeWidth,fontSize,points}, or id/ids with move(dx,dy), resize(w,h), rotate(degrees), style(style), text(text), retype(kind), group(group), ungroup, align(edge:left|right|top|bottom|centerX|centerY), order(where:front|back|forward|backward), delete. Set open=true to open in a new tab.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"ops":{"type":"array","items":{"type":"object"},"minItems":1},"open":{"type":"boolean"}},"required":["file","ops"],"additionalProperties":false}},
+{"name":"canvas_shot","description":"See the Blood canvas as a PNG image. Optional area in page coordinates.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"area":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}},"required":["x","y","w","h"]}},"required":["file"],"additionalProperties":false}},
+{"name":"canvas_history","description":"List, undo or redo a Blood canvas edit. One step per batch.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"action":{"type":"string","enum":["list","undo","redo"]}},"required":["file","action"],"additionalProperties":false}}"##
+
+pub fn workspace_offers() -> str { WORKSPACE_TOOLS.clone() }
+
+pub fn Shop.workspace_tool(s: Shop, name: str, input: str) -> str needs { Machine } fails { Failed } {
+    if !s.terminal_attached() || s.looking { fail Failed { why: "This needs an attached interactive chat outside plan mode" } }
+    let args = std.json.Value.parse(input) ?? fail Failed { why: "Expected a JSON object" }
+    let specs = std.json.Value.parse("[${WORKSPACE_TOOLS[1..WORKSPACE_TOOLS.len()]}]") ?? fail Failed { why: "Invalid live tool schema" }
+    for spec in parts_of(specs) {
+        if text_at(spec, "name") != name { continue }
+        if misfit(args, dig(spec, ["inputSchema"]), name) is .Some(why) { fail Failed { why } }
+        if name != "terminal_lua" && !text_at(args, "file").starts_with("/") { fail Failed { why: "Give an absolute canvas path" } }
+        let shown = args.encode()
+        let warning = if name == "terminal_lua" { "Run stateful Luau outside the agent sandbox? This can control the window, read files, run programs and use loaded plugins." } else { "Allow this canvas operation on your files?" }
+        let answer = Person.ask(Ask { kind: "allow", text: "$warning $name $shown" }) ?? fail Failed { why: "This operation needs your approval" }
+        let word = std.text.lower(std.text.trim(answer))
+        if word != "y" && word != "yes" && word != "a" && word != "always" { fail Failed { why: "Live operation declined" } }
+        let session = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s.scratch)))[0..24].clone()
+        let words: Vec<str> = if name == "terminal_lua" { ["lua", session, text_at(args, "code")] } else { ["canvas", name[7..name.len()].clone(), shown] }
+        let result = display_ctl(words.view_of())?
+        if name == "canvas_shot" { return "${PICTURE}image/png ${std.text.trim(result)}" }
+        return result
+    }
+    fail Failed { why: "Unknown workspace tool" }
+}

@@ -1,0 +1,133 @@
+namespace bterm
+
+/// Only materialize Keep's process list when the live tab membership changes.
+/// Mux IDs change on respawn, even when a pane or keeper name is reused.
+priv struct BtHostLimits {
+    key: str = ""
+    event: str = ""
+    next: u64 = 0
+}
+
+priv fn bt_live_key(wins: [BtWin]) -> str {
+    let key = ""
+    for win in wins {
+        for tab in win.model.ws.tabs {
+            if !tab.live_budget { continue }
+            key.push("${win.model.win_id}.${ly_tab_raw(tab.id)} ${tab.cpu_budget} ${tab.ram_budget}")
+            for pane in ly_tab_panes(tab) {
+                let pi = bt_find_pane_idx(win.model.panes.view_of(), pane) ?? continue
+                if win.model.panes[pi].running { key.push(" ${win.model.panes[pi].mux_id}") }
+            }
+            key.push("\n")
+        }
+    }
+    key
+}
+
+priv fn bt_host_row(m: BtWinModel, tab: LyTab, programs: [BtProgram]) -> Option<str> {
+    let row = "${tab.cpu_budget} ${tab.ram_budget}"
+    let found = false
+    for pane in ly_tab_panes(tab) {
+        let pi = bt_find_pane_idx(m.panes.view_of(), pane) ?? return .None
+        if !m.panes[pi].running { continue }
+        if m.panes[pi].is_remote || m.panes[pi].kept.is_empty() { return .None }
+        let pid = 0u64
+        for k in programs {
+            if k.name == m.panes[pi].kept && k.attached { pid = k.pid; break }
+        }
+        if pid < 2 { return .None }
+        row.push(" $pid")
+        found = true
+    }
+    if found { .Some("$row\n") } else { .Some("") }
+}
+
+priv fn bt_sync_host_limits(mut app: BtApp, now: u64) -> bool needs { web.Web, std.sys.Process } {
+    let key = bt_live_key(app.wins.view_of())
+    if key == app.host_limits.key { return true }
+    let policy = ""
+    let complete = true
+    if !key.is_empty() {
+        let programs = bt_programs(app)
+        for win in app.wins {
+            for tab in win.model.ws.tabs {
+                if !tab.live_budget { continue }
+                if bt_host_row(win.model, tab, programs.view_of()) is .Some(row) { policy.push(row) }
+                else { complete = false }
+            }
+        }
+    }
+    if !web.live_limits(policy) {
+        let _ = web.live_limits("")
+        app.host_limits = BtHostLimits { event: "Live limit supervisor unavailable", next: now + 2_000_000_000u64 }
+        return false
+    }
+    if !complete {
+        app.host_limits = BtHostLimits { key: "retry", event: "Waiting for attached local Keep panes", next: now + 1_000_000_000u64 }
+        return false
+    }
+    app.host_limits = BtHostLimits { key, event: if policy.is_empty() { "No running panes" } else { "Waiting for supervisor" } }
+    true
+}
+
+priv fn bt_live_ended(event: str) -> bool {
+    event.starts_with("Live limits inactive.") || event.starts_with("The resource supervisor stopped.")
+}
+
+// A different tab may be waiting for Keep. Never roll back a stop or
+// reinstate a RAM budget when the user has disabled termination.
+priv fn bt_live_rollback(before: LyTab, after: LyTab) -> bool {
+    after.live_budget && !(before.live_budget && before.ram_budget > 0 && after.ram_budget == 0)
+}
+
+priv fn bt_host_tick(mut app: BtApp, now: u64) needs { web.Web, std.sys.Process } {
+    if !(std.os.target() is .MacOs) || now < app.host_limits.next { return }
+    app.host_limits.next = now + 200_000_000u64
+    let _ = bt_sync_host_limits(mut app, now)
+    if app.host_limits.key.is_empty() { return }
+    let event = web.live_limit_events()
+    if event.is_empty() { return }
+    // A rejected policy clears all native budgets. Never leave the menu
+    // checked or re-arm terminations after the supervisor has gone away.
+    let stopped = bt_live_ended(event)
+    if stopped { app.host_limits = BtHostLimits {} }
+    app.host_limits.event = event.clone()
+    for i in 0u64..app.wins.len() {
+        let id = app.wins[i].model.win_id
+        let live = false
+        for j in 0u64..app.wins[i].model.ws.tabs.len() {
+            if !app.wins[i].model.ws.tabs[j].live_budget { continue }
+            live = true
+            if stopped { app.wins[i].model.ws.tabs[j].live_budget = false }
+        }
+        if live { bt_set_toast(mut app, id, event.clone(), now) }
+    }
+}
+
+priv fn bt_live_menu(mut app: BtApp, wi: u64, tab: u64, picked: str, now: u64) -> bool needs { web.Web, std.sys.Process } {
+    let before = app.wins[wi].model.ws.tabs[tab].clone()
+    let next = before.clone()
+    if picked == BT_LIVE_ON || picked == BT_LIVE_OFF {
+        next.live_budget = picked == BT_LIVE_ON
+    } else if !bt_change_budget(mut next, picked) { return false }
+    if next.cpu_budget == 0 && next.ram_budget == 0 { next.live_budget = false }
+    let risk = next.ram_budget != 0 && before.ram_budget != next.ram_budget
+    if next.live_budget && (!before.live_budget || risk) {
+        if app.is_headless || !web.confirm_limits(next.ram_budget > 0) { return true }
+    }
+    let id = app.wins[wi].model.win_id
+    app.wins[wi].model.ws.tabs[tab] = move next
+    if !bt_sync_host_limits(mut app, now) && bt_live_rollback(before, app.wins[wi].model.ws.tabs[tab]) {
+        app.wins[wi].model.ws.tabs[tab] = move before
+        let _ = bt_sync_host_limits(mut app, now)
+        bt_set_toast(mut app, id, "Live limits require the bundled supervisor and attached local Keep panes", now)
+        return true
+    }
+    app.wins[wi].model.dirty = true
+    let status = bt_limit_status(app.wins[wi].model.ws.tabs[tab])
+    bt_set_toast(mut app, id, status.trim().clone(), now)
+    true
+}
+
+priv const BT_LIVE_ON: str = "Apply live limits…"
+priv const BT_LIVE_OFF: str = "Stop live limits"

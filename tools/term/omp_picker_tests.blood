@@ -32,7 +32,7 @@ test "omp model picker carries context and cost, short lists track selection and
     let popup = bt_picker_box(p, 984.0, 592.0)
     assert popup.floating && popup.bottom == 464.0
     assert bt_omp_picker_press(p, 240.0, 544.0, 984.0, 592.0) == "\x1b"
-    assert bt_omp_picker_press(p, 240.0, popup.top + 72.0, 984.0, 592.0) == "\x1b[98;0~"
+    assert bt_omp_picker_press(p, 240.0, popup.top + 47.0, 984.0, 592.0) == "\x1b[98;0~"
     assert bt_omp_picker_press(p, 831.0, 248.0, 984.0, 592.0) == ""
     assert bt_omp_picker_press(p, 90.0, 168.0, 460.0, 260.0) == "\x1b[98;2~"
     t.feed_str("\x1b[H\x1b[2Jomp · Blood | models | 0\r\nSearch: ")
@@ -63,6 +63,27 @@ test "floating model groups share the provider, model and effort hit targets" {
     assert bt_omp_picker_press(p, box.side + 100.0, box.top + 97.0, 1200.0, 600.0) == ""
     assert bt_omp_picker_press(p, box.side + 100.0, box.top + 118.0, 1200.0, 600.0) == "\x1b[98;1~"
     assert bt_omp_picker_press(p, box.side + 380.0, box.bottom - 18.0, 1200.0, 600.0) == "\x1b[96;4~"
+    assert bt_omp_picker_press(p, box.side + 426.0, box.bottom - 18.0, 1200.0, 600.0) == "\x1b[96;5~"
+    assert bt_omp_picker_press(p, box.side + 490.0, box.bottom - 18.0, 1200.0, 600.0) == "\x1b[96;6~"
+}
+
+test "split native model frame defers highlights and clicks until the group layout is known" {
+    let t = vt.Terminal.new(24u64, 120u64)
+    t.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | model | 2\r\nSearch: \r\n> a/small | Current |  |  | Small |!\r\n- b/large | Available |  |  | Large |!")
+    let .Some(partial) = bt_omp_picker(t, 1200.0, 600.0) else { assert false; return }
+    let box = bt_picker_box(partial, 1200.0, 600.0)
+    assert partial.awaiting_scope
+    assert bt_omp_picker_press(partial, box.side + 100.0, box.top + 72.0, 1200.0, 600.0).is_empty()
+    t.feed_str("\r\nScope: 1|0|high|0|a,b\r\nRoles: default|")
+    let .Some(tags) = bt_omp_picker(t, 1200.0, 600.0) else { assert false; return }
+    assert tags.awaiting_scope
+    t.feed_str("\r\nNames: Small|Large")
+    let .Some(ready) = bt_omp_picker(t, 1200.0, 600.0) else { assert false; return }
+    assert !ready.awaiting_scope && ready.recent == 1 && ready.effort == "high"
+    assert bt_omp_picker_press(ready, box.side + 100.0, box.top + 72.0, 1200.0, 600.0) == "\x1b[98;0~"
+    t.feed_str("\x1b[H\x1b[2Jomp · Blood | model | 1\r\nSearch: \r\n> legacy/base | Current")
+    let .Some(legacy) = bt_omp_picker(t, 1200.0, 600.0) else { assert false; return }
+    assert !legacy.awaiting_scope
 }
 
 test "model rows keep complete titles when the Names line is cut short" {
@@ -92,7 +113,289 @@ test "floating picker keeps only complete model and provider rows clickable" {
     let (start, stop) = bt_models_window(p, box)
     assert start == 4 && stop == 11
     // Seven complete rows after the heading. The leftover inset is not clickable.
-    assert bt_omp_picker_press(p, box.side + 90.0, box.bottom - 47.0, 980.0, 442.0) == ""
+    let last_edge = box.top + BT_MODELS_HEAD + BT_MODELS_LIST_TOP + BT_MODELS_GROUP + 7.0 * BT_MODELS_ROW
+    assert (last_edge - box.top - 255.76).abs() < 0.01
+    assert last_edge < box.bottom - BT_MODELS_FOOT
+    assert bt_omp_picker_press(p, box.side + 90.0, last_edge - 0.5, 980.0, 442.0) == "\x1b[98;10~"
+    assert bt_omp_picker_press(p, box.side + 90.0, last_edge + 0.5, 980.0, 442.0) == ""
     assert bt_omp_picker_press(p, box.side + 90.0, box.top + 229.0, 980.0, 442.0) == "\x1b[98;10~"
     assert bt_omp_picker_press(p, box.side + 22.0, box.top + 224.0, 980.0, 442.0) == "\x1b[97;11~"
+}
+
+test "the Home chooser stays below the draft and one section has no heading or dead row" {
+    let t = vt.Terminal.new(24u64, 120u64)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"Draft check\",\"cursor\":11,\"chat\":false,\"bar\":\"model\\tloopback/test\"}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    t.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | model | 1\r\nSearch: \r\n> loopback/test | Current | 128k | free\r\nScope: 1|0|high|0|loopback\r\nRoles: default,smol,slow,tiny,memory\r\nNames: Fixture")
+    let .Some(p) = bt_omp_picker(t, 1200.0, 760.0) else { assert false; return }
+    let box = bt_picker_box(p, 1200.0, 760.0)
+    assert p.home_bottom == 448.0 && box.top == 456.0 && box.bottom == 752.0
+    assert box.side == 232.0 && box.right == 8.0 && bt_picker_rail(p, 1200.0) == 440.0
+    assert !bt_models_grouped(p) && p.rows[0].name == "Fixture"
+    assert bt_omp_picker_press(p, 326.0, box.top + 48.0, 1200.0, 760.0) == "\x1b[98;0~"
+    assert bt_omp_picker_press(p, 326.0, box.top + 72.0, 1200.0, 760.0) == ""
+    p.recent = 0
+    assert !bt_models_grouped(p)
+    assert bt_omp_picker_press(p, 326.0, box.top + 48.0, 1200.0, 760.0) == "\x1b[98;0~"
+    t.feed_str("\x1b[?1049l")
+    assert bt_omp_prompt(t, "") is .Some(home) && home.before == "Draft check" && home.after.is_empty()
+}
+
+test "custom providers keep two display cells in the rail and result monogram" {
+    assert bt_provider_monogram("loopback/test") == "Lo"
+    assert bt_provider_monogram("A/model") == "A"
+    assert bt_provider_monogram("École") == "Éc"
+    assert bt_provider_monogram("模型") == "模"
+    assert bt_provider_monogram("") == "·"
+}
+
+test "native role picker hides the frontier and clears a missed query in place" {
+    let p = BtOmpPicker { mode: "model", query: "@absent" }
+    for w in [540.0f32, 1200.0f32] {
+        let box = bt_picker_box(p, w, 680.0)
+        assert bt_picker_rail(p, w) == 0.0
+        let x = (box.side + BT_MODELS_RAIL + 1.0 + w - box.right) * 0.5
+        let y = box.top + BT_MODELS_HEAD + BT_MODELS_LIST_TOP + bt_models_empty_top(box) + 41.0
+        assert bt_omp_picker_press(p, x, y, w, 680.0) == "\x1b"
+        assert bt_omp_picker_press(p, x + 70.0, y, w, 680.0).is_empty()
+        p.query = ""
+        assert bt_omp_picker_press(p, x, y, w, 680.0).is_empty()
+        p.query = "@absent"
+    }
+}
+
+test "model picker uses distinct automatic role labels and effort hues" {
+    assert bt_role_label("~advisor") == "advisor"
+    assert bt_role_label("default") == "default"
+    let (high, _) = bt_effort_colors("high", true)
+    let (maximal, _) = bt_effort_colors("max", true)
+    assert high == 0x4A76D2u32 && high != maximal
+}
+
+test "model click targets match the full height rows and refuse unavailable routes" {
+    let p = BtOmpPicker { mode: "model", total: 2 }
+    p.rows.push(BtOmpChoice { label: "a/one", detail: "Disabled · OMP only" })
+    p.rows.push(BtOmpChoice { label: "b/two", detail: "Available" })
+    let box = bt_picker_box(p, 1200.0, 600.0)
+    let x = box.side + 95.0
+    let second = box.top + BT_MODELS_HEAD + BT_MODELS_LIST_TOP + BT_MODELS_ROW
+    assert bt_omp_picker_press(p, x, second - 0.5, 1200.0, 600.0).is_empty()
+    assert bt_omp_picker_press(p, x, second, 1200.0, 600.0) == "\x1b[98;1~"
+}
+
+test "All count is visible after Recent without a partial hit target" {
+    let p = BtOmpPicker { mode: "model", total: 26, recent: 9 }
+    for i in 0u64..26u64 { p.rows.push(BtOmpChoice { label: "source/$i", detail: "Available" }) }
+    let box = bt_picker_box(p, 980.0, 710.0)
+    box.top = 0.0
+    box.bottom = 380.0
+    let (first, end) = bt_models_window(p, box)
+    assert first == 0 && end == 9 && bt_models_all_hint(p, box, first, end)
+    box.bottom = 350.0
+    assert !bt_models_all_hint(p, box, first, end)
+    box.bottom = 420.0
+    let (start, stop) = bt_models_window(p, box)
+    assert stop > 9 && !bt_models_all_hint(p, box, start, stop)
+}
+
+test "picker keeps active selection independent of hover and reverses ink on a pale inactive bar" {
+    let m = cht_model()
+    let pal = ChPalette { bg: m.theme.bg, fg: m.theme.fg, is_dark: true, focused: true }
+    assert bt_models_highlight(pal, true, false) == bt_models_highlight(pal, true, true)
+    assert bt_models_highlight(pal, true, false) != bt_models_highlight(pal, false, true)
+    assert bt_models_highlight(pal, false, false) == ui.Color.clear()
+    assert bt_models_row_palette(pal, true).is_dark
+    pal.focused = false
+    assert bt_models_highlight(pal, true, false) == ui.Color.from_rgb(0xADAABF, 1.0)
+    assert bt_models_highlight(pal, true, true) == ui.Color.from_rgb(0xA8A5BA, 1.0)
+    assert !bt_models_row_palette(pal, true).is_dark && bt_models_row_palette(pal, false).is_dark
+}
+
+test "picker gutter and group header cannot activate a model" {
+    let p = BtOmpPicker { mode: "model", total: 2, recent: 1 }
+    p.rows.push(BtOmpChoice { label: "a/one", detail: "Current" })
+    p.rows.push(BtOmpChoice { label: "b/two", detail: "Available" })
+    let box = bt_picker_box(p, 1200.0, 600.0)
+    let x = box.side + BT_MODELS_RAIL + 1.0 + BT_MODELS_INSET
+    let y = box.top + BT_MODELS_HEAD + BT_MODELS_LIST_TOP + BT_MODELS_GROUP
+    assert bt_omp_picker_press(p, x - 0.5, y + 1.0, 1200.0, 600.0).is_empty()
+    assert bt_omp_picker_press(p, x + 0.5, y - 1.0, 1200.0, 600.0).is_empty()
+    assert bt_omp_picker_press(p, x + 0.5, y + 1.0, 1200.0, 600.0) == "\x1b[98;0~"
+}
+
+test "one pointer move over a sibling survives redraw and an exit clears the hint" {
+    let m = tt_model()
+    m.preferred_motion = .Full
+    m.panes[0].state.term.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | model | 2\r\nSearch: \r\n> a/one | Current\r\n- b/two | Available")
+    let rect = bt_pane_rect_for(m, m.panes[0].id)
+    let .Some(.Picker(p)) = bt_omp_surface(m, 0, rect.w, rect.h) else { assert false; return }
+    let box = bt_picker_box(p, rect.w, rect.h)
+    let x = rect.x + box.side + 120.0
+    let y = rect.y + box.top + BT_MODELS_HEAD + BT_MODELS_LIST_TOP + BT_MODELS_ROW + 8.0
+    m.dirty = false
+    assert bt_omp_point(mut m, x, y, 100u64)
+    assert m.dirty
+    let .Some(.Picker(shown)) = bt_omp_surface(m, 0, rect.w, rect.h) else { assert false; return }
+    assert shown.selected == 0 && shown.hover is .Some(row) && row.kind == "row" && row.index == 1 && row.label == "b/two"
+    assert m.picker_pointer.due_ns == 500_000_100u64
+    assert bt_omp_point(mut m, x + 1.0, y, 250_000_000u64)
+    let due = 750_000_000u64
+    assert m.picker_pointer.due_ns == due
+    bt_picker_tick(mut m, due - 1u64)
+    assert m.picker_pointer.target is .Some(early) && early.ms == 0
+    bt_picker_tick(mut m, due)
+    assert m.picker_pointer.target is .Some(started) && started.ms == BT_PICKER_DELAY_MS && !started.reduced
+    assert m.picker_pointer.due_ns == due + BT_OMP_FRAME_NS
+    let end = due + BT_PICKER_FADE_MS * 1_000_000u64
+    bt_picker_tick(mut m, end)
+    assert m.picker_pointer.due_ns == 0
+    // A repaint can reuse a visible index for a different model.
+    m.panes[0].state.term.feed_str("\x1b[4;1H\x1b[2K- c/new | Available")
+    let .Some(.Picker(newer)) = bt_omp_surface(m, 0, rect.w, rect.h) else { assert false; return }
+    assert newer.hover is .None
+    assert bt_omp_point(mut m, x, y - BT_MODELS_ROW, end + 1u64)
+    assert m.picker_pointer.target is .Some(next) && next.index == 0 && next.ms == 0
+    assert !bt_omp_point(mut m, -1.0, -1.0, end + 2u64)
+    assert m.picker_pointer.target is .None && m.picker_pointer.due_ns == 0
+}
+
+test "icon repaints preserve pending and visible picker hints while a real resize invalidates geometry" {
+    let m = tt_model()
+    m.preferred_motion = .Full
+    m.win_w = 1200.5
+    m.win_h = 600.25
+    let pane = m.panes[0].id
+    let host = BtPickerHover { kind: "row", label: "local/demo", x: 280.0, y: 140.0 }
+    bt_picker_track(mut m, pane, host, 0u64)
+    let repaint = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0u32, a: 19208i32, b: 9604i32, t_ns: 120_000_000u64 }
+    bt_picker_event(mut m, repaint)
+    assert m.picker_pointer.target is .Some(pending) && pending.label == host.label
+    assert m.picker_pointer.due_ns == 500_000_000u64 && m.picker_pointer.silenced is .None
+    bt_picker_tick(mut m, 660_000_000u64)
+    bt_picker_event(mut m, repaint)
+    assert m.picker_pointer.target is .Some(shown) && shown.ms == 660
+    bt_picker_event(mut m, ui.engine.HostEvent { b: 9605i32, ..repaint })
+    assert m.picker_pointer.target is .None && m.picker_pointer.silenced is .None
+    bt_picker_track(mut m, pane, host, 710_000_000u64)
+    assert m.picker_pointer.due_ns == 1_210_000_000u64
+    bt_picker_event(mut m, ui.engine.HostEvent { a: 19207i32, ..repaint })
+    assert m.picker_pointer.target is .None && m.picker_pointer.due_ns == 0
+}
+
+test "repeated stationary pointer samples keep the original rest deadline" {
+    let m = tt_model()
+    m.preferred_motion = .Full
+    let pane = m.panes[0].id
+    let host = BtPickerHover { kind: "row", label: "local/demo", x: 280.0, y: 140.0 }
+    bt_picker_track(mut m, pane, host, 0u64)
+    m.dirty = false
+    bt_picker_track(mut m, pane, host, 250_000_000u64)
+    bt_picker_track(mut m, pane, host, 499_999_999u64)
+    assert !m.dirty && m.picker_pointer.due_ns == 500_000_000u64
+    bt_picker_tick(mut m, 500_000_000u64)
+    assert m.picker_pointer.target is .Some(start) && start.ms == BT_PICKER_DELAY_MS
+    bt_picker_track(mut m, pane, BtPickerHover { label: "local/new", ..host }, 520_000_000u64)
+    assert m.picker_pointer.target is .Some(next) && next.label == "local/new"
+}
+
+test "provider rail, brain, effort and unavailable model hints share click geometry" {
+    let p = BtOmpPicker { mode: "model", total: 1, providers: ["loopback"] }
+    p.rows.push(BtOmpChoice { label: "loopback/demo", detail: "Disabled · OMP only" })
+    let box = bt_picker_box(p, 1200.0, 600.0)
+    let left = box.side + 20.0
+    let y = box.top + 52.0
+    assert bt_picker_target(p, 1200.0, 600.0, left, box.top + 10.0) is .Some(all) && all.kind == "provider" && all.index == 0
+    assert bt_picker_target(p, 1200.0, 600.0, left, y) is .Some(provider) && provider.kind == "provider" && provider.index == 1
+    assert bt_picker_target(p, 1200.0, 600.0, left, box.bottom - 8.0) is .Some(brain) && brain.kind == "brain"
+    assert bt_picker_target(p, 1200.0, 600.0, left + 80.0, box.bottom - 8.0) is .Some(track) && track.kind == "effort"
+    assert bt_picker_target(p, 1200.0, 600.0, left + 80.0, y) is .Some(disabled) && disabled.kind == "row"
+    assert bt_omp_picker_press(p, left + 80.0, y, 1200.0, 600.0).is_empty()
+    assert bt_picker_target(p, 1200.0, 600.0, box.side + 50.0, y) is .None
+    assert bt_picker_target(p, 1200.0, 600.0, box.side + 540.0, y) is .None
+}
+
+test "reduced motion keeps picker dwell and skips fade, input cancels it" {
+    let m = tt_model()
+    m.preferred_motion = .Reduced
+    let pane = m.panes[0].id
+    bt_picker_track(mut m, pane, BtPickerHover { kind: "brain", x: 90.0, y: 125.0 }, 500u64)
+    let due = 500u64 + BT_PICKER_DELAY_MS * 1_000_000u64
+    bt_picker_tick(mut m, due)
+    assert m.picker_pointer.target is .Some(hit) && hit.reduced && hit.ms == BT_PICKER_DELAY_MS + BT_PICKER_FADE_MS
+    assert m.picker_pointer.due_ns == 0
+    assert bt_picker_cancel(ui.engine.EV_BLUR) && bt_picker_cancel(ui.engine.EV_DOWN)
+    assert bt_picker_cancel(ui.engine.EV_SCROLL) && bt_picker_cancel(ui.engine.EV_KEY) && bt_picker_cancel(ui.engine.EV_RESIZE)
+    assert !bt_picker_cancel(ui.engine.EV_MOVE)
+}
+
+test "visible hints pin the opening pointer, switch instantly and retain warmth only for 400 ms" {
+    let m = tt_model()
+    m.preferred_motion = .Full
+    let pane = m.panes[0].id
+    let first = BtPickerHover { kind: "row", label: "a/one", x: 200.0, y: 140.0 }
+    let second = BtPickerHover { kind: "row", index: 1, label: "b/two", x: 200.0, y: 168.0 }
+    bt_picker_track(mut m, pane, first, 1_000_000u64)
+    bt_picker_tick(mut m, 501_000_000u64)
+    bt_picker_tick(mut m, 581_000_000u64)
+    assert m.picker_pointer.target is .Some(entry) && entry.ms == 580 && m.picker_pointer.due_ns != 0
+    let moved = first.clone()
+    moved.x = 211.0
+    bt_picker_track(mut m, pane, moved, 582_000_000u64)
+    assert m.picker_pointer.target is .Some(pinned) && pinned.x == first.x && pinned.ms == 580
+    bt_picker_track(mut m, pane, second, 602_000_000u64)
+    assert m.picker_pointer.target is .Some(sibling) && sibling.index == 1 && sibling.ms == 660 && !sibling.leaving
+    assert m.picker_pointer.due_ns == 0
+    bt_picker_leave(mut m, 650_000_000u64)
+    bt_picker_leave(mut m, 671_000_000u64)
+    bt_picker_tick(mut m, 710_000_000u64)
+    assert m.picker_pointer.target is .Some(retiring) && retiring.leaving && retiring.exit_ms == 60
+    bt_picker_tick(mut m, 770_000_000u64)
+    assert m.picker_pointer.target is .None && m.picker_pointer.due_ns == 0
+    assert m.picker_pointer.warm_until_ns == 1_050_000_000u64
+    bt_picker_track(mut m, pane, first, 1_049_999_999u64)
+    assert m.picker_pointer.target is .Some(warm) && warm.ms == 660 && !warm.leaving
+    bt_picker_leave(mut m, 1_050_000_000u64)
+    bt_picker_tick(mut m, 1_170_000_000u64)
+    bt_picker_track(mut m, pane, second, 1_450_000_000u64)
+    assert m.picker_pointer.target is .Some(cold) && cold.ms == 0 && m.picker_pointer.due_ns == 1_950_000_000u64
+}
+
+test "dismissal silences one host until a real exit and window leave clears warmth" {
+    let m = tt_model()
+    m.preferred_motion = .Full
+    let pane = m.panes[0].id
+    let host = BtPickerHover { kind: "provider", x: 20.0, y: 80.0 }
+    bt_picker_track(mut m, pane, host, 0u64)
+    bt_picker_tick(mut m, 660_000_000u64)
+    bt_picker_clear(mut m)
+    bt_picker_clear(mut m)
+    assert m.picker_pointer.target is .None && m.picker_pointer.due_ns == 0 && m.picker_pointer.warm_until_ns == 0
+    bt_picker_track(mut m, pane, host, 730_000_000u64)
+    bt_picker_tick(mut m, 1_500_000_000u64)
+    assert m.picker_pointer.target is .Some(quiet) && quiet.ms == 0 && m.picker_pointer.due_ns == 0
+    bt_picker_leave(mut m, 1_510_000_000u64)
+    bt_picker_track(mut m, pane, host, 1_520_000_000u64)
+    assert m.picker_pointer.due_ns == 2_020_000_000u64
+    bt_picker_tick(mut m, 2_180_000_000u64)
+    bt_picker_leave(mut m, 2_200_000_000u64)
+    assert !bt_omp_point(mut m, -1.0, -1.0, 2_220_000_000u64)
+    assert m.picker_pointer.target is .None && m.picker_pointer.warm_until_ns == 0
+    bt_picker_track(mut m, pane, host, 2_250_000_000u64)
+    assert m.picker_pointer.due_ns == 2_750_000_000u64
+}
+
+test "intelligence hint keeps the model click and detects same-score route replacement" {
+    let p = BtOmpPicker { mode: "model", total: 1 }
+    p.rows.push(BtOmpChoice { label: "openai/GPT-6.3-Astra", detail: "Available" })
+    let box = bt_picker_box(p, 1200.0, 600.0)
+    let x = 1200.0 - box.right - bt_picker_rail(p, 1200.0) - 47.0
+    let y = box.top + 52.0
+    let .Some(hit) = bt_picker_target(p, 1200.0, 600.0, x, y) else { assert false; return }
+    assert hit.kind == "score" && hit.label == "64" && hit.index == 0
+    assert bt_omp_picker_press(p, x, y, 1200.0, 600.0) == "\x1b[98;0~"
+    p.rows[0].label = "openai/gpt-6.3-astra"
+    let .Some(other) = bt_picker_target(p, 1200.0, 600.0, x, y) else { assert false; return }
+    assert other.label == hit.label && !bt_picker_same(hit, other)
+    p.rows[0].label = "local/custom"
+    assert bt_picker_target(p, 1200.0, 600.0, x, y) is .Some(blank) && blank.kind == "row"
 }

@@ -6,12 +6,20 @@ Blood Terminal puts the Company OS cockpit beside its panes. It builds on
 
 ## Open the Blood port of omp
 
+In a new integrated Bash, Zsh or Fish shell, run `bt-project` to inspect the
+current folder before opening a chat. `bt-project --next` also shows the next
+Flywheel issue. Both use `CODE_AGENT_BIN` or `code-agent`. Review the
+[launch files](../agent/README.md#before-opening-an-unfamiliar-project)
+before trusting project code. New and changed project tools and extensions
+stay inactive in the native OMP view until reviewed with `/trust`.
+
 Run `code-agent chat` with the matching [Agent](../agent/README.md) build
 in a new shell. The PR preview also installs that build as `blood-agent`.
 On first launch, choose an account and a default model or press Tab on
 the provider screen to skip. Use `/login` to return to accounts. Click the
-model name under a draft or press Ctrl+Shift+M to switch models for this chat.
-Alt+P also works when Option sends Escape. In the model picker, Tab cycles
+model name under a draft or press Option+P (Alt+P) or Ctrl+Shift+M to
+switch models for this chat. The structured editor handles these shortcuts
+after custom key bindings. In the model picker, Tab cycles
 providers and Ctrl+T cycles reasoning effort. Press Enter to choose a model.
 Press Esc to close the picker. The composer moves below the conversation
 after the first message. Press Esc in the composer to keep editing inline. The `omp` command still starts upstream
@@ -43,13 +51,80 @@ still determine which details reach the terminal.
 
 Click the branch under the composer to review changes in the same pane.
 The **Git Changes Here** and **Files Here** shortcuts use the same review
-panel in omp. On a Mac, press Cmd+Shift+G or Cmd+Shift+F respectively.
+panel in omp. On a Mac, press Option+Cmd+G or Cmd+Shift+E respectively.
+Cmd+Shift+G goes to a folder and Cmd+Shift+F searches the project, as in Tern.
+
+While a window edge is dragged, the chat wraps again, the composer stays at the
+bottom and replies keep arriving. A reader who scrolled up keeps the same words
+in view at every width. The chat follows new output again once its end is in
+view, or after a message is sent. Cmd+Up goes to the start of the reply, then to
+the one before it. Cmd+PageUp, Cmd+PageDown, Cmd+Home and Cmd+End move the chat
+too. **Move Pane to Tab…** and **Close Session…** are in the command list.
 On wide windows, choose **Split**, **Inline** or **File** beside the diff.
 Use the **Branches** tab to inspect a branch tip. The folder under the
 composer opens **Files**. Choose **Move…** there to change the agent's
 working directory when idle. Browsing a project is read-only and keeps
 your draft. Use Left and Right to change tabs, Up and Down to select a
 row, Enter to open it, Esc to go back and Q to close the review.
+
+Click in a draft to place the caret. In the Mac preview, right-click the
+composer for **Copy Draft**, **Paste** or **Choose Model…**. Ctrl+V pastes
+in the composer and keeps its normal meaning in a shell. Right-click a
+tab for tab actions, or use the × on the active or hovered tab.
+
+New or changed project MCP servers stay inactive when the native composer
+opens. Use `/trust` to inspect their definitions and decide whether to run
+them. Review the commands in private since they may include credentials.
+Unchanged approvals and refusals are remembered.
+
+Under **Settings → Agents**, Reader uses a centered conversation, Spine
+adds a timeline, and Console uses the pane width. Choose how work and
+thinking fold, show or hide the context line, and keep the home composer
+expanded when focus moves away.
+
+Reader keeps list numbers, indents wrapped lines under their parent item
+and dims nested text. Click a project file written as inline code to
+preview it in **Files**. Escape backs up one page. The preview checks
+the resolved path against the local project. Remote panes skip this action.
+The copy icon beside the turn summary copies the original Markdown.
+The summary counts cached input once and shows cost when supplied.
+
+Right-click a reply for **Copy**. Right-click empty space for pane actions.
+**Zoom** and **Picture in picture** appear when the tab has a split.
+**Park** leaves a kept process running. **Unpark last pane** brings it back
+beside the active pane. **Record pane** writes a local recording of the
+kept terminal output until you choose **Stop recording**. A shell also
+offers scrollback search, opening scrollback in an editor, clearing the
+local display and restarting the shell. A keeper may replay earlier
+output on reconnect.
+
+### Keep a chat running and connect a phone
+
+In the guarded Mac preview, **Open Blood.command** uses a single private
+profile across launches. The **Sessions** button in the top bar opens a
+new agent tab, resumes a saved chat, switches named sessions, or detaches
+the windows. **Show Files** opens the file view for the current project.
+**Blood Sessions.command** lists kept programs,
+opens another agent tab, reopens a closed tab, and lets you detach the
+desktop. Detach leaves the programs running. Open Blood again to reattach
+with the draft, cursor and conversation intact. Closing a tab can end its
+program. After a reboot or an ended agent, open Blood and use **Resume last
+saved chat** or type `/resume` to pick a saved conversation. Unsaved drafts
+stay in the live keeper's memory and cannot survive its termination.
+
+Choose **Pair phone** only on a trusted network. Enter the Mac's LAN address
+and port, then use the link in the [iOS](../ios/README.md) or
+[Android](../android/README.md) client. Access covers all programs in this
+profile. Keep the sharing window open while connected. Ctrl+C stops the
+listener. **Revoke device** removes access for a specific device. A bundled
+keeper renders submitted chat messages and tool status for mobile clients.
+Unsent editor contents stay on the desktop. Existing shell panes still
+share their terminal screens.
+
+For development, install `session/preview.sh` and `session/manage.sh` under
+those two command names beside the preview app and its guarded `bin/`.
+Run `KEEP_BIN=/path/to/bundled/keep node --test session/preview.test.mjs`
+to check reattachment routing and phone access on loopback.
 
 ## Window controls
 
@@ -81,8 +156,12 @@ plus a Vulkan driver at runtime. Mesa's software driver works without a GPU.
 Panel commands start in an interactive login environment for Bash, zsh and
 fish, so agents and their Git subprocesses inherit the shell's PATH.
 
-The build uses Blood 0.0.23. It takes `bterm` from a clone of github.com/anomalyco/blood in
-`~/hsm-stack/blood-src` (or `BLOOD_SRC`), at the commit named in the script.
+The build uses Blood 0.0.26 for the compiler, regular expressions and Linux
+renderer. The terminal app, widget and VT patches target the Blood 0.0.23
+source. The build script pins both commits. Keep both in the clone of
+github.com/anomalyco/blood at `~/hsm-stack/blood-src` (or `BLOOD_SRC`).
+For separate shallow clones, set `BLOOD_SRC` to the 0.0.26 clone and
+`BLOOD_TERM_FORK_SRC` to the 0.0.23 clone.
 `HSM_TERM_WORK` puts the build elsewhere, such as on another disk.
 
 ## Release a macOS build
@@ -317,6 +396,12 @@ or macOS to check the workflow entirely with local fixtures.
   completions, zsh's configured completers or command and file matches, and
   Bash 4+ command, file, function and word-list completions. Older Bash
   keeps its usual Tab binding.
+  When you insert the same short command-like word at least twice and it
+  wins two thirds of the votes among the current matches, it moves to the
+  top. Enter still inserts only the suffix. Browsing and Escape never count.
+  Each window remembers up to 64 choices as digests scoped to the local
+  working directory. Closing the window forgets them. Remote panes and
+  panes without a known local directory keep the order from the shell.
 - `command_blocks = true` draws a line over each command of a shell that marks
   them. Point at a command's block for how it ended and how long it ran;
   scrolled into its output, that stays at the top. Click it to copy the output,
@@ -425,6 +510,56 @@ that records into "$1" until it is ended (`arecord`, or `ffmpeg` on a Mac, when
 empty); `voice_transcribe` is a command that prints what is said in "$1". Two
 words or more are sent when you let go.
 
+### Agent Chat in Blood Terminal
+
+In Settings, press Command-F or Control-F to filter pages, then use the up
+and down arrows to navigate. Enter saves an edited field and Escape cancels
+it. Agents contains Reader, Spine and Console, the folding controls and the
+context line. Click the token count above the draft to inspect usage for
+the last completed reply. Missing counters are omitted. Escape closes the
+details without sending the draft.
+
+In a native Agent draft, drag or use Shift-Left and Shift-Right to select
+text. On macOS, Command-A selects the draft, Command-C copies and Command-X
+cuts. Copy Draft includes soft-wrapped and offscreen text when the paired
+Agent supplies it. Control-V also pastes text in the native editor.
+
+Live voice device choices and echo cancellation, noise suppression and
+automatic gain are passed to newly launched panes. They affect supported
+live audio clients. Dictation commands are separate.
+
+The macOS tab menu has optional launch budgets. A vCPU choice sets parallel
+job hints for Cargo, CMake, Go, OpenMP, Rayon, Accelerate, OpenBLAS and
+MKL in new shells. RAM targets apply separately
+to Go and Node.js processes. Existing environment variables take priority.
+These budgets cannot cap aggregate usage or resize an already running job.
+Both default to Off and are saved per tab.
+
+For running local Keep panes on macOS, set a budget and choose **Apply live
+limits…** in the tab menu. Confirm the warning. **Stop live limits** stops
+enforcement and keeps the defaults. Only the defaults survive reopening.
+The command line equivalents for the active tab are:
+
+```sh
+bterm ctl limits live 1 0     # one CPU shared across this tab, no RAM limit
+bterm ctl limits              # check for Live limits active
+bterm ctl limits off          # stop enforcement and clear the defaults
+```
+
+A nonzero RAM value in GiB requires `--allow-oom-kill`. **A breach can end
+the largest process immediately, including the shell, and lose unsaved work.**
+The bundled user-level supervisor samples the summed physical footprints
+and CPU times of visible processes every 20 ms. It pauses and resumes
+processes to regulate CPU. Bursts can exceed the limit between samples.
+It cannot track detached processes or remote tasks. Shell job control may
+notice pauses. Normal shutdown releases pauses, but forcibly killing the
+supervisor can leave jobs stopped. No privileged service is installed.
+
+To measure a built app on an idle Mac, run
+`BT_TEST_LIVE_LIMITS=1 BTERM=/path/to/bterm node --test --test-name-pattern="macOS live limits" ctl.test.mjs`.
+The memory test uses a temporary copy with a 32 MiB test unit. Only synthetic
+workers in an isolated Keep profile run under that policy.
+
 ## Report an issue
 
 `bterm report issue --message "Tabs disappeared" --capture-window --json`
@@ -514,13 +649,18 @@ them for that commit.
   command `bterm ctl reopen N` still handles both closed tabs and windows.
 - The commands `quick` and `whoami` can omit `ctl`.
   `bterm ctl idle-hibernate SECONDS` opts the running app into pausing
-  unfocused agents that have continuously reported idle for that long.
-  Quiet programs without an idle report keep running. Use **Keep Pane Awake**
-  or `bterm ctl keep-awake [PANE]` to toggle an exemption. Focusing a pane
-  resumes its automatically suspended process tree. Turning the feature
-  off with `bterm ctl idle-hibernate off` resumes all such panes. Manual
-  `hibernate` and `wake` remain available without this option. These actions
-  pause execution and preserve scrollback, without paging memory to disk.
+  unfocused agents that have only waited for you for that long: a chat of
+  Blood's own with its composer open, or an agent that reports idle. A chat with
+  a background job or helper, or one that asks again at times, keeps running,
+  as do quiet programs that report nothing. Use **Keep Pane Awake**
+  or `bterm ctl keep-awake [PANE]` to toggle an exemption. Focusing a pane, or
+  typing to it from a phone or `bterm ctl`, resumes its process tree. Turning
+  the feature off with `bterm ctl idle-hibernate off` resumes all such panes.
+  Manual `hibernate` and `wake` remain available without this option. These
+  actions pause execution and preserve scrollback, without paging memory to disk.
+
+  Restarting a shell asks first when that ends a program, and
+  `bterm ctl restart` refuses then unless it is given `--force`.
 
   Use `bterm restart` to relaunch with programs kept or `bterm restart --headless`
   for a windowless relaunch. **`bterm daemon stop` ends all kept programs**

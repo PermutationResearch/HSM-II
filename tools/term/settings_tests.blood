@@ -2,8 +2,458 @@ namespace bterm
 
 test "settings catalog covers appearance, terminal, agents and updates" {
     assert bt_setting_known("theme") && bt_setting_known("voice_record") && bt_setting_known("update_check")
-    assert bt_setting_page("shell") == "Terminal"
-    assert bt_setting_page("tabs") == "Tabs and windows"
+    assert bt_setting_page("shell") == "General"
+    assert bt_setting_page("tabs") == "Appearance"
+    for key in ["live_input", "live_output", "live_gain", "live_noise", "live_echo"] {
+        assert bt_setting_known(key) && bt_setting_page(key) == "Agents"
+    }
+    assert bt_setting_page("glimpse") == "Files & Editor"
+    assert bt_setting_page("command_lenses") == "Command views"
+    assert bt_setting_page("key_preset") == "Keyboard"
+    assert bt_setting_page("auto_fetch") == "Git"
+    assert bt_setting_page("confirm_close") == "Sessions"
     assert !bt_setting_known("not-a-setting")
     assert bt_setting_catalog().len() >= 10u64
+}
+
+test "settings filter follows pages and handles Unicode edits without touching the draft" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .General)
+    bt_settings_focus(mut m, false)
+    bt_settings_append(mut m, "FOLD thinking")
+    assert m.overlay == BtOverlay.Settings { tab: .Agents }
+    assert m.settings_search && m.pending_msgs.is_empty()
+    bt_settings_append(mut m, "é")
+    assert bt_settings_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_BACKSPACE), "")
+    assert m.settings_query == "FOLD thinking"
+    assert bt_settings_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ESCAPE), "")
+    assert !m.settings_search && m.settings_query.is_empty()
+    assert !bt_settings_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ESCAPE), "")
+    assert m.pending_msgs.is_empty()
+}
+
+test "settings arrow navigation wraps and leaves a no-result search alone" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .General)
+    bt_settings_navigate(mut m, true, false)
+    assert m.overlay == BtOverlay.Settings { tab: .Behavior }
+    bt_settings_navigate(mut m, false, false)
+    assert m.overlay == BtOverlay.Settings { tab: .General }
+    bt_settings_focus(mut m, true)
+    bt_settings_append(mut m, "no such page")
+    bt_settings_navigate(mut m, false, false)
+    assert m.overlay == BtOverlay.Settings { tab: .General }
+    bt_settings_focus(mut m, true)
+    bt_settings_append(mut m, "voice")
+    assert m.overlay == BtOverlay.Settings { tab: .Agents }
+    bt_settings_navigate(mut m, false, false)
+    assert m.overlay == BtOverlay.Settings { tab: .Carly }
+}
+
+test "settings edits stage only accepted changes and keep current voice commands private" {
+    let m = cht_model()
+    m.cfg.voice_transcribe = "existing fixture"
+    bt_settings_visit(mut m, .Carly)
+    assert m.pending_msgs.len() == 1
+    let .SettingsAux(read_key, read_value) = m.pending_msgs[0] else { assert false; return }
+    assert read_key.is_empty() && read_value.is_empty()
+    m.pending_msgs.clear()
+    bt_settings_edit(mut m, "voice_transcribe")
+    assert m.settings_value.is_empty()
+    bt_settings_append(mut m, "ignored\nmultiline")
+    assert m.settings_value.is_empty()
+    bt_settings_append(mut m, "temporary")
+    assert bt_settings_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ESCAPE), "")
+    assert m.pending_msgs.is_empty() && m.cfg.voice_transcribe == "existing fixture"
+    bt_settings_edit(mut m, "voice_transcribe")
+    bt_settings_append(mut m, "new fixture")
+    assert bt_settings_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER), "")
+    assert m.pending_msgs.len() == 1
+    let .SetPreference(key, value, quoted) = m.pending_msgs[0] else { assert false; return }
+    assert key == "voice_transcribe" && value == "new fixture" && quoted
+    assert m.settings_edit.is_empty() && m.settings_value.is_empty()
+}
+
+test "command view toggles preserve unknown lenses and match real command detection" {
+    let (enabled, disabled) = bt_lens_preference("example,du", bt_table_for("git status"))
+    assert enabled && disabled == "example,du,git.status"
+    let (now, next) = bt_lens_preference(disabled, "git.status")
+    assert !now && next == "example,du"
+    assert bt_lens_preference("du git.status git.status", "git.status").1 == "du"
+}
+
+test "keyboard shortcuts resolve to persistable actions and omit dynamic theme commands" {
+    let entry = BtPaletteEntry { title: "Close pane", category: "Panes", shortcut: "", action: .ClosePane, theme_idx: .None }
+    assert ch_record_name(entry) == .Some("close_surface")
+    entry.action = bt_do_named("copy_pane_id") ?? BtAction.Unbound
+    assert ch_record_name(entry) == .Some("copy_pane_id")
+    entry.theme_idx = .Some(2u64)
+    assert ch_record_name(entry) is .None
+}
+
+test "terminal settings route all auxiliary pages without reading live state while drawing" {
+    let m = cht_model()
+    for page in [BtSettingsTab.Files, BtSettingsTab.Sessions, BtSettingsTab.Databases, BtSettingsTab.Disassembler, BtSettingsTab.Notebooks, BtSettingsTab.Hosts, BtSettingsTab.Plugins, BtSettingsTab.Keybindings] {
+        m.pending_msgs.clear()
+        bt_settings_visit(mut m, page)
+        assert m.pending_msgs.len() == 1
+        let .SettingsAux(key, value) = m.pending_msgs[0] else { assert false; return }
+        assert key.is_empty() && value.is_empty()
+    }
+    m.pending_msgs.clear()
+    bt_settings_focus(mut m, true)
+    bt_settings_append(mut m, "sqlite")
+    assert m.overlay == BtOverlay.Settings { tab: .Databases }
+    assert m.pending_msgs.len() == 1
+}
+
+test "saved hosts are local aliases with bounded ports and no implicit replacement" {
+    let .Ok(h) = bt_local_host("fixture user@example.invalid", []) else { assert false; return }
+    assert h.name == "fixture" && h.at == "user@example.invalid" && h.port == 22
+    assert bt_local_host("fixture other", [h]) is .Err(_)
+    assert bt_local_host("name -switch", []) is .Err(_)
+    assert bt_local_host("name host 65536", []) is .Err(_)
+    assert bt_local_host("name host 0", []) is .Err(_)
+    let .Ok(port) = bt_local_host("name host 2200", []) else { assert false; return }
+    assert port.port == 2200
+}
+
+test "Agent disassembler settings read only supported fields and preserve unknown backend names" {
+    let cfg = "{\"disassembler\":{\"backend\":\"rizin\"},\"ida\":{\"python\":\"test\",\"other\":\"ignored\"},\"elsewhere\":1}"
+    let .Ok(fields) = bt_dsm_read(cfg) else { assert false; return }
+    assert fields.len() == 2
+    let prefs = BtToolPrefs { agent: fields }
+    assert bt_dsm_value(prefs, "disassembler.backend") == "rizin"
+    assert bt_dsm_value(prefs, "ida.python") == "test"
+    assert !bt_dsm_key("disassembler.approval") && !bt_dsm_key("ghidra.download")
+    assert bt_dsm_read("invalid") is .Err(_)
+}
+
+test "settings expose every fixed action once, with a name the keymap accepts" {
+    let km = bt_keymap_for(.MacOs, BtConfig {})
+    let entries = km_palette_entries_for(.MacOs, km)
+    let rows = bt_settings_actions(entries.view_of())
+    let names: Vec<str> = []
+    let texts: Vec<str> = []
+    for row in rows {
+        assert !names.contains(row.name)
+        assert km_parse_action(row.name, mut texts) == .Some(row.action)
+        names.push(row.name.clone())
+    }
+    for (action, name) in BT_CLI_ACTIONS {
+        if action is .SendText(_) || action is .Unbound { continue }
+        assert names.contains(name)
+    }
+    for extra in bt_do_list() { assert names.contains(extra.name) }
+    assert !names.contains("unbind") && texts.is_empty()
+}
+
+test "settings record a sequence inline, undo the last chord and leave the sheet open" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .Keybindings)
+    // The load requested by visiting Keyboard is tested separately.
+    m.pending_msgs.clear()
+    bt_settings_record(mut m, "new_tab")
+    assert bt_settings_record_input(mut m, bt_press(8u32, 97i32))
+    assert bt_settings_record_input(mut m, bt_press(0u32, 98i32))
+    assert bt_settings_record_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_BACKSPACE))
+    assert bt_settings_record_input(mut m, bt_press(0u32, 110i32))
+    assert m.pending_msgs.is_empty()
+    assert bt_settings_record_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER))
+    assert m.pending_msgs.len() == 1
+    let .SettingsBind(keys, action) = m.pending_msgs[0] else { assert false; return }
+    assert keys == "ctrl+a>n" && action == "new_tab"
+    assert m.overlay == BtOverlay.Settings { tab: .Keybindings }
+    assert m.settings_recorder.action.is_empty()
+    assert !bt_settings_record_input(mut m, bt_press(1u32, 116i32))
+}
+
+test "settings reject collisions and typing shortcuts and Escape leaves existing bindings intact" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .Keybindings)
+    // The load requested by visiting Keyboard is tested separately.
+    m.pending_msgs.clear()
+    for mods in [0u32, 1u32] {
+        bt_settings_record(mut m, "close_tab")
+        assert bt_settings_record_input(mut m, bt_press(mods, 116i32))
+        assert bt_settings_record_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER))
+        assert !m.settings_recorder.warning.is_empty()
+        assert bt_settings_record_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ESCAPE))
+        assert m.pending_msgs.is_empty() && m.settings_recorder.action.is_empty()
+    }
+    bt_settings_record(mut m, "new_window")
+    bt_settings_focus(mut m, true)
+    assert m.settings_recorder.action.is_empty() && m.settings_search
+}
+
+test "inline removal edits the existing key spelling and preserves another shortcut for the same action" {
+    let src = "key_preset = \"tern\"\n[keys]\n\"primary+y\" = \"new_tab\" # fixture\n"
+    let .Ok(initial) = cfg_parse_toml(src) else { assert false; return }
+    let km = bt_keymap_for(.MacOs, initial.config)
+    let assigned = bt_settings_bindings_for(km, .NewTab)
+    assert assigned.len() >= 2
+    let .Some(chord) = km_parse_chord("cmd+y", .MacOs) else { assert false; return }
+    let key = bt_settings_key_path(initial.config, [chord], .MacOs)
+    assert key == "primary+y"
+    let .Ok(next) = cfg_apply_edit(src, "keys.${toml.format_toml_string(key)}", "unbind", true) else { assert false; return }
+    assert next.contains("# fixture")
+    let .Ok(parsed) = cfg_parse_toml(next) else { assert false; return }
+    let changed = bt_keymap_for(.MacOs, parsed.config)
+    assert km_match_event_full(changed, bt_press(1u32, 121i32), .MacOs) is .Consumed
+    assert km_match_event(changed, bt_press(1u32, 116i32), .MacOs) == .Some(BtAction.NewTab)
+}
+
+test "global shortcut recording stages a supported chord without touching the host" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .Keybindings)
+    // The load requested by visiting Keyboard is tested separately.
+    m.pending_msgs.clear()
+    bt_settings_record(mut m, "show_hotkey")
+    assert bt_settings_record_input(mut m, bt_press(0u32, 121i32))
+    assert bt_settings_record_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER))
+    assert !m.settings_recorder.warning.is_empty() && m.pending_msgs.is_empty()
+    assert bt_settings_record_input(mut m, bt_press(1u32, 121i32))
+    assert bt_settings_record_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER))
+    let .SettingsBind(keys, action) = m.pending_msgs[0] else { assert false; return }
+    assert keys == "cmd+y" && action == "show_hotkey"
+}
+
+test "prompt segment edits retain future names and obey shell ordering" {
+    let original = "dir,future,git,duration"
+    assert bt_prompt_part_edit(original, 0, -1) == original
+    assert bt_prompt_part_edit(original, 1, 1) == "dir,git,future,duration"
+    assert bt_prompt_part_edit(original, 2, -1) == "dir,git,future,duration"
+    assert bt_prompt_part_edit(original, 3, 1) == original
+    assert bt_prompt_part_edit(original, 3, 0) == "dir,future,git"
+    assert bt_prompt_part_edit("dir", 0, 0) == ""
+    assert bt_prompt_parts("").is_empty()
+    for (name, title) in BT_PROMPT_PARTS {
+        assert BT_PROMPT_ZSH.contains("$name)")
+        assert BT_PROMPT_FISH.contains("case $name")
+        assert name == "duration" || BT_PROMPT_BASH.contains("$name)")
+        assert bt_prompt_part_title(name) == title
+    }
+}
+
+test "settings layout options resolve to real commands and cursor choices generate terminal escapes" {
+    for layout in ["rail", "float", "tiles", "studio", "dock"] {
+        assert bt_do_named("layout:$layout") is .Some(_)
+    }
+    assert bt_cursor_sequence("block", false) == "\x1b[2 q"
+    assert bt_cursor_sequence("underline", true) == "\x1b[3 q"
+    assert bt_cursor_sequence("bar", true) == "\x1b[5 q"
+    assert bt_cursor_sequence("", true).is_empty()
+}
+
+test "shortcut settings use the same serialized fields as the controls" {
+    let cfg = BtConfig {}
+    for name in ["tabs:horizontal", "tabs:vertical", "chat:reader", "chat:spine", "chat:console",
+                 "pane_headers:never", "pane_headers:split", "native_prompt", "fold_work", "fold_thinking", "copy_on_select", "toggle_widget_bar"] {
+        let .Some(change) = bt_settings_action_change(cfg, name) else { assert false; return }
+        let .Ok(updated) = cfg_apply_edit("", change.0, change.1, change.2) else { assert false; return }
+        let .Ok(parsed) = cfg_parse_toml(updated) else { assert false; return }
+        let result = parsed.config
+        match name {
+            "tabs:horizontal" => assert result.tabs == "top",
+            "tabs:vertical" => assert result.tabs == "side",
+            "pane_headers:never" => assert !result.pane_headers,
+            "pane_headers:split" => assert result.pane_headers,
+            "native_prompt" => assert result.native_prompt != cfg.native_prompt,
+            "fold_work" => assert result.fold_work != cfg.fold_work,
+            "fold_thinking" => assert result.fold_thinking != cfg.fold_thinking,
+            "copy_on_select" => assert result.copy_on_select != cfg.copy_on_select,
+            "toggle_widget_bar" => assert result.widget_bar != cfg.widget_bar,
+            _ => assert name == "chat:${result.chat_style}",
+        }
+    }
+    assert bt_settings_action_change(cfg, "tabs:bad") is .None
+}
+
+test "tool prompts keep path arguments intact and reject nonnumeric process IDs" {
+    for (action, prefix) in BT_TOOL_QUESTIONS {
+        assert bt_palette_prompt("${prefix}fixture")
+        assert bt_do_named(action) is .Some(_)
+    }
+    let .Some(args) = bt_settings_look_args("open_notebook", "two words/é.ipynb") else { assert false; return }
+    assert args.len() == 2 && args[0] == "notebook" && args[1] == "two words/é.ipynb"
+    assert bt_settings_look_args("profile_process", "0") is .None
+    assert bt_settings_look_args("profile_process", "-b") is .None
+    assert bt_settings_look_args("profile_process", "42") is .Some(_)
+    assert bt_settings_look_args("open_board", " ") is .None
+    assert bt_settings_look_args("shell", "fixture") is .None
+}
+
+test "running pane scope keeps target indices and the other palette scopes" {
+    let m = cht_model()
+    m.found = [BtFound { running: false }, BtFound { running: true }]
+    m.palette_entries.clear()
+    for action in [BtAction.Copy, BtAction.GoFound(0), BtAction.GoFound(1)] {
+        m.palette_entries.push(BtPaletteEntry { title: "Fixture", category: "Panes", shortcut: "", action, theme_idx: .None })
+    }
+    bt_settings_matching_panes(mut m, true)
+    let matches = bt_palette_results(m, "", 6)
+    assert matches.len() == 1 && m.palette_entries[matches[0]].action == .GoFound(1)
+    assert bt_palette_results(m, "", 0).len() == 3
+    assert bt_palette_results(m, "", 1).len() == 1
+    assert bt_settings_corner("pip_corner:top_left") == .Some(0)
+    assert bt_settings_corner("pip_corner:top_right") == .Some(1)
+    assert bt_settings_corner("pip_corner:bottom_right") == .Some(2)
+    assert bt_settings_corner("pip_corner:bottom_left") == .Some(3)
+    assert bt_settings_corner("pip_corner") is .None
+}
+
+test "editor shortcut changes stay local to Look, with no global command or shell input" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .Keybindings)
+    m.pending_msgs.clear()
+    bt_settings_record(mut m, "look/editor.newline_below")
+    assert bt_settings_record_input(mut m, bt_press(8u32, 122i32))
+    assert bt_settings_record_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER))
+    assert !m.settings_recorder.warning.is_empty() && m.pending_msgs.is_empty()
+    assert bt_settings_record_input(mut m, bt_press(8u32, 97i32))
+    assert bt_settings_record_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER))
+    assert m.pending_msgs.len() == 1
+    let .SettingsAux(key, value) = m.pending_msgs[0] else { assert false; return }
+    assert key == "editor_keys" && value == "ctrl+a=editor.newline_below"
+    assert m.cfg.keys.is_empty()
+}
+
+test "typing actions retain the control byte instead of spelling it into the terminal" {
+    let texts: Vec<str> = []
+    for row in bt_settings_all_rows([]) {
+        if row.group == "Typing" { assert km_parse_action(row.name, mut texts) is .Some(.SendText(_)) }
+    }
+    assert texts.len() == 3
+    assert texts[0] == "\x01" && texts[1] == "\x05" && texts[2] == "\x15"
+}
+
+test "agent notification controls persist independently and preserve failures" {
+    let cfg = cfg_default()
+    assert bt_agent_notifies(cfg, .Blocked) && !bt_agent_notifies(cfg, .Done)
+    assert !bt_agent_notifies(cfg, .Idle) && !bt_agent_notifies(cfg, .Working)
+    assert bt_agent_notifies(cfg, .Error)
+    for key in ["notify_attention", "notify_finished", "hibernate_idle"] {
+        assert bt_setting_known(key) && bt_setting_page(key) == "Agents"
+    }
+    cfg.notify_attention = false
+    cfg.notify_finished = true
+    cfg.hibernate_idle = true
+    let .Ok(saved) = cfg_parse_toml(cfg_render_toml(cfg)) else { assert false; return }
+    let copy = cfg_clone(saved.config)
+    assert !bt_agent_notifies(copy, .Blocked) && bt_agent_notifies(copy, .Done)
+    assert bt_agent_notifies(copy, .Error)
+    assert bt_idle_delay(copy, .None) == 900_000_000_000u64
+}
+
+test "idle hibernation is opt in and accepts explicit runtime overrides" {
+    let cfg = cfg_default()
+    assert bt_idle_delay(cfg, .None) == 0u64
+    assert bt_idle_delay(cfg, .Some(15u64)) == 15u64
+    cfg.hibernate_idle = true
+    assert bt_idle_delay(cfg, .Some(0u64)) == 0u64
+    let m = cht_model()
+    bt_settings_visit(mut m, .General)
+    bt_settings_focus(mut m, true)
+    bt_settings_append(mut m, "hibernate idle")
+    assert m.overlay == BtOverlay.Settings { tab: .Agents }
+}
+
+test "session settings count the active session once and resolve registered actions" {
+    assert bt_session_count([], "new") == 1u64
+    assert bt_session_count(["one", "two"], "one") == 2u64
+    assert bt_session_count(["one", "two"], "new") == 3u64
+    assert bt_session_counts(1, 2, 3) == "1 session · 2 tabs · 3 blocks"
+    assert bt_session_counts(2, 1, 1) == "2 sessions · 1 tab · 1 block"
+    for action in ["switch_session", "open_plugins_folder", "open_notebook", "open_database", "new_carly_block"] {
+        assert bt_do_named(action) is .Some(_)
+    }
+    assert bt_settings_matches(.Sessions, "copy socket")
+    assert bt_settings_matches(.Plugins, "plugins folder")
+    assert bt_settings_matches(.General, "place new blocks")
+    assert bt_settings_matches(.General, "wrap around")
+    assert bt_setting_page("block_placement") == "General" && bt_setting_page("tab_edge") == "General"
+}
+
+test "background edits round trip paths and clearing the field restores no image" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .Appearance)
+    bt_settings_edit(mut m, "background_image")
+    let path = "images/blue sky 漢.png"
+    bt_settings_append(mut m, path)
+    assert bt_settings_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER), "")
+    let .SetPreference(key, value, quoted) = m.pending_msgs[0] else { assert false; return }
+    assert key == "background_image" && value == path && quoted
+    let .Ok(updated) = cfg_apply_edit("", key, value, quoted) else { assert false; return }
+    let .Ok(parsed) = cfg_parse_toml(updated) else { assert false; return }
+    assert parsed.config.background_image == path
+    m.cfg.background_image = path.clone()
+    bt_settings_edit(mut m, "background_image")
+    assert m.settings_value == path
+    m.settings_value = ""
+    assert bt_settings_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER), "")
+    let .SetPreference(reset_key, empty, text) = m.pending_msgs[1] else { assert false; return }
+    assert reset_key == "background_image" && empty.is_empty() && text
+}
+
+test "Dock and foreground sound preferences stay independent of program notifications" {
+    let cfg = cfg_default()
+    assert !cfg.dock_badge && !cfg.sound_in_front && cfg.program_notifications
+    assert !cfg.sanitize_control_codes && !cfg.confirm_large_pastes
+    cfg.dock_badge = true
+    cfg.sound_in_front = true
+    cfg.program_notifications = false
+    cfg.sanitize_control_codes = true
+    cfg.confirm_large_pastes = true
+    let .Ok(saved) = cfg_parse_toml(cfg_render_toml(cfg)) else { assert false; return }
+    let copy = cfg_clone(saved.config)
+    assert copy.dock_badge && copy.sound_in_front && !copy.program_notifications
+    assert copy.sanitize_control_codes && copy.confirm_large_pastes
+    assert bt_foreground_sound(copy, .Blocked, true, false)
+    assert !bt_foreground_sound(copy, .Blocked, false, false)
+    assert !bt_foreground_sound(copy, .Blocked, true, true)
+    assert !bt_foreground_sound(copy, .Done, true, false)
+    let news = keep.News { notes: [("title", "body")], listed: [("second", "other")], changed: true, asked: 1 }
+    bt_filter_program_notes(mut news, true)
+    assert news.notes.len() == 1 && news.listed.len() == 1
+    bt_filter_program_notes(mut news, false)
+    assert news.notes.is_empty() && news.listed.is_empty() && news.changed && news.asked == 1
+}
+
+test "Dock counts unseen panes and forgets an acknowledged request even if still blocked" {
+    let m = tt_model()
+    m.is_focused = true
+    m.panes[1].unread_agent = true
+    m.panes[2].unread_agent = true
+    m.panes[3].unread_agent = true
+    assert bt_badge_count(m) == 2
+    let _ = ly_select_tab(mut m.ws, 3)
+    bt_look(mut m)
+    assert bt_badge_count(m) == 1 && bt_has_agent_alert(m.panes[3].reports)
+    let _ = ly_select_tab(mut m.ws, 2)
+    bt_look(mut m)
+    assert bt_badge_count(m) == 0
+}
+
+test "terminal paste settings keep raw escape sequences and large payloads behind confirmation" {
+    let pane = ui.terminal.PaneState.with_scrollback(24, 100, .Dark, 80, .Other)
+    let actions = Vec.new<ui.terminal.PaneAction>()
+    pane.handle_input(.Paste("a\x1b[201~b"), 1u64, mut actions)
+    assert pane.overlay is .SafePaste(_) && actions.is_empty()
+    pane.cancel_overlay()
+    pane.configure_paste(true, true)
+    pane.handle_input(.Paste("a\x1b[201~b"), 2u64, mut actions)
+    assert pane.overlay is .None && actions.len() == 1
+    let .SendBytes(sent) = actions[0] else { assert false; return }
+    let visible = std.bytes.of_str("a␛[201~b")
+    assert sent.len() == visible.len()
+    for i in 0u64..visible.len() { assert sent.view_of()[i] == visible.view_of()[i] }
+    actions.clear()
+    pane.handle_input(.Paste(std.text.repeat("x", 16384u64)), 3u64, mut actions)
+    assert pane.overlay is .None && actions.len() == 1
+    actions.clear()
+    pane.handle_input(.Paste(std.text.repeat("x", 16385u64)), 4u64, mut actions)
+    assert pane.overlay is .SafePaste(_) && actions.is_empty()
+    pane.cancel_overlay()
+    pane.handle_input(.Paste("one\ntwo"), 5u64, mut actions)
+    assert pane.overlay is .SafePaste(_) && actions.is_empty()
 }

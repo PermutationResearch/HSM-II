@@ -2,7 +2,7 @@
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>ca.hsm.bterm.ios.activity</string>
   <key>CFBundleName</key><string>KeepWidget</string>
-  <key>CFBundleDisplayName</key><string>Blood Terminal</string>
+  <key>CFBundleDisplayName</key><string>Blood Chat</string>
   <key>CFBundleExecutable</key><string>KeepWidget</string>
   <key>CFBundlePackageType</key><string>XPC!</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>

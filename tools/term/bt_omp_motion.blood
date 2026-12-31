@@ -20,51 +20,226 @@ priv fn bt_tool_clock(ms: u64) -> str {
 }
 
 /// Keep a live clock without asking Agent to retransmit the tool's output.
-const BT_OMP_FRAME_NS: u64 = 80_000_000
+const BT_OMP_FRAME_NS: u64 = 16_000_000
 
 priv fn bt_omp_clock_step(mut m: BtWinModel, now: u64) {
     for i in 0u64..m.panes.len() {
         let last = m.panes[i].omp_clock_ns
         if last != 0 && now.saturating_sub(last) < BT_OMP_FRAME_NS { continue }
         let delta = if last == 0 { 0u64 } else { now.saturating_sub(last) / 1_000_000 }
-        if m.panes[i].state.term.sink.tsp_advance_editor("omp.editor", "input", delta) {
-            m.panes[i].omp_clock_ns = now
+        let moving = bt_disclosure_step(mut m.panes[i].omp_folds.disclosure, delta, m.preferred_motion is .Full)
+        if m.panes[i].state.term.sink.tsp_advance_editor("omp.editor", "input", delta) || moving {
+            // Keep fractional milliseconds across frames to avoid pulse drift.
+            m.panes[i].omp_clock_ns = if last == 0 { now } else { last + delta * 1_000_000 }
             m.dirty = true
         } else { m.panes[i].omp_clock_ns = 0 }
     }
 }
 
-/// In Tern the 7 pt core stays solid. Two consecutive pulse intervals
-/// measured 2397 and 2387 ms. Approximate the expanding fade with a
-/// cubic curve followed by a quiet interval. Tool time survives reflow.
-priv fn bt_rail_pulse(ms: u64, pace: u64) -> (f32, f32) {
-    let phase = ms % 2400
-    if pace == 0 || pace >= 250 || phase >= 1550 { return (7.0, 0.0) }
-    let t = 1.0 - phase.to_f32() / 1550.0
-    let remaining = t * t * t
-    (19.0 - 12.0 * remaining, 0.54 * remaining)
+/// Solve the x coordinate of the CSS cubic before evaluating y. Tern
+/// uses --out for entrance and --ease for the repeating live ring.
+priv fn bt_rail_curve(ms: u64, duration: u64, x1: f32, y1: f32, x2: f32) -> f32 {
+    if ms >= duration { return 1.0 }
+    if ms == 0 { return 0.0 }
+    let x = ms.to_f32() / duration.to_f32()
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    for _ in 0u64..17u64 {
+        let t = (lo + hi) * 0.5
+        let u = 1.0 - t
+        let at = 3.0 * u * t * (u * x1 + t * x2) + t * t * t
+        if at < x { lo = t } else { hi = t }
+    }
+    let t = (lo + hi) * 0.5
+    let u = 1.0 - t
+    3.0 * u * t * (u * y1 + t) + t * t * t
 }
 
-/// Tern anchors the dot to the last preview line. New output moves it
-/// down, the pulse alone changes while the command is silent.
+priv fn bt_rail_out(ms: u64, duration: u64) -> f32 {
+    bt_rail_curve(ms, duration, 0.16, 1.0, 0.30)
+}
+
+priv fn bt_rail_ease(ms: u64, duration: u64) -> f32 {
+    bt_rail_curve(ms, duration, 0.20, 0.70, 0.20)
+}
+
+/// A single rail grows over all output rows, including those above the
+/// viewport. A collapsed footer carries the clock but is past the dot.
+priv fn bt_tool_rail_rows(mut rows: Vec<BtOmpRow>, first: u64, tip: u64, event: BtOmpEvent) {
+    let span = rows[tip].height * 0.5
+    for i in first..tip { span += rows[i].height }
+    let pace = if event.state == "pending" { 0u64 } else { event.pace }
+    let progress = if pace == 0 || pace >= 250 { 1.0 } else { bt_rail_out(event.ms, 450) }
+    let offset: f32 = 0.0
+    for i in first..rows.len() {
+        rows[i].rail_offset = offset
+        rows[i].rail_height = span * progress
+        rows[i].activity_tip = i == tip
+        offset += rows[i].height
+        if rows[i].event is .Some(detail) {
+            let ticking = detail.clone()
+            ticking.pace = pace
+            ticking.ms = event.ms
+            rows[i].event = .Some(ticking)
+        }
+    }
+}
+
+priv fn bt_rail_dot(ms: u64, pace: u64) -> (f32, f32) {
+    let amount = if pace == 0 || pace >= 250 { 1.0 } else { bt_rail_out(ms.saturating_sub(200u64), 300) }
+    (2.8 + 4.2 * amount, amount)
+}
+
+/// sf-run-breathe starts at 800 ms. The 7 pt core never changes size
+/// during the 2 s period. Only the 55% live ring expands and fades.
+priv fn bt_rail_pulse(ms: u64, pace: u64) -> (f32, f32) {
+    if pace == 0 || pace >= 250 || ms < 800 { return (7.0, 0.0) }
+    let phase = (ms - 800) % 2000
+    let amount = bt_rail_ease(phase, 1400)
+    (7.0 + 12.0 * amount, 0.55 * (1.0 - amount))
+}
+
 priv fn bt_tool_rail(mut v: ui.View<BtMsg>, row: BtOmpRow, rail: ui.Color, tail: ui.Color, pace: u64, elapsed: u64) {
     let height = row.height
     let tip = row.activity_tip
+    let live = row.event is .Some(e) && (e.state == "running" || e.state == "pending")
+    let footer = row.event is .Some(f) && f.kind == "tool-footer"
+    let y = if tip { height * 0.5 } else { height }
+    let drawn = if live { std.f32.min(y, row.rail_height - row.rail_offset) } else { y }
     v.canvas("rail", ui.Size { w: 8.0, h: height }, |mut c, _| {
-        let y = if tip { height * 0.5 } else { height }
-        ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, 0.0), bt_mark_pt(4.0, y), bt_mark_pen(rail, 1.5))
+        if live { bt_rail_glow(mut c, rail, height, row.rail_offset, row.rail_height) }
+        if drawn > 0.0 {
+            let x: f32 = if row.mcp { 7.0 } else { 4.0 }
+            let from = bt_mark_pt(x, 0.0)
+            let to = bt_mark_pt(x, drawn)
+            if row.mcp && row.fade { c.set_alpha(0.12) }
+            else if row.mcp && row.preview_dim { c.set_alpha(0.52) }
+            ui.canvas.Ctx.line(mut c, from, to, bt_mark_pen(rail, if live { 2.0 } else if row.mcp { 1.0 } else { 1.5 }))
+            if row.mcp && (row.fade || row.preview_dim) { c.set_alpha(1.0) }
+        }
+        if tip || live && footer && !row.inline_expand {
+            let top = if tip { y } else { 0.0 }
+            ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, top), bt_mark_pt(4.0, height), bt_mark_pen(tail, 1.0))
+        }
         if tip {
-            ui.canvas.Ctx.line(mut c, bt_mark_pt(4.0, y), bt_mark_pt(4.0, height), bt_mark_pen(tail, 1.0))
             let point = bt_mark_pt(4.0, y)
             let end = bt_mark_pt(4.0, y + 0.1)
             let (width, opacity) = bt_rail_pulse(elapsed, pace)
             if opacity > 0.0 {
-                let halo = bt_mark_pen(rail, width)
                 c.set_alpha(opacity)
-                ui.canvas.Ctx.line(mut c, point, end, halo)
-                c.set_alpha(1.0)
+                ui.canvas.Ctx.line(mut c, point, end, bt_mark_pen(rail, width))
             }
-            ui.canvas.Ctx.line(mut c, point, end, bt_mark_pen(rail, 7.0))
+            let (size, alpha) = bt_rail_dot(elapsed, pace)
+            if alpha > 0.0 {
+                c.set_alpha(alpha)
+                ui.canvas.Ctx.line(mut c, point, end, bt_mark_pen(rail, size))
+            }
+            c.set_alpha(1.0)
         }
     })
+}
+
+/// Keep raw PTY cells immediate. The chat view and settings have explicit
+/// transitions, which forcing the entire scene to Instant silently disables.
+priv fn bt_motion_pref(controls: bool, reduced: bool) -> ui.MotionPref {
+    if !controls { return .Instant }
+    if reduced { return .Reduced }
+    .Full
+}
+
+priv fn bt_motion_controls(term: vt.Terminal, bar: str) -> bool {
+    !bar.is_empty() || term.sink.tsp_has_editor("omp.editor", "input")
+}
+
+priv fn bt_window_motion(mut win: BtWin, now_ns: u64) needs { web.Web } {
+    let controls = !(win.model.overlay is .None)
+    if !controls {
+        for pane in win.model.panes {
+            if bt_motion_controls(pane.state.term, pane.reports.bar) && bt_pane_in_active_tab(win.model.ws, pane.id) {
+                controls = true
+                break
+            }
+        }
+    }
+    let preference = bt_motion_pref(controls, controls && web.reduced_motion())
+    if preference != win.model.preferred_motion {
+        win.model.preferred_motion = preference
+        // A hostless control session has no frame clock. Its temporary
+        // screenshot surface must capture the current state immediately.
+        win.scene.prefer(if win.sh.is_open() { preference } else { .Instant })
+        win.model.dirty = true
+    }
+    if win.sh.is_open() { bt_home_step(mut win.model, now_ns) }
+}
+
+/// The Reader intro owns one clock per live Home dock. It is independent
+/// of the picker, the UI scene tree and the producer's PTY update rate.
+priv const BT_INTRO_END_MS: u64 = 2300
+priv const BT_SKY_FRAME_NS: u64 = 100_000_000
+
+priv struct BtHomeClock {
+    mounted: bool = false, elapsed_ns: u64 = 0,
+    last_ns: u64 = 0, due_ns: u64 = 0
+}
+
+/// Pause by releasing the deadline. On resume the first frame establishes
+/// a new baseline, leaving time spent in another tab out of the animation.
+priv fn bt_home_tick(mut clock: BtHomeClock, now: u64, play: bool) -> bool {
+    if !play {
+        let changed = clock.due_ns != 0
+        clock.due_ns = 0
+        return changed
+    }
+    if now < clock.due_ns { return false }
+    if clock.due_ns != 0 {
+        clock.elapsed_ns = clock.elapsed_ns.saturating_add(now.saturating_sub(clock.last_ns))
+    }
+    clock.last_ns = now
+    let elapsed = clock.elapsed_ns
+    let end = BT_INTRO_END_MS * 1_000_000u64
+    // After the reveal only the stepped 10 Hz cloud and mark scan remain.
+    let wait = if elapsed < end { std.num.min(BT_OMP_FRAME_NS, end - elapsed) }
+        else { BT_SKY_FRAME_NS - elapsed % BT_SKY_FRAME_NS }
+    clock.due_ns = now.saturating_add(wait)
+    true
+}
+
+priv fn bt_home_step(mut m: BtWinModel, now: u64) {
+    for i in 0u64..m.panes.len() {
+        let pane = m.panes[i].id
+        let focused = m.is_focused && !m.desk_focused && m.overlay is .None && ly_active_pane(m.ws) == .Some(pane)
+        if !focused && !m.panes[i].omp_home.mounted { continue }
+        let open = m.panes[i].state.term.sink.tsp_has_editor("omp.editor", "input", true)
+        if !open {
+            if m.panes[i].omp_home.mounted { m.panes[i].omp_home = BtHomeClock {} }
+            continue
+        }
+        let visible = focused && !m.panes[i].state.term.is_alt_screen() && m.panes[i].omp_review.pages.is_empty() && !bt_waits(m, pane)
+        if !m.panes[i].omp_home.mounted {
+            if !visible { continue }
+            // Read the actual Home once. Incomplete status and restored
+            // drafts must never be covered by a transient empty composer.
+            let home = bt_dock_editor(m.panes[i].state.term, m.panes[i].reports.bar, false) ?? continue
+            m.panes[i].omp_home.mounted = true
+            if !bt_omp_empty(home) { m.panes[i].omp_home.elapsed_ns = BT_INTRO_END_MS * 1_000_000u64 }
+        }
+        let full = m.preferred_motion is .Full && m.cfg.chat_style == "reader"
+        if !full && m.panes[i].omp_home.elapsed_ns < BT_INTRO_END_MS * 1_000_000u64 {
+            m.panes[i].omp_home.elapsed_ns = BT_INTRO_END_MS * 1_000_000u64
+        }
+        if bt_home_tick(mut m.panes[i].omp_home, now, visible && full) { m.dirty = true }
+    }
+}
+
+/// Both the normal Home and the suspended picker underlay read this state.
+/// Rendering an alternate surface never starts or advances a clock.
+priv fn bt_home_present(mut home: BtOmp, m: BtWinModel, pi: u64) {
+    let clock = m.panes[pi].omp_home
+    if !home.dock || !clock.mounted || !(m.preferred_motion is .Full) || m.cfg.chat_style != "reader" { return }
+    if bt_omp_empty(home) { home.intro_ms = std.num.min(BT_INTRO_END_MS, clock.elapsed_ns / 1_000_000u64) }
+    // Alternate the two welcome treatments by pane, keeping each stable
+    // on resize, focus changes, and picker dismissal.
+    home.dot_matrix = ly_pane_raw(m.panes[pi].id) % 2 == 0
+    home.sky_ms = clock.elapsed_ns / BT_SKY_FRAME_NS * 100u64
+    home.animate_sky = clock.due_ns != 0
 }

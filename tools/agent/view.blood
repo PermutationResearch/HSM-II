@@ -8,9 +8,15 @@ pub const OFF: str = "\u{1b}[0m"
 
 /// What the person sees of a chat. In a pipe it is the bare text.
 pub struct View {
+    priv knowledge_note: str = ""
+    priv knowledge_shared: bool = false
+    priv knowledge_sample: KnowledgeSample = KnowledgeSample {}
     pub dock_seq: u64 = 0
     pub events: Vec<OmpEventBlock> = []
     pub event_base: u64 = 0
+    priv local_dock: bool = false
+    priv local_stream: OmpStream = OmpStream { turn: 0 }
+    priv local_veil: Veil = Veil {}
     /// A terminal, held in raw mode, where a line break needs a return.
     pub screen: bool
     priv paint: Paint = Paint {}
@@ -97,6 +103,9 @@ pub struct View {
     /// `display.smoothStreaming`: what arrives at once is written a few words
     /// at a time.
     pub smooth: bool = false
+    /// How long steps may still take, and when the last piece was written.
+    reveal_left: i64 = 0
+    revealed_at: i64 = 0
     /// `display.shellVisualization`: a command stands as it would at a prompt,
     /// and how it went below it.
     pub shell_drawn: bool = false
@@ -173,7 +182,7 @@ priv fn View.put(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails {
     if !v.into.is_empty() { into_file(v.into, themed)?; return }
     // The native dock owns this turn. Keep the file transcript, but don't
     // stream the same command or reply into the terminal behind it.
-    if v.omp_results && v.dock_seq > 0 { return }
+    if (v.omp_results || v.local_dock) && v.dock_seq > 0 { return }
     let out = if v.screen { std.text.replace(themed, "\n", "\r\n") } else { bare(text) }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
 }
@@ -318,13 +327,14 @@ priv fn View.prose_of(mut v: View, piece: str) -> str {
     out
 }
 
-pub fn View.think(mut v: View, piece: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+pub fn View.think(mut v: View, piece: str) needs { Machine, std.sys.Stdio } fails { Failed } {
     let text = if v.prose { v.prose_of(piece) } else { piece.clone() }
     if !text.is_empty() { v.counted_piece() }
     if v.reads_thoughts { v.all_said.push(text); v.voiced(text) }
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
     if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
+        if v.local_dock && !v.mute { v.local_thinking(text, false)? }
         // In a fullscreen chat they can be folded away again with Ctrl-T.
         v.note_down(MUSE)
         if !v.musing { v.wipe()?; v.musing = true; v.say("\n$DIM")? }
@@ -340,18 +350,29 @@ pub fn View.think(mut v: View, piece: str) needs { std.sys.Stdio, std.sys.Fs, st
 /// The answer to come is laid out for `cols` columns, not the terminal's.
 pub fn View.narrowed(mut v: View, cols: u64) { v.paint = Paint { look: v.look.clone(), cols } }
 
+fn View.skip_leading_piece(v: View, text: str) -> bool {
+    !v.spoke && (text.is_empty() || !v.local_dock && std.text.trim(text).is_empty())
+}
+
 pub fn View.speak(mut v: View, text: str) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     if !text.is_empty() { v.counted_piece() }
     if !text.is_empty() { v.tells(Fed { kind: "text", text: text.clone() }) }
     if v.hush { v.last.push(text); return }
     if !(v.wire is .None) { if !v.spoke { v.last = "" }; v.spoke = true; v.last.push(text); v.event("text", text, "")?; return }
-    if !v.spoke && std.text.trim(text).is_empty() { return }
+    // Leading spaces can be an entire streamed Markdown indent.
+    if v.skip_leading_piece(text) { return }
     v.wipe()?
     if !v.spoke { v.say("\n")?; v.paint = Paint { look: v.look.clone(), cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls, claimed: v.paint.claimed.clone(), root: v.paint.root.clone() }; v.last = "" }
     v.spoke = true
     v.last.push(text)
     v.all_said.push(text)
     v.voiced(text)
+    if v.local_dock && !v.mute {
+        v.local_thinking("", true)?
+        let i = v.local_stream.span_index(mut v.events, "reply", "reply", "", omp_millis())
+        v.events[i].text.push(plain(text))
+        v.publish_events()?
+    }
     if !v.renders.is_empty() {
         if v.held.is_empty() && !v.log.is_empty() { v.before = file_text(v.log) ?? "" }
         v.held.push(text)
@@ -373,28 +394,43 @@ priv fn View.voiced(v: View, text: str) needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => {} }
 }
 
-priv fn View.land(v: View, painted: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+priv fn View.land(mut v: View, painted: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     if v.smooth && v.screen && !v.full.holds() && v.dock_seq == 0 { v.reveal(painted)? } else { v.put(painted)? }
 }
 
+/// The most that steps hold an answer up, however many pieces it comes in.
+priv const REVEAL_MOST: i64 = 150_000_000
+priv const REVEAL_STEP: i64 = 12_000_000
+
 /// Writes what arrived in at most a dozen steps, cut after spaces, so that a
-/// large piece does not land at once and a turn is not held up for long.
-priv fn View.reveal(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+/// large piece does not land at once. Steps take only the time in which nothing
+/// came, and `REVEAL_MOST` before that: a fast answer is not held up by each of
+/// its pieces, and what is behind is written at once.
+priv fn View.reveal(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let still = std.num.max(std.sys.Clock.wall().ns - v.revealed_at, 0)
+    v.reveal_left = std.num.min(v.reveal_left + std.num.min(still, REVEAL_MOST), REVEAL_MOST)
     let least = std.num.max(text.len() / 12, 24)
     let from: u64 = 0
     for k in 0..text.len() {
+        if v.reveal_left < REVEAL_STEP { break }
         if text.byte(k) != 32 || k + 1 - from < least || k + 1 == text.len() { continue }
         v.put(text[from..k + 1])?
         from = k + 1
         std.sys.Clock.sleep(std.time.millis(12))
+        v.reveal_left -= REVEAL_STEP
     }
     v.put(text[from..text.len()])?
+    v.revealed_at = std.sys.Clock.wall().ns
 }
 
 /// Ends the part of the answer that is on the screen.
 pub fn View.rest(mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
     if !(v.wire is .None) { v.spoke = false; return }
     v.wipe()?
+    if v.local_dock && !v.hush && !v.mute {
+        v.local_thinking("", true)?
+        if v.local_stream.finish_span(mut v.events, "reply", omp_millis()) { v.publish_events()? }
+    }
     // Messages of a turn are read as separate lines.
     if v.spoke { v.all_said.push("\n"); v.voiced("\n") }
     if !v.held.is_empty() {
@@ -480,8 +516,9 @@ pub fn View.call(mut v: View, name: str, input: str) needs { Machine, std.sys.St
         v.event("tool", name, if v.wire is .Lines { ",\"input\":$given" } else { ",\"rawInput\":$given" })?
         return
     }
+    if v.local_dock && !v.hush && !v.mute { v.local_tool(name, input, false)? }
     v.card = "$BLUE● ${plain(name)}$OFF\n${plain(input)}\n\n"
-    if v.omp_results && v.dock_seq > 0 && v.log.is_empty() && v.into.is_empty() { return }
+    if (v.omp_results || v.local_dock) && v.dock_seq > 0 && v.log.is_empty() && v.into.is_empty() { return }
     // The badge under the person's message, and nothing about the call.
     if name == "react" { v.say("  ${plain(clip((std.json.decode<Reaction>(input) ?? Reaction {}).emoji, 16))}\n")?; return }
     let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }
@@ -531,6 +568,7 @@ pub fn View.took(v: View) -> str needs { std.sys.Clock } {
 }
 
 pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if v.local_dock && !v.hush && !v.mute && name != "scratchpad" { v.local_tool(name, text, true)? }
     if picture_in(text) is .Some(p) && v.wire is .None {
         v.tells(Fed { kind: "result", text: "[a picture]", tool: name.clone() })
         v.wipe()?
@@ -544,7 +582,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.S
     v.wipe()?
     if v.cards.len() >= 50 { let _ = try v.cards.remove(0) }
     v.cards.push("${v.card}${plain(text)}\n")
-    if v.omp_results && v.dock_seq > 0 && v.log.is_empty() && v.into.is_empty() { return }
+    if (v.omp_results || v.local_dock) && v.dock_seq > 0 && v.log.is_empty() && v.into.is_empty() { return }
     let bad = text.starts_with("Failed: ")
     v.note_down("$OPEN$DIM${plain(clip(text, 40_000))}$OFF\n$MARK_END")
     let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }

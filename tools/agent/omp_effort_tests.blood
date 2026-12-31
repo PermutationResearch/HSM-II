@@ -1,0 +1,21 @@
+namespace agent
+
+test "native thinking key keeps a draft and a remapped chord never advertises cycle" {
+    let line = Line { text: "unfinished", at: 5, keys: [("\x1b[Z", "/think next")] }
+    assert omp_cycle_bound(line)
+    assert line.take(std.bytes.of_str("\x1b[Z")) == .Order
+    assert line.order == "/think next" && omp_returns_to_editor(line.order)
+    assert line.text == "unfinished" && line.at == 5
+    line.remap.push(("\x1b[Z", ""))
+    assert !omp_cycle_bound(line)
+    assert !omp_cycle_bound(Line { keys: [("\x1b[Z", "/history")] })
+    assert !omp_returns_to_editor("/quit")
+}
+
+test "effort cycling respects the selected model and supported levels" {
+    let models = std.json.Value.parse("[{\"id\":\"abc\",\"thinking\":[\"low\",\"high\",\"high\",\"bad\"]},{\"id\":\"def\"}]") ?? std.json.Value.Null
+    assert omp_next_effort(models, "abc", "") == "low"
+    assert omp_next_effort(models, "abc", "low") == "high"
+    assert omp_next_effort(models, "abc", "high") == "low"
+    assert omp_next_effort(models, "def", "high").is_empty()
+}

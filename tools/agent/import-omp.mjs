@@ -21,6 +21,27 @@ function roles(source) {
   }
   return out;
 }
+// OMP 19.9 catalog roleDefaults.advisor. These are browser badges only.
+// Use exact selectors before bare ids and never route requests via a suggestion.
+const advisorSelectors = [
+  "stencil/openai/gpt-6.3-astra",
+  "openai-codex/gpt-6.3-astra",
+  "openai-codex/gpt-6.2-sol",
+  "gpt-6.2-sol",
+  "anthropic/claude-fable-5-2",
+  "claude-fable-5-2",
+  "claude-fable-5.2",
+  "fable-5.2",
+  "fable-5-2",
+];
+function suggestedAdvisor(ids) {
+  for (const selector of advisorSelectors) {
+    const match = ids.find((id) =>
+      selector.includes("/") ? id === selector : id.slice(id.indexOf("/") + 1) === selector,
+    );
+    if (match) return match;
+  }
+}
 function catalog(folder, bin, settings) {
   const raw = execFileSync(bin, ["models", "--json", "--no-extensions"], {
     cwd: tmpdir(),
@@ -69,6 +90,12 @@ function catalog(folder, bin, settings) {
       if (clean(item.name, /^[^\p{C}|]{1,160}$/u)) m.name = item.name;
       if (Number.isSafeInteger(item.contextWindow) && item.contextWindow > 0)
         m.contextWindow = item.contextWindow;
+      if (Array.isArray(item.thinking))
+        m.thinking = [
+          ...new Set(
+            strings(item.thinking, /^(off|minimal|low|medium|high|xhigh|max|persistent)$/),
+          ),
+        ];
       const { input, output } = item.cost ?? {};
       if ([input, output].every((n) => Number.isFinite(n) && n >= 0)) m.cost = { input, output };
       models.set(id, m);
@@ -78,15 +105,23 @@ function catalog(folder, bin, settings) {
       .query("SELECT model_key FROM model_usage ORDER BY last_used_at DESC")
       .all()
       .map((r) => r.model_key)
-      .filter((key) => models.has(key))
-      .slice(0, 10);
+      .filter((key) => models.has(key));
     const order = strings(settings.modelProviderOrder, provider);
     const rank = (id) => (order.includes(id) ? order.indexOf(id) : order.length);
+    const sorted = [...models.values()].sort(
+      (a, b) => rank(a.id.split("/")[0]) - rank(b.id.split("/")[0]),
+    );
+    const level = settings.defaultThinkingLevel ?? "high";
     return {
       providers: [...providers.values()],
-      models: [...models.values()].sort(
-        (a, b) => rank(a.id.split("/")[0]) - rank(b.id.split("/")[0]),
-      ),
+      models: sorted,
+      suggestedAdvisor: suggestedAdvisor(sorted.map((m) => m.id)),
+      defaultThinkingLevel: clean(
+        level,
+        /^(minimal|low|medium|high|xhigh|max|persistent|auto|off|none)$/,
+      )
+        ? level
+        : undefined,
       recent,
     };
   } finally {
@@ -119,6 +154,13 @@ function applyPreferences(next, settings, imported) {
   }
   if (typeof settings.composer?.tokenRate === "boolean")
     next.composer = { ...next.composer, tokenRate: settings.composer.tokenRate };
+  if (typeof settings.composer?.providerIcon === "boolean")
+    next.composer = { ...next.composer, providerIcon: settings.composer.providerIcon };
+  if (typeof settings.statusLine?.compactThinkingLevel === "boolean")
+    next.statusLine = {
+      ...next.statusLine,
+      compactThinkingLevel: settings.statusLine.compactThinkingLevel,
+    };
   if (typeof settings.read?.toolResultPreview === "boolean")
     next.read = { ...next.read, toolResultPreview: settings.read.toolResultPreview };
   if (["hidden", "concise", "detailed", "full"].includes(settings.display?.toolActivity))

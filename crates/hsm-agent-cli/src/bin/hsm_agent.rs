@@ -8,7 +8,7 @@ use std::{
 
 use clap::{error::ErrorKind, Parser, ValueEnum};
 use hsm_agent_cli::{
-    run_replay_streaming_json_with_overrides_and_timeout, run_streaming_json,
+    run_replay_streaming_json_with_overrides_and_timeout, run_streaming_json_with_prefix,
     validate_host_model_binding, write_synthetic_failure, HeadlessConfig, ProviderProtocol,
 };
 
@@ -52,6 +52,12 @@ struct Args {
     replay_overrides: Option<PathBuf>,
     #[arg(long)]
     system_prompt: Option<String>,
+    /// Explicit reviewed UTF-8 excerpt (1 to 8192 bytes), sent as quoted user data.
+    #[arg(long, conflicts_with = "replay_jsonl")]
+    project_reference: Option<PathBuf>,
+    /// Enable project routing on endpoints that accept prompt_cache_key.
+    #[arg(long, requires = "project_reference")]
+    project_cache_key: bool,
     #[arg(long, default_value_t = 120)]
     timeout_seconds: u64,
     #[arg(long, default_value_t = 3)]
@@ -289,14 +295,43 @@ async fn run_after_input(
         .model
         .ok_or_else(|| anyhow::anyhow!("--model is required unless --replay-jsonl is used"))?;
     let host_model_binding = load_host_model_binding(&model)?;
-    let api_key = match args.api_key_env {
+    let api_key = match &args.api_key_env {
         Some(name) => Some(
             std::env::var(&name)
                 .map_err(|_| anyhow::anyhow!("API key environment variable {name:?} is unset"))?,
         ),
         None => None,
     };
-    run_streaming_json(
+    let prefix = if let Some(path) = args.project_reference {
+        use hsm_agent_provider_http::ProjectPrefix;
+        use std::io::Read;
+        if std::env::var("AGENT_PROJECT_MODE").as_deref() == Ok("isolated") {
+            anyhow::bail!("project references are disabled in isolated jobs");
+        }
+        if !fs::symlink_metadata(&path)?.is_file() {
+            anyhow::bail!("project reference must be a regular file");
+        }
+        let mut excerpt = String::new();
+        fs::File::open(path)?
+            .take(ProjectPrefix::MAX_BYTES as u64 + 1)
+            .read_to_string(&mut excerpt)?;
+        let mut reference = ProjectPrefix::new(&excerpt).map_err(anyhow::Error::msg)?;
+        if args.project_cache_key {
+            let account = serde_json::to_string(&(
+                &host_model_binding["provider"],
+                &host_model_binding["attestation"],
+                &args.api_key_env,
+            ))?;
+            reference = reference.with_routing(
+                std::env::current_dir()?.as_os_str().as_encoded_bytes(),
+                &account,
+            );
+        }
+        Some(reference)
+    } else {
+        None
+    };
+    run_streaming_json_with_prefix(
         HeadlessConfig {
             provider_protocol: args.provider_protocol,
             provider_base_url,
@@ -311,6 +346,7 @@ async fn run_after_input(
         prompt,
         session_id,
         stdout,
+        prefix,
     )
     .await
 }

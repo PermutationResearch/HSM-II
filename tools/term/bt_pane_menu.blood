@@ -1,0 +1,221 @@
+/// Pane menus follow the pane under the pointer. Dynamic labels and shortcuts
+/// are resolved when the menu opens, so renamed tabs and key overrides show up.
+namespace bterm
+
+priv fn bt_menu_in_composer(surface: BtOmpSurface, x: f32, y: f32) -> bool {
+    let (box, height) = match surface {
+        .Picker(_) => return false,
+        .Home { layout, .. } => (layout.clone(), if layout.collapsed { 98.0f32 } else { 138.0f32 - std.f32.min(40.0, layout.rise) }),
+        .Chat(chat) => (chat.box.clone(), 88.0f32),
+    }
+    x >= box.left && x < box.left + box.width && y >= box.top && y < box.top + height + box.rise
+}
+
+/// Recover the original message from its first-class source index, even when
+/// only a continuation line is visible. A folded tool never copies hidden text.
+priv fn bt_menu_message(chat: BtOmpChat, x: f32, y: f32, w: f32) -> str {
+    let side = (w - bt_omp_chat_width(w, chat.style)) * 0.5
+    if x < side || x >= w - side || y >= chat.box.top - 40.0 { return "" }
+    if chat.box.count > 0 && y >= chat.box.top - chat.box.count.to_f32() * 32.0 - 18.0 { return "" }
+    let (logo, space) = bt_thread_origin(chat)
+    let top = if logo { 56.0 + 2.0 * space } else { space }
+    for i in chat.start..chat.end {
+        let row = chat.rows[i]
+        if y >= top && y < top + row.height {
+            if row.text.is_empty() { return "" }
+            if row.source > 0 && row.source <= chat.editor.events.len() {
+                let event = chat.editor.events[row.source - 1]
+                if event.kind == "user" || event.kind == "reply" { return event.text.clone() }
+            }
+            if !row.lines.is_empty() { return std.text.join(row.lines, "\n") }
+            return row.text.clone()
+        }
+        top += row.height
+    }
+    ""
+}
+
+priv fn bt_menu_action(label: str) -> Option<BtAction> {
+    match label {
+        "Copy" => .Some(.Copy),
+        "Paste" => .Some(.Paste),
+        "Split right" => .Some(.SplitRight),
+        "Split down" => .Some(.SplitDown),
+        "Picture in picture" => bt_do_named("pip_pane"),
+        "Dock" => bt_do_named("dock_pane"),
+        "Next corner" => bt_do_named("pip_corner"),
+        "Zoom" | "Unzoom" => .Some(.ToggleZoom),
+        "Move\tLeft" => .Some(.MovePaneLeft),
+        "Move\tRight" => .Some(.MovePaneRight),
+        "Move\tUp" => .Some(.MovePaneUp),
+        "Move\tDown" => .Some(.MovePaneDown),
+        "Move\tNew tab" => .Some(.BreakPane),
+        "Move\tSession…" => bt_do_named("move_to_session"),
+        "Move\tWindow…" => bt_do_named("move_to_window"),
+        "Park" => bt_do_named("park_pane"),
+        "Unpark last pane" => bt_do_named("unpark_pane"),
+        "Find in scrollback" => .Some(.OpenFind),
+        "Open scrollback in editor" => .Some(.OpenScrollback),
+        "Clear screen and scrollback" => .Some(.ClearScrollback),
+        "Restart shell" => bt_do_named("restart_shell"),
+        "Close" => .Some(.ClosePane),
+        "Select all" => bt_do_named("select_all"),
+        "Copy link to chat" => bt_do_named("copy_chat_link"),
+        "Copy pane ID" => bt_do_named("copy_pane_id"),
+        "Record pane" | "Stop recording" => bt_do_named("record_pane"),
+        _ => .None,
+    }
+}
+
+priv fn bt_pane_options(m: BtWinModel, pi: u64, agent: bool, floating: bool, recording: bool, parked: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let tab = m.ws.tabs[m.ws.active]
+    let split = ly_pane_count(tab) > 1
+    let zoomed = tab.zoomed is .Some(_)
+    let kept = !m.panes[pi].kept.is_empty()
+    if !agent {
+        if m.panes[pi].state.term.selection() is .Some(_) { out.push("Copy") }
+        if m.panes[pi].running { out.push("Paste") }
+        out.push("Select all")
+    }
+    if agent { out.push("Copy link to chat") }
+    out.push("Copy pane ID")
+    out.push("-")
+    if floating {
+        out.push("Dock")
+        out.push("Next corner")
+    } else {
+        out.push("Split right")
+        out.push("Split down")
+        if split {
+            out.push("Picture in picture")
+            out.push(if zoomed { "Unzoom" } else { "Zoom" })
+            if !zoomed {
+                let bounds = bt_ws_bounds(m)
+                for (dir, label) in [(NavDir.Left, "Move\tLeft"), (NavDir.Right, "Move\tRight"), (NavDir.Up, "Move\tUp"), (NavDir.Down, "Move\tDown")] {
+                    let trial = m.ws.clone()
+                    if ly_focus_dir(mut trial, dir, bounds) { out.push(label.clone()) }
+                }
+            }
+            out.push("Move\tNew tab")
+        }
+        for i in 0u64..m.ws.tabs.len() {
+            if i != m.ws.active && ly_pane_count(m.ws.tabs[i]) < LY_MAX_PANES_PER_TAB {
+                out.push(bt_menu_tab(m, i))
+            }
+        }
+        if kept {
+            out.push("Move\tSession…")
+            out.push("Move\tWindow…")
+            if m.panes[pi].running { out.push("Park") }
+        }
+        if parked { out.push("Unpark last pane") }
+    }
+    if !agent {
+        out.push("-")
+        out.push("Find in scrollback")
+        out.push("Open scrollback in editor")
+        out.push("Clear screen and scrollback")
+    }
+    if kept && m.panes[pi].running { out.push(if recording { "Stop recording" } else { "Record pane" }) }
+    if !agent { out.push("Restart shell") }
+    out.push("-")
+    out.push("Close")
+    out
+}
+
+priv fn bt_menu_tab(m: BtWinModel, i: u64) -> str {
+    "Move\tTab ${i + 1}  ${bt_tab_label(m, m.ws.tabs[i], i)}"
+}
+
+priv fn bt_menu_keys(options: Vec<str>, keymap: BtKeymap, platform: ui.terminal.HostPlatform) -> Vec<str> {
+    let rows: Vec<str> = []
+    for label in options {
+        let keys = match bt_menu_action(label) {
+            .Some(action) => km_find_action_shortcut(keymap.bindings.view_of(), action, platform),
+            .None => "",
+        }
+        rows.push(if keys.is_empty() { label.clone() } else { "$label\x0b$keys" })
+    }
+    rows
+}
+
+/// The keeper exports this exact handle as both TERN_PANE and BTERM_PANE.
+/// Unkept panes still have a window-qualified local identifier.
+priv fn bt_menu_pane_id(win_id: u64, pane: PaneId, kept: str) -> str {
+    if kept.is_empty() { "$win_id.${ly_pane_raw(pane)}" } else { "@kept:$kept" }
+}
+
+priv fn bt_menu_copy_pane(mut app: BtApp, win_id: u64, now_ns: u64) needs { ui.WindowHost } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let pi = bt_active_index(app, wi) ?? return
+    let text = bt_menu_pane_id(win_id, app.wins[wi].model.panes[pi].id, app.wins[wi].model.panes[pi].kept)
+    let copied = bt_clip_write(mut app, wi, text)
+    bt_set_toast(mut app, win_id, if copied { "Copied pane ID" } else { "Couldn’t copy pane ID" }, now_ns)
+}
+
+/// Terminal selection is in absolute rows. Leave the viewport in place and
+/// publish through the same widget path as a pointer selection.
+priv fn bt_select_terminal(mut state: ui.terminal.PaneState, now_ns: u64) {
+    let rows = state.term.rows() + (if state.term.is_alt_screen() { 0u64 } else { state.term.scrollback_len() })
+    let cols = state.term.cols()
+    if rows == 0 || cols == 0 { return }
+    state.term.set_selection(vt.Selection { anchor: vt.AbsPoint.new(0, 0), focus: vt.AbsPoint.new(rows - 1, cols - 1), kind: .Char })
+    let actions = Vec.new<ui.terminal.PaneAction>()
+    state.feed([], now_ns, mut actions)
+}
+
+priv fn bt_menu_select_all(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { pty.PtySys, std.os.Libc, std.Log } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let pi = bt_active_index(app, wi) ?? return
+    if bt_draft_active(app.wins[wi].model) {
+        bt_draft_send(mut app, wi, "\x1b[93;1~", mux)
+        return
+    }
+    bt_select_terminal(mut app.wins[wi].model.panes[pi].state, now_ns)
+    app.wins[wi].model.dirty = true
+}
+
+/// Clear the local display without sending a command or keystroke to the PTY.
+priv fn bt_clear_terminal(mut state: ui.terminal.PaneState, now_ns: u64) {
+    state.term.clear_selection()
+    state.clear_scrollback()
+    let actions = Vec.new<ui.terminal.PaneAction>()
+    state.feed("\x1b[2J\x1b[H", now_ns, mut actions)
+}
+
+priv fn bt_menu_clear(mut app: BtApp, win_id: u64, now_ns: u64) {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let pi = bt_active_index(app, wi) ?? return
+    bt_clear_terminal(mut app.wins[wi].model.panes[pi].state, now_ns)
+    app.wins[wi].model.dirty = true
+}
+
+priv fn bt_menu_record_pane(mut app: BtApp, win_id: u64, now_ns: u64) needs { std.sys.Process } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let pi = bt_active_index(app, wi) ?? return
+    let kept = app.wins[wi].model.panes[pi].kept.clone()
+    if kept.is_empty() || app.keep_bin.is_empty() {
+        bt_set_toast(mut app, win_id, "Recording needs a running keeper", now_ns)
+        return
+    }
+    let stop = app.extra.recording_panes.contains(kept)
+    let command = if stop { "off" } else { "on" }
+    let message = match bt_over_local([app.keep_bin.clone(), "record", kept.clone(), command]) {
+        .Err(why) => why.clone(),
+        .Ok(file) if stop => {
+            for i in 0u64..app.extra.recording_panes.len() {
+                if app.extra.recording_panes[i] == kept {
+                    let _ = app.extra.recording_panes.try_remove(i)
+                    break
+                }
+            }
+            "Saved ${file.trim()}"
+        },
+        .Ok(_) => {
+            app.extra.recording_panes.push(kept)
+            "Recording pane locally"
+        },
+    }
+    bt_set_toast(mut app, win_id, message, now_ns)
+}

@@ -1,0 +1,54 @@
+namespace bterm
+
+test "appearance edits arbitrary terminal families through the quoted settings path" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .Appearance)
+    m.cfg.font_family = "Old"
+    bt_settings_edit(mut m, "font_family")
+    assert m.settings_value == "Old"
+    m.settings_value = "  Test Mono  "
+    assert bt_settings_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ENTER), "")
+    assert m.pending_msgs.len() == 1
+    let .SetPreference(key, value, quoted) = m.pending_msgs[0] else { assert false; return }
+    assert key == "font_family" && value == "Test Mono" && quoted
+    let .Ok(next) = cfg_apply_edit("font_family = \"Old\"\n", key, value, quoted) else { assert false; return }
+    let .Ok(saved) = cfg_parse_toml(next) else { assert false; return }
+    assert saved.config.font_family == "Test Mono"
+    bt_settings_edit(mut m, "theme_import")
+    bt_settings_append(mut m, "/fixture/local.css")
+    assert bt_settings_input(mut m, bt_press(0u32, ui.engine.HOST_KEY_ESCAPE), "")
+    assert m.pending_msgs.len() == 1
+}
+
+test "font features keep unrelated OpenType tags and never truncate a full list" {
+    let raw = bt_display_ligatures(["ss01", "liga=0", "+calt", "-liga"], "+liga") ?? ""
+    let .Ok(load) = cfg_parse_toml("font_features = $raw\n") else { assert false; return }
+    assert load.config.font_features == ["ss01", "+calt", "+liga"]
+    assert bt_display_ligatures(["+liga"], "") == .Some("[]")
+    assert bt_display_ligatures([], "other") is .None
+    let full: Vec<str> = []
+    for i in 0u64..CFG_MAX_FONT_FEATURES { full.push("ss$i") }
+    assert bt_display_ligatures(full.view_of(), "-liga") is .None
+}
+
+test "theme import avoids names intercepted by builtins and diagnostics only expose known paths" {
+    assert bt_display_import_name("/fixture/Marine.css") == .Some("Marine")
+    assert bt_display_import_name("/fixture/omp-auto.conf") == .Some("imported-omp-auto")
+    assert bt_display_import_name("/fixture/.hidden") is .None
+    assert bt_display_omp_choice("omp") == "omp-dark"
+    assert bt_display_omp_choice("omp-auto") == "omp-auto"
+    assert bt_display_directory("/example/config.toml", "config") == .Some("/example")
+    assert bt_display_directory("/example/config.toml", "themes") == .Some("/example/themes")
+    assert bt_display_directory("/example/config.toml", "../other") is .None
+    assert bt_display_directory("", "themes") is .None
+    for name in ["open_settings_file", "open_app_data", "open_themes_folder", "open_syntaxes_folder"] {
+        assert bt_do_named(name) is .Some(_)
+    }
+}
+
+test "preview tracks ordered shell prompt segments and skips unsupported ones" {
+    let parts = bt_display_prompt_segments("time,host,unknown,git")
+    assert parts.len() == 3 && parts[0].0 == "12:34" && parts[1].0 == "dev" && parts[2].0 == "main"
+    assert parts[0].1 == 8u64 && parts[1].1 == 2u64 && parts[2].1 == 5u64
+    assert bt_display_prompt_segments("").is_empty()
+}

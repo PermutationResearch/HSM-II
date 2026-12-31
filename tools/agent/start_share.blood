@@ -82,7 +82,7 @@ pub fn start_share_route(folder: str, token: str, mut c: Caller) needs { Serving
     let none = Wrong { status: 404, why: "there is nothing here" }
     let parts = std.text.split(c.path, "/")
     if c.method == "POST" && parts.len() == 2 {
-        if !token.is_empty() && !same_secret(c.bearer(), token) { fail Wrong { status: 401, why: "sharing needs the relay's token: `agent relay --token` prints it" } }
+        if !token.is_empty() && !same_secret(c.bearer(), token) { fail Wrong { status: 401, why: "sharing needs the relay's token: `code-agent relay --token` prints it" } }
         if c.body.len() > MOST_SHARED + 100 { fail Wrong { status: 413, why: "that is too long" } }
         if (std.sys.Fs.list(kept) ?? []).len() >= MOST_ROOMS { fail Wrong { status: 503, why: "there are too many shared chats" } }
         let id = std.enc.hex_str(std.crypto.sha256(c.body.view_of()))[0..24].clone()
@@ -106,7 +106,7 @@ pub fn start_share_route(folder: str, token: str, mut c: Caller) needs { Serving
 /// `/share` in a chat: to the person's own server only, sealed.
 pub fn Talk.start_share_chat(t: Talk) -> str needs { Machine } fails { Failed } {
     let set = settings(t.kept.root, "")?
-    if start_share_to(set).is_empty() { return "set share.serverUrl to a server of yours, such as `agent relay` with /s; or `agent sessions share ${t.name}` makes a gist after you read it" }
+    if start_share_to(set).is_empty() { return "set share.serverUrl to a server of yours, such as `code-agent relay` with /s; or `code-agent sessions share ${t.name}` makes a gist after you read it" }
     try { "Anyone with this whole link can read the chat as it is now:\n${start_sealed_share(set, start_share_words_of(set, as_markdown(title_of(t.name), exchanges(t.name))))?}" } catch {
         std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
         Failed { why } => fail Failed { why },

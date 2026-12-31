@@ -1,0 +1,72 @@
+namespace bterm
+
+priv struct BtDraftSelection { dragging: bool = false, last: str = "" }
+
+/// A hard newline consumes a byte in Line. A soft wrap does not.
+priv fn bt_draft_source(text: str, props: std.json.Value) -> str {
+    if (try props.get("source_text")) is .Ok(raw) && raw.as_str() is .Some(source) && !source.is_empty() { return source.clone() }
+    let starts = props.get("row_starts") ?? return text.clone()
+    let lines = std.text.split(text, "\n")
+    if !starts.is_array() || starts.len() != lines.len() { return text.clone() }
+    let result = ""
+    let previous = 0u64
+    for i in 0u64..lines.len() {
+        let at = (starts.at(i) ?? return text.clone()).as_u64() ?? return text.clone()
+        if i > 0 && at != previous.saturating_add(lines[i - 1].len()) { result.push("\n") }
+        result.push(lines[i])
+        previous = at
+    }
+    result
+}
+
+priv fn bt_draft_highlight(home: BtOmp, i: u64) -> Option<(u64, u64)> {
+    if i >= home.row_starts.len() || i >= home.lines.len() || home.selection_to <= home.selection_from { return .None }
+    let line = home.lines[i]
+    let start = home.selection_from.saturating_sub(home.row_starts[i])
+    let end = std.num.min(line.len(), home.selection_to.saturating_sub(home.row_starts[i]))
+    if start >= end || !std.text.is_char_boundary(line, start) || !std.text.is_char_boundary(line, end) { return .None }
+    .Some((start, end))
+}
+
+priv fn bt_draft_send(mut app: BtApp, wi: u64, key: str, mux: view BtMux) needs { pty.PtySys, std.os.Libc, std.Log } {
+    let pi = bt_active_index(app, wi) ?? return
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(key)
+    bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
+}
+
+priv fn bt_draft_selected(m: BtWinModel, pi: u64) -> str {
+    let (_, _, props) = m.panes[pi].state.term.sink.tsp_editor("omp.editor", "input") ?? return ""
+    let selection = props.get("selection_text") ?? return ""
+    selection.as_str() ?? ""
+}
+
+priv fn bt_copy_draft_selection(mut app: BtApp, wi: u64, cut: bool, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log } {
+    if !bt_draft_active(app.wins[wi].model) { return false }
+    let pi = bt_active_index(app, wi) ?? return false
+    let selected = bt_draft_selected(app.wins[wi].model, pi)
+    if selected.is_empty() { return false }
+    if !bt_clip_write(mut app, wi, selected) {
+        bt_set_toast(mut app, app.wins[wi].model.win_id, "Couldn’t copy selection", now_ns)
+    } else if cut {
+        bt_draft_send(mut app, wi, "\x1b[93;2~", mux)
+    }
+    true
+}
+
+priv fn bt_draft_drag(mut app: BtApp, wi: u64, x: f32, y: f32, mux: view BtMux) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.Log } {
+    let pi = bt_active_index(app, wi) ?? return false
+    if !app.wins[wi].model.panes[pi].draft_selection.dragging { return false }
+    let rect = bt_pane_rect_for(app.wins[wi].model, app.wins[wi].model.panes[pi].id)
+    let surface = bt_omp_surface(app.wins[wi].model, pi, rect.w, rect.h) ?? return false
+    let key = match surface {
+        .Home { home, layout } => bt_draft_click(app.wins[wi].sh, home, layout, x - rect.x, y - rect.y),
+        .Chat(chat) => if chat.busy { "" } else { bt_draft_click(app.wins[wi].sh, chat.editor, chat.box, x - rect.x, y - rect.y) },
+        _ => "",
+    }
+    if !key.is_empty() && key != app.wins[wi].model.panes[pi].draft_selection.last {
+        app.wins[wi].model.panes[pi].draft_selection.last = key.clone()
+        bt_draft_send(mut app, wi, std.text.replace(key, "~", ";1~"), mux)
+    }
+    true
+}

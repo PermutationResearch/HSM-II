@@ -1,0 +1,177 @@
+namespace bterm
+
+priv fn bt_draft_paste_key(chord: BtChord) -> bool {
+    chord.ctrl && !chord.shift && !chord.alt && !chord.super_key && chord.key == 118i32
+}
+
+priv fn bt_draft_active(m: BtWinModel) -> bool {
+    if m.desk_focused || !(m.overlay is .None) { return false }
+    let pane = ly_active_pane(m.ws) ?? return false
+    let pi = bt_find_pane_idx(m.panes.view_of(), pane) ?? return false
+    if !m.panes[pi].omp_review.pages.is_empty() || bt_waits(m, pane) { return false }
+    let term = m.panes[pi].state.term
+    !term.is_alt_screen() && term.sink.tsp_editor("omp.editor", "input") is .Some(_)
+}
+
+/// Resolve actual laid-out tabs, including overflow and the macOS traffic-light inset.
+priv fn bt_context_tab(win: BtWin, x: f32, y: f32) -> Option<u64> {
+    let strip = ui.key("bt_root").child("bt_main").child("bt_bar_wrap").child("bt_bar").child("bt_tabs")
+    for i in 0u64..win.model.ws.tabs.len() {
+        let r = win.scene.rect_of(strip.index(i)) ?? continue
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return .Some(i) }
+    }
+    .None
+}
+
+priv fn bt_context_options(draft: str, chat: bool, busy: bool) -> Vec<str> {
+    let items: Vec<str> = []
+    if !busy {
+        if !draft.is_empty() { items.push("Copy Draft") }
+        items.push("Paste")
+        items.push("Choose Model…")
+    }
+    if chat {
+        items.push("Last Prompt")
+        items.push("Jump to Latest")
+    }
+    items
+}
+
+priv fn bt_context_menu(mut app: BtApp, win_id: u64, x: f32, y: f32, mux: view BtMux, now_ns: u64, grip: bool) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    if !(app.wins[wi].model.overlay is .None) || app.is_headless { return }
+    let host = app.wins[wi].sh.host_handle()
+    if y < bt_chrome_bar_height(app.wins[wi].model) {
+        bt_tab_context_menu(mut app, win_id, x, y, mux, now_ns)
+        return
+    }
+    let bounds = bt_ws_bounds(app.wins[wi].model)
+    let layout = ly_compute_rects(app.wins[wi].model.ws, bounds, bt_gap(app.wins[wi].model.cfg))
+    let at = bt_hit_pane(layout.panes.view_of(), x, y) ?? return
+    let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) ?? return
+    if !app.wins[wi].model.panes[pi].omp_review.pages.is_empty() { return }
+    bt_focus_desk(mut app, win_id, false, mux, now_ns)
+    if ly_active_pane(app.wins[wi].model.ws) != .Some(at.pane) && ly_focus_pane(mut app.wins[wi].model.ws, at.pane) {
+        bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+    }
+    let surface = bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h)
+    let draft = ""
+    let message = ""
+    let options: Vec<str> = []
+    let editor = app.wins[wi].model.panes[pi].state.term.sink.tsp_editor("omp.editor", "input")
+    let agent = surface is .Some(_) || editor is .Some(_)
+    let busy = surface is .Some(.Chat(chat)) && chat.busy
+    let pane_menu = true
+    if !grip && surface is .Some(live) && bt_menu_in_composer(live, x - at.rect.x, y - at.rect.y) {
+        pane_menu = false
+        if editor is .Some(data) {
+            draft = bt_draft_source(data.0, data.2)
+            if !busy && !bt_draft_selected(app.wins[wi].model, pi).is_empty() {
+                options.push("Cut")
+                options.push("Copy")
+            }
+        }
+        for item in bt_context_options(draft, live is .Chat(_), busy) { options.push(item.clone()) }
+        if !busy && !draft.is_empty() { options.push("Select all") }
+    } else {
+        if agent {
+            let selected = app.wins[wi].model.panes[pi].state.term.selection() is .Some(_)
+            if !grip && !selected && surface is .Some(.Chat(thread)) {
+                message = bt_menu_message(thread, x - at.rect.x, y - at.rect.y, at.rect.w)
+            }
+            if selected || !message.is_empty() { options.push("Copy") }
+            if !busy { options.push("Paste") }
+        }
+        let recording = app.extra.recording_panes.contains(app.wins[wi].model.panes[pi].kept)
+        let parked = !bt_parked(app.extra.dir).is_empty()
+        for label in bt_pane_options(app.wins[wi].model, pi, agent, app.extra.pip == win_id, recording, parked) {
+            options.push(label.clone())
+        }
+    }
+    let labels = bt_menu_keys(options, app.keymap, app.platform)
+    let picked = if pane_menu { web.pane_choice(host, x, y, labels, app.wins[wi].model.is_dark, grip) }
+                 else { web.context_choice(host, x, y, labels) }
+    if picked.is_empty() { return }
+    match picked {
+        "Copy" if !message.is_empty() => {
+            let ok = bt_clip_write(mut app, wi, message)
+            bt_set_toast(mut app, win_id, if ok { "Copied message" } else { "Couldn’t copy message" }, now_ns)
+        },
+        "Cut" => { let _ = bt_copy_draft_selection(mut app, wi, true, mux, now_ns) },
+        "Copy Draft" => {
+            if !bt_clip_write(mut app, wi, draft) { bt_set_toast(mut app, win_id, "Couldn’t copy draft", now_ns) }
+        },
+        "Choose Model…" => { let _ = bt_omp_model_shortcut(mut app, wi, mux) },
+        "Last Prompt" | "Jump to Latest" => if surface is .Some(.Chat(chat)) {
+            bt_nav_jump(mut app.wins[wi].model.panes[pi], chat, if picked == "Last Prompt" { "prompt" } else { "latest" })
+        },
+        "Copy pane ID" => bt_menu_copy_pane(mut app, win_id, now_ns),
+        "Select all" => bt_menu_select_all(mut app, win_id, mux, now_ns),
+        "Record pane" | "Stop recording" => bt_menu_record_pane(mut app, win_id, now_ns),
+        "Clear screen and scrollback" => {
+            if web.context_choice(host, x, y, ["Cancel", "Clear screen and scrollback"]) == picked {
+                bt_menu_clear(mut app, win_id, now_ns)
+            }
+        },
+        "Restart shell" => bt_request_restart(mut app, win_id, mux, now_ns),
+        _ => {
+            if bt_menu_action(picked) is .Some(action) {
+                bt_exec_action(mut app, win_id, action, mux, now_ns)
+            } else if picked.starts_with("Move\tTab ") {
+                for i in 0u64..app.wins[wi].model.ws.tabs.len() {
+                    if picked == bt_menu_tab(app.wins[wi].model, i) && ly_join_pane(mut app.wins[wi].model.ws, i) {
+                        bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+                        break
+                    }
+                }
+            }
+        },
+    }
+    // Close, move and dock may remove the original window altogether.
+    if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(after) { app.wins[after].model.dirty = true }
+}
+
+/// The toolbar and command palette use the same session store and window actions.
+priv fn bt_session_menu(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if !(app.platform is ui.terminal.HostPlatform.MacOs) || app.is_headless {
+        bt_exec_action(mut app, win_id, .OpenPalette, mux, now_ns)
+        return
+    }
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let current = app.wins[wi].model.session.clone()
+    let options: Vec<str> = ["New Agent Tab", "Resume Last Chat", "Reopen Closed Tab", "New Session…", "Rename Session…"]
+    let can_detach = !app.keep_bin.is_empty() && !app.extra.dir.is_empty() && std.sys.Env.var_non_empty("HSM_TERM_SOCKET") is .None
+    for win in app.wins {
+        for pane in win.model.panes {
+            if pane.running && pane.kept.is_empty() { can_detach = false }
+        }
+    }
+    if can_detach { options.push("Detach All Windows") }
+    options.push("✓  $current")
+    let names = bt_stored_sessions(app.extra.dir)
+    for name in names {
+        if name != current && bt_session_name_ok(name) { options.push("Switch to $name") }
+    }
+    let host = app.wins[wi].sh.host_handle()
+    let bar = bar_metrics(app.wins[wi].model)
+    let x = app.wins[wi].model.win_w - CH_BAR_PAD_PT - bar.actions_width + (if bar.inline_new { bar.pill_height } else { 0.0 })
+    let picked = web.context_choice(host, x, BT_TABBAR_H_PT, options)
+    match picked {
+        "New Agent Tab" | "Resume Last Chat" => {
+            let folder = bt_focused_cwd(app, win_id)
+            let words = if picked == "Resume Last Chat" { bt_agent_words(["--resume", "last"]) } else { bt_agent_words([]) }
+            bt_open_tab(mut app, win_id, folder, bt_login_line(words.view_of()), mux, now_ns)
+        },
+        "Reopen Closed Tab" => bt_exec_action(mut app, win_id, .ReopenClosed, mux, now_ns),
+        "New Session…" => bt_exec_action(mut app, win_id, .NewSession, mux, now_ns),
+        "Rename Session…" => bt_exec_action(mut app, win_id, .RenameSession, mux, now_ns),
+        "Detach All Windows" if can_detach => { bt_write_state(mut app); app.quitting = true },
+        _ => {
+            for name in names {
+                if picked != "Switch to $name" { continue }
+                if bt_switch_session(mut app, win_id, name, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+                return
+            }
+        },
+    }
+}

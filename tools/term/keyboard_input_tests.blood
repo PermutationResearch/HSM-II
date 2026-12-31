@@ -1,0 +1,28 @@
+namespace bterm
+
+test "secure entry search opens Keyboard only on macOS without enabling it" {
+    for query in ["SECURE keyboard entry", "secure input", "secure_keyboard_entry"] {
+        let m = cht_model()
+        bt_settings_visit(mut m, .General)
+        bt_settings_focus(mut m, true)
+        bt_settings_append(mut m, query)
+        assert m.overlay == BtOverlay.Settings { tab: .Keybindings }
+        assert bt_secure_input_matches(m)
+        assert !m.cfg.secure_keyboard_entry && m.pending_msgs.len() == 1
+        let .SettingsAux(key, value) = m.pending_msgs[0] else { assert false; return }
+        assert key.is_empty() && value.is_empty()
+        m.platform = .Other
+        assert !bt_secure_input_matches(m)
+        assert !bt_settings_visible(m, .Keybindings)
+    }
+}
+
+test "secure keyboard entry edits preserve unrelated shortcuts and round trip as a boolean" {
+    let src = "secure_keyboard_entry = false\n[keys]\n\"primary+y\" = \"new_tab\" # fixture\n"
+    let .Ok(on) = cfg_apply_edit(src, "secure_keyboard_entry", "true", false) else { assert false; return }
+    let .Ok(parsed) = cfg_parse_toml(on) else { assert false; return }
+    assert parsed.config.secure_keyboard_entry && on.contains("# fixture")
+    let .Ok(off) = cfg_apply_edit(on, "secure_keyboard_entry", "false", false) else { assert false; return }
+    let .Ok(saved) = cfg_parse_toml(off) else { assert false; return }
+    assert !saved.config.secure_keyboard_entry && off.contains("\"primary+y\" = \"new_tab\" # fixture")
+}

@@ -1,0 +1,120 @@
+namespace bterm
+
+/// Editor-only state. Device ids stay inside the active WebRTC peer.
+@derive(std.Json)
+priv struct BtLiveCard {
+    model: str = "", route: str = "", muted: bool = false,
+    menu: str = "", note: str = "", rows: Vec<str> = [],
+    previous: bool = false, more: bool = false, pending: bool = false
+}
+
+priv fn bt_live_state(card: BtLiveCard) -> str {
+    if card.route == "starting" { return "Connecting…" }
+    if card.pending { return if card.muted { "Unmuting…" } else { "Muting…" } }
+    if card.muted { "Muted" } else { "Live" }
+}
+
+priv fn bt_live_actions(card: BtLiveCard) -> Vec<(u64, str)> {
+    let actions: Vec<(u64, str)> = []
+    if card.route != "peer" && card.route != "local" && card.route != "starting" { return actions }
+    if !card.menu.is_empty() && card.route == "peer" {
+        actions.push((5, "Back"))
+        if card.previous { actions.push((6, "Previous")) }
+        if card.more { actions.push((7, "Next")) }
+    } else if card.route == "peer" {
+        actions.push((3, "Mic"))
+        actions.push((4, "Speaker"))
+    }
+    if card.route != "starting" {
+        if card.pending { actions.push((0, "Wait…")) }
+        else { actions.push((1, if card.muted { "Unmute" } else { "Mute" })) }
+    }
+    actions.push((2, "End call"))
+    actions
+}
+
+priv fn bt_live_rows(card: BtLiveCard) -> u64 {
+    if card.menu.is_empty() || card.route != "peer" { return 0 }
+    std.num.min(card.rows.len(), 5u64)
+}
+
+/// None leaves composer and chat input untouched. A blank area of the
+/// call panel consumes the press without issuing an action.
+priv fn bt_live_hit(card: BtLiveCard, x: f32, y: f32, w: f32) -> Option<u64> {
+    let actions = bt_live_actions(card)
+    if actions.is_empty() { return .None }
+    let width = std.f32.min(512.0, w - 24.0)
+    let left = (w - width) * 0.5
+    let rows = bt_live_rows(card)
+    let top = 50.0 + rows.to_f32() * 28.0
+    if x < left || x >= left + width || y < 12.0 || y >= top + 40.0 { return .None }
+    let dx = x - left - 10.0
+    if dx < 0.0 || dx >= width - 20.0 || y < 50.0 { return .Some(0) }
+    if y < top { return .Some(8u64 + ((y - 50.0) / 28.0).to_u64()) }
+    if y >= top + 30.0 { return .Some(0) }
+    let step = (width - 16.0) / actions.len().to_f32()
+    let index = (dx / step).to_u64()
+    if index >= actions.len() || dx - index.to_f32() * step >= step - 4.0 { return .Some(0) }
+    .Some(actions[index].0)
+}
+
+priv fn bt_voice_press(mut app: BtApp, wi: u64, pi: u64, surface: BtOmpSurface, x: f32, y: f32, w: f32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+    let card = match surface {
+        .Home { home, .. } if !home.streaming && !home.context_open => home.voice.clone(),
+        .Chat(chat) if !chat.busy && !chat.editor.streaming && !chat.editor.context_open => chat.editor.voice.clone(),
+        _ => return false,
+    }
+    let code = bt_live_hit(card, x, y, w) ?? return false
+    if code > 0 {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("\x1b[92;$code~")
+        bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move bytes, mux)
+    }
+    true
+}
+
+priv fn bt_voice_overlay(mut v: ui.View<BtMsg>, pal: ChPalette, card: BtLiveCard, w: f32) {
+    let actions = bt_live_actions(card)
+    if actions.is_empty() { return }
+    let width = std.f32.min(512.0, w - 24.0)
+    let left = (w - width) * 0.5
+    let rows = bt_live_rows(card)
+    let state = bt_live_state(card)
+    let name = if card.menu.is_empty() { card.model.clone() } else { card.menu.clone() }
+    let title = if card.note.is_empty() { name.clone() } else { card.note.clone() }
+    let tone = if card.muted || card.pending { ch_tone(pal, 0xF4B562, 0x865110) } else { ch_tone(pal, 0x80D5A0, 0x227141) }
+    let ink = ch_ink(pal)
+    let style = v.style(ui.Style { radius: 15.0, bg: .Some(ch_tone(pal, 0x1E1E26, 0xF7F7F8)), border: .Some(ch_tone(pal, 0x3A3949, 0xD8D7E0)), border_w: 1.0, shadow_blur: 12.0, shadow_alpha: 0.2, shadow_dy: 4.0, clip_children: true })
+    v.col("call_position", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, right: left, top: 12.0, bottom: 0.0 } }) { mut v =>
+        v.col("call", ui.Box { w: .Fill, h: .Fixed { pt: 78.0 + rows.to_f32() * 28.0 }, pad: ui.Insets.xy(10.0, 0.0), style }) { mut v =>
+            v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("state", "● $state", ch_text_style(mut v, tone, 13.0, ui.FACE_MEDIUM))
+                v.text_box("name", title, .Fill, .Hug, ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM))
+            }
+            for i in 0u64..rows {
+                let selected = card.rows[i].starts_with("✓  ")
+                let highlight = v.style(ui.Style { radius: 7.0, hover_bg: .Some(ch_tone(pal, 0x373744, 0xE8E8EC)), clip_children: true })
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: highlight }) { mut v =>
+                    bt_omp_button(mut v, .Content)
+                    v.describe(ch_selection(selected), card.rows[i].clone())
+                    v.text_box("device", card.rows[i].clone(), .Fill, .Hug, ch_text_style(mut v, ink, 12.0, ui.FACE_REGULAR))
+                }
+            }
+            v.row("actions", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 4.0 }) { mut v =>
+                for action in actions {
+                    let end = action.0 == 2
+                    let bg = if end { ch_tone(pal, 0x742635, 0xBA3646) } else { ch_tone(pal, 0x30303C, 0xE7E7ED) }
+                    let hover = if end { ch_tone(pal, 0x913342, 0x9E2636) } else { ch_tone(pal, 0x40404B, 0xDADAE0) }
+                    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: if action.0 == 0 { .None } else { .Some(hover) }, radius: 8.0, transition: .Curve(ui.motion.LEAD.enter) })
+                    v.row(action.1, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+                        if action.0 != 0 {
+                            bt_omp_button(mut v, .Content)
+                            v.describe(ch_selection(action.0 == 1 && card.muted), action.1.clone())
+                        }
+                        v.text("label", action.1.clone(), ch_text_style(mut v, if end { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { ink }, 12.0, ui.FACE_MEDIUM))
+                    }
+                }
+            }
+        }
+    }
+}

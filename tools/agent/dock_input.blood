@@ -1,0 +1,73 @@
+namespace agent
+
+/// A TSP event can be split across reads. Keep the whole sequence together
+/// so embedded newlines never become terminal submit keys.
+fn dock_event_length(b: [u8]) -> Option<u64> {
+    let start = "\x1b_tsp;e;"
+    for i in 0..std.num.min(b.len(), start.len()) {
+        if b[i] != start.byte(i) { return .Some(2) }
+    }
+    let i = start.len()
+    while i + 1 < b.len() {
+        if b[i] == 27 && b[i+1] == 92 { return .Some(i+2) }
+        i += 1
+    }
+    if b.len() > 65536 { .Some(b.len()) } else { .None }
+}
+
+fn dock_units(text: str) -> u64 {
+    let n = 0u64
+    for c: u32 in std.text.chars(text) { n += if c > 65535u32 { 2u64 } else { 1u64 } }
+    n
+}
+
+fn dock_byte(text: str, offset: u64) -> Option<u64> {
+    let n = 0u64
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 128 && b < 192 { continue }
+        if n == offset { return .Some(i) }
+        n += if b >= 240 { 2u64 } else { 1u64 }
+    }
+    if n == offset { .Some(text.len()) } else { .None }
+}
+
+fn Line.dock_event(mut l: Line, wire: str) -> Asked {
+    if !l.home || l.dock_seq == 0 || l.normal || !l.secret.is_empty() || !l.offered.is_empty() || !wire.ends_with("\x1b\\") { return .Nothing }
+    let ev = std.json.Value.parse(wire[8..wire.len() - 2]) ?? return .Nothing
+    if text_at(ev, "sf") != "omp.editor" || text_at(ev, "id") != "input" { return .Nothing }
+    let kind = text_at(ev, "ev")
+    if kind == "undo" || kind == "redo" {
+        l.draft_anchor = .None
+        l.typing = false
+        l.step_back(kind == "undo")
+        return .Nothing
+    }
+    let text = text_at(ev, "text")
+    if text.contains("\x1b") { return .Nothing }
+    if kind == "send" {
+        if !l.text.is_empty() || text.is_empty() || l.secret_paste(text) || l.large_paste(text) { return .Nothing }
+        l.put(text)
+        return .Send
+    }
+    if kind != "edit" && kind != "select" { return .Nothing }
+    if dig(ev, ["len"]).as_u64() != .Some(dock_units(l.text)) { return .Nothing }
+    let a = dock_byte(l.text, dig(ev, ["from"]).as_u64() ?? return .Nothing) ?? return .Nothing
+    let b = dock_byte(l.text, dig(ev, ["to"]).as_u64() ?? return .Nothing) ?? return .Nothing
+    if kind == "select" {
+        l.draft_anchor = .Some(a)
+        l.at = b
+        l.typing = false
+        return .Nothing
+    }
+    if a > b { return .Nothing }
+    let next = "${l.text[0..a]}$text${l.text[b..l.text.len()]}"
+    let cursor = dock_byte(next, dig(ev, ["cursor"]).as_u64() ?? return .Nothing) ?? return .Nothing
+    if !text.is_empty() && (l.secret_paste(text) || l.large_paste(text)) { return .Nothing }
+    if l.text != next { l.keep(l.text, l.at) }
+    l.text = next
+    l.at = cursor
+    l.draft_anchor = .None
+    l.typing = false
+    .Nothing
+}

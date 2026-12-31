@@ -17,6 +17,8 @@ pub fn Talk.speak_live(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fa
         if Posix.alive((std.num.parse_i64(who) ?? 0).to_i32()) { v.say("${DIM}the voice is off$OFF\n")?; return }
     }
     voice_begin(t.mind.desk, t.name, t.mind.me)?
+    Addons.note("local_voice", t.mind.desk)
+    Addons.note("local_voice_model", t.set.word("", "voice", "live", LIVE_USUAL))
     v.say("${DIM}the voice is starting; /live ends it$OFF\n")?
 }
 
@@ -24,8 +26,12 @@ pub fn Talk.speak_live(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fa
 priv fn voice_begin(desk: str, name: str, me: str) needs { Machine } fails { Failed } {
     let flag = std.path.join(desk, "voice")
     let _ = try std.sys.Fs.remove(std.path.join(desk, "voice.said"))
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "voice-route"))
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "live-mute"))
     try { std.sys.Fs.write_atomic(flag, "${Posix.pid()}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $flag: ${kind.message()}" } }
-    memory_begin(me, ["live", name.clone(), "${Posix.pid()}"])
+    // An RPC thread can have its own sessionDir. The detached voice worker
+    // must read its offer and acknowledgments from that same directory.
+    memory_begin(me, ["live", name.clone(), "${Posix.pid()}"], std.path.parent(desk) ?? "")
 }
 
 // `ctx.startLive` of an extension: the sound runs over a WebRTC connection the
@@ -54,6 +60,7 @@ pub fn live_start(desk: str, name: str, me: str, m: std.json.Value) needs { Mach
         std.sys.Fs.write_atomic(std.path.join(desk, "live-peer"), "$id")?
         let _ = try std.sys.Fs.remove(std.path.join(desk, "live-mute"))
         voice_begin(desk, name, me)?
+        Addons.note("local_voice", "")
     } catch { std.sys.IoError { kind, .. } => live_refused(desk, id, "cannot start: ${kind.message()}"), Failed { why } => live_refused(desk, id, why) }
 }
 
@@ -98,24 +105,27 @@ pub fn voice_line(desk: str) -> str needs { std.sys.Fs } {
 
 pub fn live_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
     let desk = desk_of(name)
-    let set = settings(root, "")?
+    let base = settings(root, "")?
+    let prefs = if native_omp() { std.sys.Env.var("BTERM_OMP_VOICE") ?? "" } else { "" }
+    let set = terminal_live_settings(base, prefs, false)
     let at = std.path.join(desk, "live-offer.json")
     let offer = std.json.Value.parse(file_text(at) ?? "") ?? std.json.Value.Null
     let _ = try std.sys.Fs.remove(at)
-    let went = try live_begin(set, name, desk, root, owner, offer)
+    let went = try live_begin(set, name, desk, root, owner, offer, prefs)
     if dig(offer, ["id"]).as_u64() is .Some(id) {
         let why = match went { .Ok(_) => "", .Err(e) => e.why.clone() }
         if !why.is_empty() && !(file_text(std.path.join(desk, "live-events.jsonl")) ?? "").contains("\"id\":$id,\"sdpAnswer\"") { live_tell(desk, id, "\"error\":${std.json.encode(why)}") }
         live_tell(desk, id, "\"end\":${if why.is_empty() { "null" } else { std.json.encode(why) }}")
     }
     let _ = try std.sys.Fs.remove(std.path.join(desk, "live-mute"))
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "voice-route"))
     std.sys.Fs.write_atomic(std.path.join(desk, "voice.said"), match went { .Ok(why) => why.clone(), .Err(e) => e.why.clone() })?
     let _ = try std.sys.Fs.remove(std.path.join(desk, "voice"))
     0
 }
 
 /// Connects to the voice and talks until it ends.
-priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, offer: std.json.Value) -> str needs { Machine } fails { Failed } {
+priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, offer: std.json.Value, prefs: str) -> str needs { Machine } fails { Failed } {
     let c = choose(set.word("", "voice", "live", LIVE_USUAL), "")?
     // `live.endpoint` is a server of one's own, asked with `live.apiKey`: the key
     // itself or the name of a variable that holds it.
@@ -136,13 +146,14 @@ priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, o
     // Whether the sound is this computer's: of `/live`, or of a host's `mic`.
     let ours = offer is .Null || (dig(offer, ["mic"]).as_bool() ?? false)
     let told = dig(offer, ["id"]).as_u64() ?? 0
-    if ours && (!own.is_empty() || set.yes("live", "echoCancellation")) && set.word("", "voice", "record", "").is_empty() {
-        let tried = try live_peer(set, desk, url, c.model, key)
+    let browser_set = terminal_live_settings(set, prefs)
+    if ours && live_prefers_peer(browser_set) {
+        let tried = try live_peer(browser_set, desk, url, c.model, key)
         match move tried {
             .Err(e) => { let _ = try append(std.path.join(desk, "voice.jsonl"), "${std.json.encode("no WebRTC here: ${e.why}")}\n") },
             .Ok(made) => {
                 let (browser, met) = made
-                let went = try peered_call(set, name, desk, root, owner, url, heads, path, met.call, told)
+                let went = try peered_call(set, name, desk, root, owner, url, heads, path, met.call, told, met.fallback)
                 browser.abort()
                 return went?
             },
@@ -168,13 +179,13 @@ priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, o
 }
 
 /// The control socket of a call that our own browser carries the sound of.
-priv fn peered_call(set: Settings, name: str, desk: str, root: str, owner: i32, url: str, heads: str, path: str, call: str, told: u64) -> str needs { Machine } fails { Failed } {
+priv fn peered_call(set: Settings, name: str, desk: str, root: str, owner: i32, url: str, heads: str, path: str, call: str, told: u64, fallback: str) -> str needs { Machine } fails { Failed } {
     let ws = start_dial(url, "/${if path.is_empty() { "" } else { "$path/" }}realtime?call_id=$call", heads, desk)?
     let sock = ws.sock
     defer shut(sock)
     let awake = start_awake_at(set.word("", "live", "sleepPrevention", "off"))
     defer start_asleep(awake)
-    live_on(ws, set, name, desk, root, owner, std.json.Value.parse("{\"id\":$told,\"page\":true}") ?? std.json.Value.Null)?
+    live_on(ws, set, name, desk, root, owner, std.json.Value.parse("{\"id\":$told,\"page\":true,\"fallback\":${std.json.encode(fallback)}}") ?? std.json.Value.Null)?
 }
 
 /// What a voice remembers of the moment.
@@ -232,6 +243,7 @@ priv fn OutLoud.live_run(mut o: OutLoud, mut ws: Ws, mut mic: std.sys.IoChild, r
     let form = "\"format\":{\"type\":\"audio/pcm\",\"rate\":$SPEAKING_RATE}"
     let hears = o.set.word("", "voice", "live_listener", "gpt-4o-mini-transcribe")
     o.session(mut ws, root, o.set.word("", "voice", "live_voice", "marin"), "", "\"input\":{$form,\"transcription\":{\"model\":${std.json.encode(hears)}},\"turn_detection\":{\"type\":\"server_vad\"}},\"output\":{$form,", "")?
+    let _ = try std.sys.Fs.write_atomic(std.path.join(o.desk, "voice-route"), "local")
     o.note("listening")
     if o.peer is .Some(id) { live_tell(o.desk, id, "\"phase\":\"listening\"") }
     let idle = (o.set.number(-1.0, "voice", "live_minutes", 10.0) * 60.0).to_i64() * 1_000_000_000
@@ -262,13 +274,22 @@ priv fn OutLoud.peer_run(mut o: OutLoud, mut ws: Ws, root: str, owner: i32, peer
     let muted = false
     let voice = if text_at(peer, "voice").is_empty() { o.set.word("", "voice", "live_voice", "marin") } else { text_at(peer, "voice") }
     o.session(mut ws, root, voice, text_at(peer, "instructions"), "\"output\":{", "")?
-    o.note(if page { "listening, over WebRTC" } else { "on your extension's connection" })
+    let fallback = text_at(peer, "fallback")
+    if page { let _ = try std.sys.Fs.write_atomic(std.path.join(o.desk, "voice-route"), "peer") }
+    o.note(if !page { "on your extension's connection" } else if fallback.is_empty() { "listening, over WebRTC" } else { "listening, over WebRTC · using the system default $fallback" })
     if !page { live_tell(o.desk, id, "\"sdpAnswer\":${std.json.encode(text_at(peer, "answer"))}") }
     live_tell(o.desk, id, "\"phase\":\"listening\"")
     while true {
         if !file_there(std.path.join(o.desk, "voice")) { return "over" }
         if !Posix.alive(owner) { return "over" }
-        if page && file_there(mute) != muted { muted = !muted; live_peer_mute(o.desk, muted)? }
+        if page && file_there(mute) != muted {
+            live_peer_mute(o.desk, !muted)?
+            muted = !muted
+            // The terminal shows a pending change until the peer acknowledges it.
+            if (try std.sys.Fs.write_atomic(std.path.join(o.desk, "voice-route"), if muted { "peer-muted" } else { "peer" })) is .Err(_) {
+                fail Failed { why: "could not confirm the microphone state to the terminal" }
+            }
+        }
         while ws.ready()? { let m = ws.read(std.sys.Clock.wall().ns + 10_000_000_000)?; o.live_event(mut ws, m)? }
         let busy = !o.call.is_empty()
         o.live_done(mut ws)?

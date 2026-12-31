@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 
-import { lab } from "./chat-bench.mjs";
+import { lab, typing } from "./chat-bench.mjs";
 
 const PROMPT = "› ";
 const set = (l, more) => {
@@ -172,4 +172,95 @@ test("with Vim mode the answer to a question is typed with Vim keys, also beside
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(JSON.stringify(l.asked[1].body.messages), /teal/);
   assert.doesNotMatch(JSON.stringify(l.asked[1].body.messages), /xteal/);
+});
+
+test("Blood Chat predictions default to four choices and Tab cycles without sending", async (t) => {
+  const choices = ["run tests", "inspect logs", "show changes", "open docs"];
+  const l = await lab(t, [
+    { say: "Ready." },
+    { say: [choices[0], ...choices, "ignore this fifth option"].join("\n") },
+  ]);
+  const r = await l.type(
+    [
+      [PROMPT, "fix it\r"],
+      [choices[0], "\t"],
+      ...choices.map((choice) => [choice, "\t"]),
+      [choices[0], "\x03", 0.5],
+      ["", "\x03\x04", 0.5],
+    ],
+    { BTERM_CHAT_WINDOW: "1" },
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(l.asked.length, 2);
+  const prediction = l.asked[1].body;
+  assert.equal(prediction.model, l.asked[0].body.model);
+  assert.equal(prediction.tools?.length ?? 0, 0);
+  assert.match(prediction.messages[0].content, /up to 4, the likeliest first/);
+  assert.ok(prediction.messages.some((m) => m.role === "assistant" && m.content === "Ready."));
+});
+
+test("Blood Chat honors a single prediction preference", async (t) => {
+  const l = await lab(t, [{ say: "Ready." }, { say: "run tests" }]);
+  set(l, { composer: { predictionAlternatives: false } });
+  const r = await l.type(
+    [
+      [PROMPT, "fix it\r"],
+      ["run tests", "\x03", 0.5],
+      ["", "\x03\x04", 0.5],
+    ],
+    { BTERM_CHAT_WINDOW: "1" },
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(l.asked[1].body.messages[0].content, /the single likeliest one/);
+});
+
+for (const app of [true, false]) {
+  test(
+    app ? "Blood Chat honors the predictions opt-out" : "standalone predictions stay opt-in",
+    async (t) => {
+      const l = await lab(t, [{ say: "Ready." }]);
+      if (app) set(l, { composer: { predictions: false } });
+      const r = await l.type(
+        [
+          [PROMPT, "fix it\r"],
+          ["Ready.", "\x03", 1],
+          ["", "\x03\x04", 0.5],
+        ],
+        { BTERM_CHAT_WINDOW: app ? "1" : "0" },
+      );
+      assert.equal(r.code, 0, r.err + r.out);
+      assert.equal(l.asked.length, 1);
+    },
+  );
+}
+
+test("Blood Chat TSP shows AI ghost text, accepts Right and cycles Tab over the active conversation", async (t) => {
+  const steps = [1, 2, 3, 4].flatMap((n) => [
+    { say: "done " + n },
+    { say: "test choice " + n + "\ninspect logs" },
+  ]);
+  const l = await lab(t, steps);
+  Object.assign(l.env, {
+    TERM_PROGRAM: "BloodTerminal",
+    BTERM_CHAT_WINDOW: "1",
+    BTERM_OMP_HOME: "1",
+    BTERM_OMP_TSP: "1",
+  });
+  const ui = await typing(t, l, "chat", l.src, "--engine", "local", "--model", "m", "--url", l.url);
+  await ui.see(/"k":"editor"/);
+  for (const n of [1, 2, 3, 4]) {
+    ui.type("task number " + n + "\r");
+    await ui.see(new RegExp('"ghost":"test choice ' + n + '"'));
+  }
+  assert.ok(
+    l.asked[7].body.messages.some((m) => m.role === "user" && m.content.includes("task number 1")),
+  );
+  ui.type("ins");
+  await ui.see(/"ghost":"pect logs"/);
+  ui.type("\x1b[C");
+  await ui.see(/"text":"inspect logs"/);
+  ui.type("\t");
+  await ui.see(/"text":"test choice 4"/);
+  assert.equal(l.asked.length, 8);
+  ui.type("\x15/quit\r");
 });

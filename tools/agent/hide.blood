@@ -12,7 +12,12 @@ pub fn hidden(text: str) -> str needs { std.sys.Env } {
     let out = text.clone()
     for pair in std.sys.Env.vars() {
         let name = std.text.upper(pair.0)
-        let secret = false
+        let secret = name == "BLOOD_KNOWLEDGE_URL"
+        if secret {
+            for part in std.text.split(pair.1, "/") {
+                if part.len() == 32 { out = std.text.replace(out, part, "[hidden: BLOOD_KNOWLEDGE_URL]") }
+            }
+        }
         for w in ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"] { if name.ends_with(w) || name.contains("${w}_") { secret = true } }
         if secret && pair.1.len() >= 12 && !pair.1.starts_with("/") && out.contains(pair.1) { out = std.text.replace(out, pair.1, "[hidden: ${pair.0}]") }
     }

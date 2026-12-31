@@ -9,16 +9,19 @@ test "tool previews pin shell commands, follow shell output and keep file heads"
     let rows: Vec<BtOmpRow> = []
     let folds = BtOmpFolds {}
     bt_event_rows(mut rows, events, 64u64, folds)
-    assert rows.len() == 25 && !rows[0].open
+    assert rows.len() == 19 && !rows[0].open
     assert rows[0].event is .Some(call) && call.state == "running" && call.id == "a" && call.text == "+2"
-    assert rows[1].text == "$$ build" && rows[2].text == "three" && rows[11].text == "twelve"
-    assert rows[12].text == "2 more lines" && rows[12].source == 1
-    assert rows[14].text == "one" && rows[23].text == "ten"
-    assert rows[24].text == "2 more lines" && rows[24].source == 2
+    assert rows[1].text == "$$ build" && rows[3].text == "three" && rows[12].text == "twelve"
+    assert rows[2].text == "2 more lines" && rows[2].source == 1 && rows[2].inline_expand
+    assert rows[3].fade && rows[12].last && rows[12].activity_tip
+    assert rows[13].event is .Some(file) && file.id == "b" && file.text == "+8"
+    assert rows[14].text == "one" && rows[17].text == "four" && rows[17].fade
+    assert rows[18].text == "8 more lines" && rows[18].source == 2
+    assert rows[18].event is .Some(footer) && footer.kind == "tool-footer" && footer.id == "b"
     rows.clear()
     bt_fold_set(mut folds, "a", true)
     bt_event_rows(mut rows, events, 64u64, folds)
-    assert rows.len() == 26 && rows[0].open && !rows[14].open
+    assert rows.len() == 20 && rows[0].open && !rows[14].open
     assert rows[2].text == "one" && rows[13].text == "twelve"
     bt_fold_set(mut folds, "b", true)
     rows.clear()

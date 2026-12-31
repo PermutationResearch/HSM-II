@@ -1,0 +1,79 @@
+namespace jobs
+
+@derive(std.Json)
+struct Submission { queue: str, payload: str }
+@derive(std.Json, sql.Row)
+struct Job { id: str, queue: str, payload: str, state: str }
+@derive(std.Json)
+struct Value { value: str }
+@derive(std.Json, sql.Row)
+struct Entry { id: str, value: str }
+
+enum Action { Put(Submission), Get, Claim, Complete, SetValue(Value), GetValue }
+enum Outcome { Created(Job), Found(Job), Item(Entry), Missing, Conflict, Invalid, Unavailable }
+
+fn schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY NOT NULL, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);")?
+    let _ = sql.query_opt<Job>("SELECT id,queue,payload,state FROM jobs LIMIT 1", [])?
+    let _ = sql.query_opt<Entry>("SELECT id,value FROM entries LIMIT 1", [])?
+}
+
+struct Statements {
+    find_job: sql.Stmt,
+    find_entry: sql.Stmt,
+    put_entry: sql.Stmt,
+    create_job: sql.Stmt,
+    transition: sql.Stmt,
+    health: sql.Stmt,
+}
+
+fn prepare_statements() -> Statements needs { sql.Db } fails { sql.Error } {
+    Statements {
+        find_job: sql.frag("SELECT id,queue,payload,state FROM jobs WHERE id=?").prepare()?,
+        find_entry: sql.frag("SELECT id,value FROM entries WHERE id=?").prepare()?,
+        put_entry: sql.frag("INSERT INTO entries(id,value) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value").prepare()?,
+        create_job: sql.frag("INSERT INTO jobs(id,queue,payload,state) VALUES(?,?,?,'queued') ON CONFLICT(id) DO NOTHING").prepare()?,
+        transition: sql.frag("UPDATE jobs SET state=? WHERE id=? AND state=? RETURNING id,queue,payload,state").prepare()?,
+        health: sql.frag("SELECT EXISTS(SELECT 1 FROM jobs) + EXISTS(SELECT 1 FROM entries)").prepare()?,
+    }
+}
+
+fn get(st: Statements, id: str) -> Option<Job> needs { sql.Db } fails { sql.Error } {
+    st.find_job.query_opt<Job>([sql.text(id)])?
+}
+
+// The database arbitrates concurrent claims. A failed condition never changes a row.
+fn apply(st: Statements, id: str, action: Action) -> Outcome needs { sql.Db } fails { sql.Error } {
+    if id.is_empty() || id.len() > 64 { return .Invalid }
+    if action is .GetValue {
+        if st.find_entry.query_opt<Entry>([sql.text(id)])? is .Some(item) {
+            return .Item(item)
+        }
+        return .Missing
+    }
+    if action is .SetValue(input) {
+        if input.value.is_empty() || input.value.len() > 4096 { return .Invalid }
+        let _ = st.put_entry.exec([sql.text(id),sql.text(input.value)])?
+        return .Item(Entry { id: id.clone(), value: input.value.clone() })
+    }
+    if action is .Put(input) {
+        if input.queue.is_empty() || input.queue.len() > 64 ||
+            input.payload.is_empty() || input.payload.len() > 4096 { return .Invalid }
+        let changed = st.create_job.exec([sql.text(id),sql.text(input.queue),sql.text(input.payload)])?
+        if changed == 1 {
+            return .Created(Job { id: id.clone(), queue: input.queue.clone(), payload: input.payload.clone(), state: "queued" })
+        }
+        let .Some(job) = get(st, id)? else { return .Unavailable }
+        if job.queue != input.queue || job.payload != input.payload { return .Conflict }
+        return .Found(job)
+    }
+    if action is .Get {
+        let .Some(job) = get(st, id)? else { return .Missing }
+        return .Found(job)
+    }
+    let prior = if action is .Claim { "queued" } else { "running" }
+    let target = if action is .Claim { "running" } else { "done" }
+    if st.transition.returning_opt<Job>([sql.text(target),sql.text(id),sql.text(prior)])? is .Some(job) { return .Found(job) }
+    if get(st, id)? is .Some(_) { return .Conflict }
+    .Missing
+}

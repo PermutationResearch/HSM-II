@@ -1,0 +1,90 @@
+namespace agent
+
+priv fn rank_slash_fixture(mut line: Line) {
+    line.text = "/"
+    line.at = 1
+    let rows = command_choices("/", ["/model ", "/login ", "/help "], 6)
+    line.rank_choices(mut rows, false)
+    line.home_menu = rows
+}
+
+test "completion ranking learns only validated row picks and fills promoted commands without sending" {
+    let line = Line { home: true }
+    line.completion_project("/project/a")
+    rank_slash_fixture(mut line)
+    assert line.home_menu[0] == "/model " && !line.promoted
+    assert line.take(std.bytes.of_str("\x1b[B\x1b[99;9~")) == .Nothing
+    assert line.completions.picks.is_empty() && line.home_index == 1
+    assert line.take([9]) == .Nothing && line.text == "/login "
+    rank_slash_fixture(mut line)
+    assert !line.promoted && line.home_menu[0] == "/model "
+    assert line.take(std.bytes.of_str("\x1b[99;1~")) == .Nothing
+    assert line.completions.picks.len() == 2 && line.text == "/login "
+    line.completion_project("/project/a")
+    rank_slash_fixture(mut line)
+    assert line.promoted && line.home_menu == ["/login ", "/model ", "/help "]
+    assert line.take([13]) == .Nothing && line.text == "/login "
+    assert line.home_menu.is_empty() && line.completions.picks.len() == 3
+    assert line.take([13]) == .Send
+    assert line.completions.picks.len() == 3
+}
+
+test "completion ranking preserves fuzzy order on ambiguous feedback and clears on project change" {
+    let line = Line { home: true }
+    line.completion_project("/project/a")
+    for row in ["/help ", "/help ", "/model "] { line.completions.accept(row) }
+    rank_slash_fixture(mut line)
+    assert line.promoted && line.home_menu[0] == "/help "
+    line.completions.accept("/login ")
+    rank_slash_fixture(mut line)
+    assert !line.promoted && line.home_menu == ["/model ", "/login ", "/help "]
+    line.completion_project("/project/b")
+    assert line.home_menu.is_empty() && line.completions.picks.is_empty()
+    rank_slash_fixture(mut line)
+    assert !line.promoted && line.home_menu[0] == "/model "
+}
+
+test "completion ranking keeps file references scoped to visible candidates and respects an exact match" {
+    let line = Line { home: true, text: "read @sr", at: 8 }
+    line.completion_project("/project/a")
+    line.completions.accept("@src/b.txt ")
+    line.completions.accept("@src/b.txt ")
+    let rows: Vec<str> = ["src/a.txt", "src/b.txt"]
+    line.rank_choices(mut rows, true)
+    assert line.promoted && rows[0] == "src/b.txt"
+    line.home_menu = ["@$n " for n in rows]
+    assert line.take([13]) == .Nothing && line.text == "read @src/b.txt "
+    assert !line.completions.picks[0].contains("src")
+    line.text = "read @src/a.txt"
+    line.at = line.text.len()
+    rows = ["src/a.txt", "src/b.txt"]
+    line.rank_choices(mut rows, true)
+    assert !line.promoted && rows[0] == "src/a.txt"
+    rows = ["src/c.txt", "src/d.txt"]
+    line.rank_choices(mut rows, true)
+    assert !line.promoted && rows == ["src/c.txt", "src/d.txt"]
+}
+
+test "completion ranking excludes pasted material, hidden files, credentials and raw commands" {
+    let line = Line { home: true }
+    line.completion_project("/project/a")
+    rank_slash_fixture(mut line)
+    assert line.take(std.bytes.of_str("\x1b[200~\x1b[99;1~typed\x1b[201~")) == .Nothing
+    assert line.home_menu.is_empty() && line.completions.picks.is_empty()
+    for row in ["a draft ", "/login argument ", "/ext ", "@.env ", "@.git/config ", "@src/../a ", "@secret.txt ", "@id_rsa ", "@/outside ", "@x;echo ", "@x\nnext ", "@path with spaces "] {
+        line.completions.accept(row)
+    }
+    assert line.completions.picks.is_empty()
+    line.completion_project("")
+    line.completions.accept("/login ")
+    assert line.completions.picks.is_empty()
+}
+
+test "completion ranking ages out old choices in a bounded window" {
+    let line = Line { home: true }
+    line.completion_project("/project/a")
+    line.completions.accept("/login ")
+    for _ in 0u64..64u64 { line.completions.accept("/help ") }
+    assert line.completions.picks.len() == 64
+    for id in line.completions.picks { assert id == completion_id("/help ") }
+}

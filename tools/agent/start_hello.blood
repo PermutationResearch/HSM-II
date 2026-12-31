@@ -112,7 +112,7 @@ priv fn setup_choices(v: View, quick: bool) -> str needs { Machine, std.sys.Stdi
     while true {
         provider = start_asked("Which provider answers you? A number or a name", names[0..names.len()])
         if provider == "skip" || quick && provider.is_empty() {
-            v.say("Run `agent setup` later or use /model PROVIDER/NAME in chat.\n")?
+            v.say("Run `code-agent setup` later or use /model PROVIDER/NAME in chat.\n")?
             return ""
         }
         if provider.is_empty() { break }
@@ -143,7 +143,7 @@ priv fn setup_choices(v: View, quick: bool) -> str needs { Machine, std.sys.Stdi
     } else if provider == "ollama" {
         v.say("Use a name from `ollama list` on this machine.\n")?
     } else {
-        v.say("No models listed in settings. Run `agent models ${plain(provider)}` after signing in.\n")?
+        v.say("No models listed in settings. Run `code-agent models ${plain(provider)}` after signing in.\n")?
     }
     v.say("${DIM}Enter skips this step. Use /model PROVIDER/NAME later.$OFF\n")?
     let model = start_asked("Which model? Its name, as the provider calls it", models[0..models.len()])
@@ -161,6 +161,6 @@ priv fn setup_choices(v: View, quick: bool) -> str needs { Machine, std.sys.Stdi
     let behind = std.sys.Env.var("COLORFGBG") ?? ""
     let key: str = if behind.ends_with(";15") || behind.ends_with(";7") { "theme.light" } else { "theme.dark" }
     start_picked(v, key, "Which colours?", THEMES[0..THEMES.len()])?
-    v.say("${DIM}`agent config` shows every setting.$OFF\n")?
+    v.say("${DIM}`code-agent config` shows every setting.$OFF\n")?
     ""
 }

@@ -61,7 +61,7 @@ priv fn Site.post(mut x: Site, body: str, seconds: u64) -> str needs { Machine }
         }
     }
     let rest = text[head + 4..text.len()].clone()
-    if code == "401" { fail Failed { why: "MCP server ${x.name} wants you to sign in: agent mcp login ${x.name}" } }
+    if code == "401" { fail Failed { why: "MCP server ${x.name} wants you to sign in: code-agent mcp login ${x.name}" } }
     if !code.starts_with("2") { fail Failed { why: "MCP server ${x.name} answered $code: ${clip(std.text.trim(rest), 400)}" } }
     rest
 }

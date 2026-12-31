@@ -7,7 +7,7 @@ namespace look
 /// `show`, `source`, `add`, `del` and `set` answer once. `kernel` stays, and runs
 /// a cell for each line it reads.
 priv const NOTEBOOK: str = r##"
-import sys, os, io, ast, json, contextlib, traceback, base64, re, tempfile
+import sys, os, io, ast, json, contextlib, traceback, base64, re, tempfile, time
 
 def load(path):
     if not os.path.exists(path):
@@ -30,13 +30,16 @@ def cell(kind, source=""):
 def dump(nb):
     return json.dumps(nb, indent=1, ensure_ascii=False) + "\n"
 
-def show(nb):
+def show(nb, numbered=False):
     for i, c in enumerate(nb["cells"]):
         n = c.get("execution_count")
         head = "In [%s]" % (" " if n is None else n) if c["cell_type"] == "code" else c["cell_type"]
+        elapsed = c.get("metadata", {}).get("blood_elapsed_ms")
+        if isinstance(elapsed, int):
+            head += " · %d ms" % elapsed
         print(i, "head", head, sep="\t")
-        for line in text(c["source"]).split("\n"):
-            print(i, "source", line, sep="\t")
+        for row, line in enumerate(text(c["source"]).split("\n"), 1):
+            print(i, "source", ("%4d  " % row if numbered else "") + line, sep="\t")
         for o in c.get("outputs", []):
             kind = o.get("output_type")
             if kind == "stream":
@@ -45,7 +48,9 @@ def show(nb):
                 out, tone = "%s: %s" % (o.get("ename"), o.get("evalue")), "err"
             else:
                 data = o.get("data", {})
-                if "image/png" in data:
+                if "image/svg+xml" in data and "image/png" not in data:
+                    out, tone = "[SVG figure in notebook]", "out"
+                elif "image/png" in data:
                     at = os.path.join(tempfile.gettempdir(), "look-cell-%d-%d.png" % (os.getpid(), i))
                     with open(at, "wb") as f:
                         f.write(base64.b64decode(text(data["image/png"])))
@@ -111,7 +116,7 @@ def kernel():
     running, count = None, 0
     for line in asks:
         try:
-            path, at = json.loads(line)
+            path, at, stop_on_error, timing = json.loads(line)
             nb = load(path)
             if running is None:
                 name = nb.get("metadata", {}).get("kernelspec", {}).get("name", "python3")
@@ -121,16 +126,27 @@ def kernel():
                     if not name.startswith("python"):
                         raise RuntimeError("the " + name + " kernel needs Jupyter: pip install jupyter_client")
                     running = Plain()
+                if isinstance(running, Jupyter) and name.startswith("python"):
+                    fmt = sys.argv[2] if len(sys.argv) > 2 else "png"
+                    if fmt in ("retina", "svg"):
+                        running.client.execute_interactive(
+                            "%config InlineBackend.figure_formats = {'" + fmt + "'}",
+                            silent=True, store_history=False, allow_stdin=False, output_hook=lambda msg: None)
             for i, c in enumerate(nb["cells"]):
                 if c["cell_type"] != "code" or (at >= 0 and i != at):
                     continue
                 count += 1
+                started = time.monotonic()
                 c["outputs"] = running.run(text(c["source"]))
+                if timing:
+                    c.setdefault("metadata", {})["blood_elapsed_ms"] = round((time.monotonic() - started) * 1000)
+                else:
+                    c.get("metadata", {}).pop("blood_elapsed_ms", None)
                 c["execution_count"] = count
                 for o in c["outputs"]:
                     if "execution_count" in o:
                         o["execution_count"] = count
-                if at < 0 and any(o["output_type"] == "error" for o in c["outputs"]):
+                if at < 0 and stop_on_error and any(o["output_type"] == "error" for o in c["outputs"]):
                     break
             reply = {"nb": dump(nb), "err": ""}
         except Exception as e:
@@ -140,7 +156,7 @@ def kernel():
 def main(op, path, *rest):
     nb = load(path)
     if op == "show":
-        return show(nb)
+        return show(nb, bool(rest) and rest[0] == "lines")
     at = int(rest[0])
     if op == "source":
         return sys.stdout.write(text(nb["cells"][at]["source"]))
@@ -172,13 +188,13 @@ priv struct Ran { nb: str = "", err: str = "" }
 priv fn python(words: [str]) -> str needs { Disk } fails { Failed } {
     let all: Vec<str> = ["-c", NOTEBOOK]
     for w in words { all.push(w.clone()) }
-    said_by("/", std.sys.Env.var("LOOK_PYTHON") ?? "python3", all.view_of(), 0)?
+    said_by("/", notebook_python(look_prefs()), all.view_of(), 0)?
 }
 
 /// The rows of a notebook; each leads to its cell.
 pub fn notebook(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
     let out: Vec<Row> = []
-    for line in std.text.lines(python(["show", path.clone()])?) {
+    for line in std.text.lines(python(["show", path.clone(), if look_prefs().notebook_lines { "lines" } else { "" }])?) {
         let parts = std.text.splitn(line, "\t", 3)
         if parts.len() < 3 { continue }
         let at = std.num.parse_u64(parts[0]) ?? 0
@@ -194,15 +210,16 @@ pub fn notebook(path: str) -> Vec<Row> needs { Disk } fails { Failed } {
 /// and gives the file as it is after.
 priv fn run_cells(mut kernels: Vec<Kernel>, path: str, at: i64) -> str needs { Disk } fails { Failed } {
     if !kernels.is_empty() && kernels[0].path != path { stop_kernel(mut kernels) }
+    let prefs = look_prefs()
     if kernels.is_empty() {
-        let cmd = std.sys.command(std.sys.Env.var("LOOK_PYTHON") ?? "python3")
-        for a in ["-c", NOTEBOOK, "kernel"] { std.sys.arg(mut cmd, a) }
+        let cmd = std.sys.command(notebook_python(prefs))
+        for a in ["-c", NOTEBOOK, "kernel", prefs.notebook_format.clone()] { std.sys.arg(mut cmd, a) }
         std.sys.in_dir(mut cmd, std.path.parent(path) ?? "/")
         let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })
         let .Ok(child) = made else { fail Failed { why: "Python could not be started" } }
         kernels.push(Kernel { path: path.clone(), child, got: std.bytes.Bytes.with_capacity(65536) })
     }
-    let asked = "[${std.json.encode(path.clone())}, $at]\n"
+    let asked = "[${std.json.encode(path.clone())}, $at, ${std.json.encode(prefs.notebook_stop)}, ${std.json.encode(prefs.notebook_timing)}]\n"
     let went = try kernels[0].child.write_all(std.bytes.of_str(asked).view_of())
     if went is .Err(_) { stop_kernel(mut kernels); fail Failed { why: "The kernel has gone; run again to start one" } }
     // A cell may take a while: ten minutes at most.

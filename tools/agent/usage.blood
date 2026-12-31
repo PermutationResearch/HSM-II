@@ -96,6 +96,6 @@ pub fn usage_left(provider: str, json: bool) -> u8 needs { Machine, std.sys.Stdi
             std.sys.Stdio.write_out("${text_at(r, "provider")} ${plain(text_at(l, "label"))}: ${std.text.join(words, ", ")}\n")?
         }
     }
-    if all.is_empty() { std.sys.Stdio.eprintln("no server we have a key for tells what is left; `agent stats` shows what was used") }
+    if all.is_empty() { std.sys.Stdio.eprintln("no server we have a key for tells what is left; `code-agent stats` shows what was used") }
     0
 }

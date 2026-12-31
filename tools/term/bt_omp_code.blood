@@ -15,7 +15,7 @@ priv fn bt_code_finish(mut rows: Vec<BtOmpRow>, header: u64, raw: Vec<str>) {
 const BT_COPY_WIDTH: f32 = 62.0
 
 priv fn bt_code_at(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<str> {
-    let right = (w + bt_omp_chat_width(w)) * 0.5
+    let right = (w + bt_omp_chat_width(w, chat.style)) * 0.5
     if x < right - BT_COPY_WIDTH || x >= right || y >= chat.box.top - 40.0 { return .None }
     if chat.box.count > 0 && y >= chat.box.top - chat.box.count.to_f32() * 32.0 - 18.0 { return .None }
     let (logo, space) = bt_thread_origin(chat)

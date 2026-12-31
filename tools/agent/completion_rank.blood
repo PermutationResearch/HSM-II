@@ -1,0 +1,83 @@
+namespace agent
+
+/// The editor keeps only identifiers for recent explicit menu choices.
+/// Nothing is written to the session, terminal status, or the project.
+struct CompletionMemory {
+    project: str = ""
+    picks: Vec<str> = []
+}
+
+priv fn completion_digest(value: str) -> str {
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(value)))
+}
+
+fn Line.completion_project(mut l: Line, root: str) {
+    let project = if root.is_empty() { "" } else { completion_digest(root) }
+    if project == l.completions.project { return }
+    l.completions = CompletionMemory { project }
+    l.home_menu = []
+    l.home_index = 0
+    l.promoted = false
+}
+
+/// Only built-in verbs without arguments and ordinary relative project
+/// filenames are eligible. Never learn extension commands or free text.
+priv fn completion_id(row: str) -> str {
+    if row.len() < 3 || row.len() > 256 || !row.ends_with(" ") { return "" }
+    if row.starts_with("/") {
+        for i in 0u64..ORDERS.len() {
+            let verb = ORDERS[i].0
+            if row == "$verb " { return "command-$i" }
+        }
+        return ""
+    }
+    if !row.starts_with("@") { return "" }
+    let path = row[1..row.len() - 1].clone()
+    let low = std.text.lower(path)
+    for marker in ["secret", "password", "passwd", "credential", "token", "private", "key", "auth", ".pem", ".p12", ".pfx", "id_rsa", "id_ed25519", "sk-", "ghp-"] {
+        if low.contains(marker) { return "" }
+    }
+    for part in std.text.split(path, "/") {
+        if part.is_empty() || part.starts_with(".") { return "" }
+        for i in 0u64..part.len() {
+            let b = part.byte(i)
+            if !secret_name_byte(b) && b != 46 { return "" }
+        }
+    }
+    completion_digest(path)
+}
+
+fn CompletionMemory.accept(mut r: CompletionMemory, row: str) {
+    if r.project.is_empty() { return }
+    let id = completion_id(row)
+    if id.is_empty() { return }
+    if r.picks.len() == 64 { let _ = try r.picks.remove(0) }
+    r.picks.push(id)
+}
+
+/// Keep the normal fuzzy order for an exact match, a cold start, or
+/// conflicting feedback. Only move a clear winner among visible rows.
+fn Line.rank_choices(mut l: Line, mut rows: Vec<str>, file: bool) {
+    l.promoted = false
+    if rows.len() < 2 || l.completions.picks.len() < 2 { return }
+    let typed = l.word_before()
+    let best: u64 = 0
+    let total: u64 = 0
+    let winner: u64 = 0
+    for i in 0u64..rows.len() {
+        let name = rows[i].clone()
+        let row = if file { "@$name " } else { name }
+        if row == "$typed " { return }
+        let id = completion_id(row)
+        if id.is_empty() { continue }
+        let score: u64 = 0
+        for known in l.completions.picks { if known == id { score += 1 } }
+        total += score
+        if score > best { best = score; winner = i }
+    }
+    if winner == 0 || best < 2 || best * 3 < total * 2 { return }
+    let first = rows[winner].clone()
+    while winner > 0 { rows[winner] = rows[winner - 1].clone(); winner -= 1 }
+    rows[0] = first
+    l.promoted = true
+}

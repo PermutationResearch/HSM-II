@@ -62,7 +62,7 @@ priv fn usage_accounts(provider: str, redact: bool, json: bool) needs { Machine,
         let name: str = if redact { redacted(r.1, every) } else { r.1.clone() }
         out.push(if json { "{\"provider\":${std.json.encode(r.0)},\"identityKey\":${std.json.encode(name)},\"from\":\"${r.2}\"}" } else { "${padded(plain(r.0), 20)} ${plain(name)}  (${r.2})" })
     }
-    std.sys.Stdio.write_out(if json { "[${std.text.join(out, ",")}]\n" } else if out.is_empty() { "there is no account; `agent key add PROVIDER [ACCOUNT]` stores a key\n" } else { "${std.text.join(out, "\n")}\n" })?
+    std.sys.Stdio.write_out(if json { "[${std.text.join(out, ",")}]\n" } else if out.is_empty() { "there is no account; `code-agent key add PROVIDER [ACCOUNT]` stores a key\n" } else { "${std.text.join(out, "\n")}\n" })?
 }
 
 /// `agent usage`, with omp's actions and flags.

@@ -33,12 +33,17 @@ pub struct Repo {
 /// to ours with `show`. `stdin` is a file.
 pub fn call(args: Vec<str>, index: str, stdin: str, show: bool) -> (i32, str, str) needs { Disk } fails { Refused } {
     // A caller inside a hook has these set, and they would point git elsewhere.
-    let start = "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_COMMON_DIR; [ -z \"$$1\" ] || export GIT_INDEX_FILE=\"$$1\"; shift; exec git \"$$@\" <\"$$0\""
-    let cmd = std.sys.command("/bin/sh")
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, start)
-    std.sys.arg(mut cmd, if stdin.is_empty() { "/dev/null" } else { stdin })
-    std.sys.arg(mut cmd, index)
+    let omit: Vec<str> = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_COMMON_DIR"]
+    let env = ["${pair.0}=${pair.1}" for pair in std.sys.Env.vars() if !omit.contains(pair.0)]
+    if !index.is_empty() { env.push("GIT_INDEX_FILE=$index") }
+    // Only a file-backed input needs shell redirection.
+    let cmd = std.sys.command(if stdin.is_empty() { "git" } else { "/bin/sh" })
+    cmd.env = .Some(env)
+    if !stdin.is_empty() {
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, "exec git \"$$@\" <\"$$0\"")
+        std.sys.arg(mut cmd, stdin)
+    }
     for a in args { std.sys.arg(mut cmd, a) }
     cmd.stdout = if show { .Inherit } else { .Capture }
     cmd.stderr = .Capture

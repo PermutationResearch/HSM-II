@@ -1,0 +1,189 @@
+namespace agent
+
+// The chat already knows which terminal launched it. Never take a command,
+// executable or socket override from a tool call.
+pub fn Shop.terminal_attached(s: Shop) -> bool needs { std.sys.Env } {
+    s.answering && !isolated_project() && std.sys.Env.var("TERM_PROGRAM") == .Some("BloodTerminal")
+        && (std.sys.Env.var("HSM_BTERM") ?? "").starts_with("/")
+        && (std.sys.Env.var("TERN_PANE_SOCKET") ?? "").starts_with("/")
+}
+
+priv const DISPLAY_SETTINGS: str = r#"{
+    "chat_style":{"type":"string","enum":["reader","spine","console"]},
+    "fold_work":{"type":"boolean"},
+    "fold_finished_work":{"type":"boolean"},
+    "fold_thinking":{"type":"boolean"},
+    "thought_lines":{"type":"integer","minimum":1,"maximum":5},
+    "context_line":{"type":"boolean"},
+    "keep_composer_open":{"type":"boolean"},
+    "theme":{"type":"string","description":"An installed theme from themes"},
+    "font_size":{"type":"number","minimum":6,"maximum":72},
+    "tabs":{"type":"string","enum":["top","side",""]},
+    "side_hidden":{"type":"boolean"},
+    "pane_headers":{"type":"boolean"},
+    "widget_bar":{"type":"boolean"},
+    "cursor_blink":{"type":"boolean"},
+    "glass":{"type":"boolean"},
+    "side_auto_hide":{"type":"boolean"},
+    "side_numbers":{"type":"boolean"},
+    "smooth_scroll":{"type":"boolean"},
+    "agent_activity":{"type":"boolean"},
+    "tmux_status":{"type":"boolean"},
+    "bell_visual":{"type":"boolean"},
+    "bell_haptic":{"type":"boolean"},
+    "notify_finished":{"type":"boolean"},
+    "notify_attention":{"type":"boolean"},
+    "dock_badge":{"type":"boolean"},
+    "sound_in_front":{"type":"boolean"},
+    "bring_waiting":{"type":"boolean"},
+    "focus_follows_mouse":{"type":"boolean"},
+    "command_blocks":{"type":"boolean"},
+    "command_lenses":{"type":"boolean"},
+    "line_height":{"type":"number","minimum":0.8,"maximum":2.5},
+    "cell_width":{"type":"number","minimum":0.7,"maximum":1.8},
+    "padding_x":{"type":"number","minimum":0,"maximum":64},
+    "padding_y":{"type":"number","minimum":0,"maximum":64},
+    "pane_gap":{"type":"number","minimum":0,"maximum":32},
+    "background_opacity":{"type":"number","minimum":0.1,"maximum":1},
+    "unfocused_split_opacity":{"type":"number","minimum":0.1,"maximum":1},
+    "scroll_speed":{"type":"integer","minimum":1,"maximum":10},
+    "interface_layout":{"type":"string","enum":["rail","float","tiles","studio","dock"]},
+    "scrollbar":{"type":"string","enum":["auto","always","never"]}
+}"#
+
+priv fn display_schema() -> str {
+    "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"patch\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":$DISPLAY_SETTINGS}}}"
+}
+
+pub fn terminal_offer() -> str {
+    "${live_offer()},{\"name\":\"terminal_settings\",\"description\":\"Inspect or customize the running Blood Chat / Blood Terminal display. Call with {} for live values and installed themes. Only when the user requests a persistent change, pass patch with the desired fields. Applies immediately across this terminal profile and returns verified values and an undo patch.\",\"inputSchema\":${display_schema()}}"
+}
+
+fn display_ctl(words: [str]) -> str needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(std.sys.Env.var("HSM_BTERM") ?? "")
+    let socket = std.sys.Env.var("TERN_PANE_SOCKET") ?? ""
+    cmd.env = .Some(["HSM_TERM_SOCKET=$socket", "HOME=${std.sys.Env.var("HOME") ?? ""}", "PATH=/usr/bin:/bin"])
+    std.sys.arg(mut cmd, "ctl")
+    for word in words { std.sys.arg(mut cmd, word) }
+    let ran = hear_all(cmd, if words[0] == "lua" || words[0] == "canvas" { 25 } else { 5 }) ?? fail Failed { why: "Cannot reach the running Blood Terminal" }
+    if ran.code != 0 { fail Failed { why: "Blood Terminal: ${clip(std.text.trim("${ran.note}\n${ran.text}"), 400)}" } }
+    ran.text
+}
+
+/// The terminal prints its effective settings as TOML. Read only the display
+/// scalars above, never other settings such as shell commands or paths.
+priv fn display_values(fields: std.json.Value) -> std.json.Value needs { Machine } fails { Failed } {
+    let out: Vec<str> = []
+    for line in std.text.lines(display_ctl(["settings"])?) {
+        let at = place(line, " = ", 0) ?? continue
+        let key = line[0..at].clone()
+        if fields.get_view(key) is .None { continue }
+        let value = std.json.Value.parse(line[at + 3..line.len()]) ?? continue
+        out.push("${std.json.encode(key)}:${value.encode()}")
+    }
+    if out.is_empty() { fail Failed { why: "No supported display settings reported by Blood Terminal" } }
+    std.json.Value.parse("{${std.text.join(out, ",")}}") ?? fail Failed { why: "Cannot read the terminal settings" }
+}
+
+priv fn display_equal(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.as_f64() is .Some(n) { return b.as_f64() == .Some(n) }
+    a.encode() == b.encode()
+}
+
+pub fn Shop.terminal_settings(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    if !s.terminal_attached() { fail Failed { why: "This needs an interactive Blood Terminal chat" } }
+    let args = std.json.Value.parse(input) ?? fail Failed { why: "Expected a JSON object" }
+    let schema = std.json.Value.parse(display_schema()) ?? fail Failed { why: "Invalid display schema" }
+    if misfit(args, schema, "terminal_settings") is .Some(why) { fail Failed { why } }
+    let patch = dig(args, ["patch"])
+    let keys = names_in(patch)
+    if s.looking && !keys.is_empty() { fail Failed { why: "In plan mode you can only inspect the display" } }
+    let fields = dig(schema, ["properties", "patch", "properties"])
+    let before = display_values(fields)?
+    let themes: Vec<str> = []
+    for line in std.text.lines(display_ctl(["theme", "list"])?) {
+        if !line.is_empty() { themes.push(if line.ends_with(" *") { line[0..line.len() - 2].clone() } else { line.clone() }) }
+    }
+    if keys.is_empty() { return "{\"current\":${before.encode()},\"themes\":${std.json.encode(themes)}}" }
+
+    // Validate the entire request before sending even the first change.
+    let undo: Vec<str> = []
+    let changes: Vec<str> = []
+    for key in keys {
+        let old = before.get(key) ?? fail Failed { why: "This terminal does not report $key" }
+        let new = dig(patch, [key.clone()])
+        if display_equal(old, new) { continue }
+        if key == "theme" && !themes.contains(new.as_str() ?? "") { fail Failed { why: "Unknown theme. Inspect terminal_settings with {} for installed names." } }
+        changes.push(key.clone())
+        undo.push("${std.json.encode(key)}:${old.encode()}")
+    }
+    let restore = "{\"patch\":{${std.text.join(undo, ",")}}}"
+    if !changes.is_empty() {
+        let words: Vec<str> = ["configure"]
+        for key in changes {
+            let v = dig(patch, [key.clone()])
+            let integer = key == "thought_lines" || key == "scroll_speed"
+            let value = if integer { "${(v.as_f64() ?? 0.0).to_u64()}" } else { v.as_str() ?? v.encode() }
+            words.push(key.clone())
+            words.push(value)
+        }
+        if (try display_ctl(words.view_of())) is .Err(e) { fail Failed { why: "Cannot apply display settings. ${e.why}" } }
+    }
+    let after = display_values(fields) ?? fail Failed { why: "Cannot verify the changes. Undo with $restore" }
+    for key in changes {
+        if !display_equal(dig(after, [key.clone()]), dig(patch, [key.clone()])) {
+            fail Failed { why: "$key did not take effect. Undo with $restore" }
+        }
+    }
+    "{\"current\":${after.encode()},\"changed\":${std.json.encode(changes)},\"undo\":$restore}"
+}
+
+priv const LIVE_SCHEMA: str = r#"{"type":"object","properties":{"words":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["words"],"additionalProperties":false}"#
+
+priv fn live_offer() -> str {
+    ",{\"name\":\"terminal_control\",\"description\":\"Control this running Blood Chat window. Use words [\\\"help\\\"] for command syntax or [\\\"settings\\\",\\\"catalog\\\"] for available options. Pass one argument per item, without bterm ctl. Use tsp PANE state input, select input FROM TO, edit input FROM TO TEXT, undo input, redo input or send input TEXT. Manage panes, tabs, blocks, sessions, actions, plugins, key bindings and themes. For other settings use settings get KEY or configure KEY VALUE pairs. Prefer terminal_settings for display edits. Other actions and reading pane contents require confirmation.\",\"inputSchema\":$LIVE_SCHEMA}"
+}
+
+pub fn Shop.terminal_control(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    if !s.terminal_attached() { fail Failed { why: "This needs an interactive Blood Terminal chat" } }
+    let args = std.json.Value.parse(input) ?? fail Failed { why: "Expected a JSON object" }
+    let schema = std.json.Value.parse(LIVE_SCHEMA) ?? fail Failed { why: "Invalid control schema" }
+    if misfit(args, schema, "terminal_control") is .Some(why) { fail Failed { why } }
+    let words: Vec<str> = []
+    for x in parts_of(dig(args, ["words"])) {
+        let word = x.as_str() ?? fail Failed { why: "Expected string arguments" }
+        if word == "--control" || word == "--file" || word.contains("\x00") { fail Failed { why: "Cannot redirect the terminal client" } }
+        words.push(word.clone())
+    }
+    if words.is_empty() { fail Failed { why: "Expected a terminal command" } }
+    let verb = words[0].clone()
+    if verb == "help" { return display_ctl(["--help"])? }
+    if verb == "settings" && words.len() >= 2 && words[1] == "catalog" { return display_ctl(words.view_of())? }
+    if verb == "theme" && words.len() == 2 && (words[1] == "list" || words[1] == "colors") { return display_ctl(words.view_of())? }
+    if s.looking { fail Failed { why: "In plan mode use help, settings catalog or theme list" } }
+    let get_field = verb == "settings" && words.len() == 3 && words[1] == "get"
+    if verb == "settings" && !get_field { fail Failed { why: "Use settings get KEY or settings catalog" } }
+    match verb {
+        "settings" | "plugin" | "process" | "clients" | "agent" | "browser" | "command" | "output" |
+        "ls" | "inspect" | "agents" | "blocks" | "text" | "view" | "capture" | "tsp" | "composing" | "cursor" | "bounds" |
+        "new" | "new-tab" | "new-window" | "new-block" | "split" | "focus" | "select-tab" | "rename-tab" | "rename" |
+        "move" | "move-pane" | "move-tab" | "move-tab-window" | "drop-pane" | "break-pane" | "join-pane" | "send-pane" |
+        "close-pane" | "close-tab" | "close-window" | "reopen" | "park" | "parked" | "unpark" | "session" | "side" | "quick" |
+        "theme" | "set" | "configure" | "bind" | "unbind" | "do" | "press" | "look" | "open" | "compose" | "type" | "send" => {},
+        _ => fail Failed { why: "Unsupported live command: $verb" },
+    }
+    let shown = std.json.encode(words)
+    let answer = Person.ask(Ask { kind: "allow", text: "Allow this terminal command outside the agent sandbox? It may read pane contents, run programs or change your workspace. bterm ctl $shown" }) ?? fail Failed { why: "This command needs your approval" }
+    let word = std.text.lower(std.text.trim(answer))
+    if word != "y" && word != "yes" && word != "a" && word != "always" { fail Failed { why: "Terminal command declined" } }
+    if get_field {
+        let key = words[2].clone()
+        let _ = display_ctl(["settings", "catalog", key.clone()])?
+        for line in std.text.lines(display_ctl(["settings"])?) {
+            if line.starts_with("$key = ") { return line.clone() }
+        }
+        fail Failed { why: "No value reported for $key" }
+    }
+    let output = display_ctl(words.view_of())?
+    if output.is_empty() { "Command accepted" } else { clip(output, 24000) }
+}

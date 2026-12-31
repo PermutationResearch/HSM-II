@@ -84,9 +84,13 @@ pub fn quoted(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
 /// Runs this program again in the background; the window sees what it wrote.
 pub fn later(me: str, words: [str]) needs { Desk } fails { Failed } {
     let cmd = std.sys.command("/bin/sh")
-    for a in ["-c", "\"$$0\" \"$$@\" >/dev/null 2>&1 &", me.clone()] { std.sys.arg(mut cmd, a) }
+    // What runs in the background can no longer say that it is not there.
+    for a in ["-c", "command -v \"$$0\" >/dev/null || exit 127; \"$$0\" \"$$@\" >/dev/null 2>&1 &", me.clone()] { std.sys.arg(mut cmd, a) }
     for w in words { std.sys.arg(mut cmd, w) }
-    try { let _ = std.sys.Process.run(cmd)? } catch { _ => fail Failed { why: "could not start in the background" } }
+    let went = try std.sys.Process.run_status(cmd)
+    let .Ok(done) = went else { fail Failed { why: "could not start in the background" } }
+    if done.status is .Code { code: 0 } { return }
+    fail Failed { why: "$me is not installed: bash tools/install.sh puts it there" }
 }
 
 /// The agent works on a copy, in a terminal where the person can watch and stop it.

@@ -1,0 +1,18 @@
+namespace agent
+
+/// A routing hint for the OpenAI Chat and Responses adapters. The provider
+/// checks the actual prefix. Always send the full request, including tools.
+priv fn inference_key(m: Mind, c: Choice, messages: [str], tools: str) -> Option<str> {
+    if m.cache_project.is_empty() || m.desk.is_empty() ||
+        !(c.place.tongue is .Chat || c.place.tongue is .Replies) ||
+        c.place.plain || c.cache == "none" || m.how.ask.keep == "none" { return .None }
+    if m.cache_shared && !m.cache_hint.is_empty() { return .Some(m.cache_hint.clone()) }
+    if c.place.name != "openai" { return .None }
+    // Scope a conversation to its active directory and provider. Keep the
+    // changing user, tool-result and assistant suffix out of the routing key.
+    let prefix = if messages.len() > 0 && role_of(messages[0]) == "system" { messages[0].clone() } else { "" }
+    let session = if m.cache_shared { "project-v1" } else { m.desk.clone() }
+    let scope = "${m.cache_project}\0$session\0${c.place.url}\0${tongue_word(c.place.tongue)}\0${c.model}\0${m.account}"
+    let id = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$scope\0$prefix\0$tools")))
+    .Some("blood-${id[0..40]}")
+}

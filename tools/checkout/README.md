@@ -24,10 +24,33 @@ what we use `ovnfs` for.
 
 ## How it works
 
-- **A checkout of a Git folder is a mount.** Nothing is copied when it opens:
+- **`checkout new . --name fix --files-only`** opens a local copy for a short
+  repair. Blood uses its private Git store for diff and atomic apply. The
+  work folder has no usable Git repository, so choose another mode for
+  commits, branches, Git-dependent tools or a jj workspace. This mode copies
+  the files to disk and cannot be combined with `--lazy`, `--backend`,
+  `--rev`, `--from` or `--base`.
+
+- **Small local Git projects on macOS open as Git-enabled copies** when the
+  index is at most 128 KiB, no standard package folder is present and Git
+  reports no ignored paths other than credentials. Both modes keep an
+  independent index, branch history, commits and the source remote.
+  Use `--lazy` or `open: mount` for live access to borrowed files.
+- **Larger Git folders use a mount.** Nothing is copied when it opens:
   the files are read from Git, and package folders from the folder itself, when
   first used. What is written goes to a private folder. A small server of ours
   runs for this; see "Mounted checkouts".
+  On a repeat open, Blood checks the tracked path list, directory
+  modification times and top-level names before reusing a scan that found
+  no untracked or ignored files. Git refreshes the private index every time.
+  A change to the resulting tree or its rules invalidates the cached file
+  decisions. Only the most recent scan, plan and immutable tree listing
+  are kept in the checkout state directory.
+  For a local read Blood can reuse source bytes if they match the Git blob
+  ID. After a source edit the mount reads the original blob from Git.
+  Inside Blood Agent, if the network policy prevents the server binding a
+  local port, ordinary `new` goes directly to a Git-enabled copy. An explicit
+  `--lazy` still requires a mount.
 - **`--copy` copies instead**, with macOS `clonefile`, so a copy uses new space
   only for what is changed in it. It needs no server and no mount. The folder
   and the checkouts must be on one APFS disk. On Linux the files are copied, so
@@ -71,12 +94,13 @@ what we use `ovnfs` for.
   agent confined to its checkout cannot change where `apply` writes, or have
   its own Git settings run.
 - **`apply` is a three-way merge** against the folder as it is at that moment.
-  As `ovnfs apply` does, it writes every path that merges and puts conflict
-  markers into the text files of the folder that both sides changed; those wait
-  until the markers are gone. What cannot carry markers is left as it is until
-  `--force`. It exits 1 if anything is left. With `--atomic`, or `apply: atomic`
-  in the settings, nothing is written to the folder unless all of it merges, and
-  the markers go in the checkout, to be resolved there before `apply` runs again.
+  By default a conflict leaves every source file alone and exits 1. Resolve
+  text markers in the checkout, then run `apply` again. For binary conflicts
+  inspect both versions before using `--force` to take the checkout version.
+  Use `checkout config set apply merge` to allow partial application and
+  text markers in the source as in `ovnfs apply`. The `--atomic` flag overrides
+  that setting. Resolve any existing source markers there before switching.
+  This protects against merge conflicts. It cannot roll back a disk failure.
   Applies of two checkouts of a folder take turns.
 - `apply` needs Git 2.50 or newer. Older versions follow renames in this merge
   and cannot be told not to.
@@ -407,7 +431,8 @@ The server keeps in memory what it read from Git, at most 256M: `--memory`,
   one made beside it (in the source, for a file borrowed from there, or through
   a second `mount` of the same checkout) is seen within 5 seconds; in a plain
   folder mounted with `mount`, within 1 second.
-- `new` mounts a Git folder unless told to copy: by `--copy`, by a line
+- Outside the small-project default, `new` mounts a Git folder unless
+  told to copy by `--copy`, by a line
   `open: copy` in the project's `.checkout-rules`, or by the same line in
   `~/.config/checkouts/settings` (the project's line wins; `--lazy` mounts
   whatever they say).

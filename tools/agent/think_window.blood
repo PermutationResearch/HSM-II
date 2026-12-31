@@ -30,7 +30,9 @@ pub fn Mind.new_window(m: Mind, mut messages: Vec<str>, mut v: View) -> bool nee
     let request: str = ""
     for k in 1..cut {
         if !messages[k].starts_with("{\"role\":\"user\"") { continue }
-        let said = text_at(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, "content")
+        let said = words_of(dig(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, ["content"]))
+        // A picture without words is no request.
+        if said.is_empty() { continue }
         if !said.starts_with(NEW_WINDOW) { request = said } else if place(said, "\n\n[The latest request:]\n", 0) is .Some(at) { request = said[at + 25..said.len()].clone() }
     }
     let notes = std.text.trim(file_text(std.path.join(m.desk, "notes.md")) ?? "")

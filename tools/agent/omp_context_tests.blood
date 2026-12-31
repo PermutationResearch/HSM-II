@@ -1,0 +1,107 @@
+namespace agent
+
+test "omp context fields distinguish absent usage from explicit zero and ignore non-token fields" {
+    let usage = std.json.Value.parse("{\"input\":510,\"output\":9,\"cacheRead\":0,\"cacheWrite\":12,\"totalTokens\":531,\"cost\":{\"input\":22}}") ?? std.json.Value.Null
+    assert omp_usage_fields(usage) == "input=510\toutput=9\tcacheRead=0\tcacheWrite=12"
+    let partial = std.json.Value.parse("{\"input\":9,\"output\":\"missing\",\"cacheRead\":-1}") ?? std.json.Value.Null
+    assert omp_usage_fields(partial) == "input=9"
+    assert omp_usage_fields(.Null).is_empty()
+}
+
+test "omp context counts occupied tokens separately from provider orchestration" {
+    let explicit = std.json.Value.parse(r#"{"contextTokens":800,"totalTokens":1200,"orchestration":{"input":80}}"#) ?? std.json.Value.Null
+    assert omp_occupied(explicit) == 800
+    assert omp_usage_fields(explicit) == "orchestration=80\tbillable=1200"
+    let computed = std.json.Value.parse(r#"{"totalTokens":1000,"orchestration":{"input":100,"output":75,"cacheRead":25,"cacheWrite":500}}"#) ?? std.json.Value.Null
+    assert omp_occupied(computed) == 800
+    let partial = std.json.Value.parse(r#"{"input":45,"cacheRead":5,"output":25,"cacheWrite":10}"#) ?? std.json.Value.Null
+    assert omp_occupied(partial) == 85
+    assert omp_usage_label(omp_occupied(partial), 1000) == "\ncontext_pct\t9%"
+    assert omp_occupied(std.json.Value.parse(r#"{"input":7,"orchestration":{"input":50}}"#) ?? std.json.Value.Null) == 0
+    let thought = std.json.Value.parse(r#"{"input":100,"output":50,"reasoningTokens":30}"#) ?? std.json.Value.Null
+    assert omp_occupied(thought) == 150
+    assert omp_usage_fields(thought) == "input=100\toutput=50\treasoningTokens=30"
+}
+
+test "terminal live actions keep plain typing and bracketed paste in the draft" {
+    let line = Line { home: true }
+    live_panel_keys(mut line)
+    assert line.take(std.bytes.of_str("I O M ")) == .Nothing
+    assert line.take(std.bytes.of_str("\x1b[200~\x1b[92;2~hello\x1b[201~")) == .Nothing
+    assert line.text == "I O M hello" && line.order.is_empty()
+    assert line.take(std.bytes.of_str("\x1b[92;")) == .Nothing
+    assert line.take(std.bytes.of_str("1~more")) == .Order && line.order == "omp-live:1"
+    assert line.text == "I O M hello"
+    assert line.take([]) == .Nothing && line.text == "I O M hellomore"
+    assert !line.paste_active()
+}
+
+test "terminal live routes page exact devices without leaking other rows" {
+    let panel = LivePanel { menu: "Speaker", labels: ["a","b","c","d","e","f"], start: 0 }
+    let card = panel.visible("voice", "peer", true)
+    assert card.muted && card.rows.len() == 5 && card.more && !card.previous
+    assert panel.index(8) == .Some(0) && panel.index(12) == .Some(4)
+    panel.start = 5
+    let next = panel.visible("voice", "peer", false)
+    assert next.rows.len() == 1 && next.rows[0] == "f" && next.previous && !next.more
+    assert panel.index(8) == .Some(5) && panel.index(9) is .None
+    let fallback = panel.visible("voice", "local", false)
+    assert fallback.menu.is_empty() && fallback.rows.is_empty()
+}
+
+test "omp compaction counts committed operations only" {
+    assert omp_compaction_committed(std.json.Value.parse(r#"{"aborted":false,"result":{"tokensBefore":3050}}"#) ?? std.json.Value.Null)
+    for raw in [r#"{"aborted":true,"result":{}}"#, r#"{"aborted":false,"skipped":true,"result":{}}"#, r#"{"aborted":false}"#] {
+        assert !omp_compaction_committed(std.json.Value.parse(raw) ?? std.json.Value.Null)
+    }
+}
+
+test "terminal live audio preferences reach only the five voice settings" {
+    let base = Settings { own: .Null, profile: .Null, project: .Null }
+    let set = terminal_live_settings(base, "{\"inputDevice\":\"Desk mic\",\"outputDevice\":\"Studio speakers\",\"echoCancellation\":false,\"noiseSuppression\":true,\"autoGain\":true,\"endpoint\":\"discard\",\"record\":\"discard\"}")
+    assert set.word("", "voice", "input", "") == "Desk mic"
+    assert set.word("", "live", "outputDevice", "") == "Studio speakers"
+    assert !set.on_or("live", "echoCancellation", true)
+    assert set.yes("live", "noiseSuppression") && set.yes("live", "autoGain")
+    assert set.value("live", "endpoint") is .None && set.value("voice", "record") is .None
+    assert base.value("voice", "input") is .None
+    let kept = terminal_live_settings(set, "{\"autoGain\":\"false\",\"inputDevice\":\"\"}")
+    assert kept.yes("live", "autoGain") && kept.word("", "voice", "input", "") == "Desk mic"
+}
+
+test "terminal live device fallback preserves command routes and processing flags" {
+    let base = Settings { own: .Null, profile: .Null, project: .Null }
+    let prefs = r#"{"inputDevice":"USB mic","outputDevice":"Monitor","echoCancellation":false,"autoGain":true}"#
+    let peer = terminal_live_settings(base, prefs)
+    assert live_prefers_peer(peer)
+    assert !live_prefers_peer(peer.held("voice", "record", "fixture"))
+    assert !live_prefers_peer(peer.held("voice", "play", "fixture"))
+    let commands = terminal_live_settings(base.held("voice", "input", "default"), prefs, false)
+    assert commands.word("", "voice", "input", "") == "default"
+    assert commands.value("live", "outputDevice") is .None
+    assert commands.yes("live", "autoGain") && !live_prefers_peer(commands)
+}
+
+test "omp turn usage sums completed requests and keeps final context separate" {
+    let turn = Turn { said: "", talk: "omp", cost: 0.000123 }
+    turn.add_omp_usage(.Null)
+    assert !turn.metered
+    turn.add_omp_usage(std.json.Value.parse(r#"{"input":20,"output":7,"cacheRead":10,"cacheWrite":2,"reasoningTokens":6,"premiumRequests":0.5}"#) ?? std.json.Value.Null)
+    turn.add_omp_usage(std.json.Value.parse(r#"{"input":3,"output":11,"cacheRead":30,"contextTokens":41}"#) ?? std.json.Value.Null)
+    assert turn.metered && turn.occupied == 41 && turn.usage.cache_creation_tokens == 2
+    assert turn.usage.premiumRequests == 0.5
+    let note = turn.omp_usage_note()
+    let set = Settings { own: .Null, profile: .Null, project: .Null }
+    assert usage_line(set, "2s", note) == "2s · 65 tokens in (40 cached), 18 out, $$0.000123"
+    set.own = std.json.Value.parse(r#"{"display":{"usage":{"items":["turn.cost","turn.time"]}}}"#) ?? std.json.Value.Null
+    assert usage_line(set, "2s", note) == "$$0.000123 · 2s"
+    set.own = std.json.Value.parse(r#"{"display":{"usage":{"enabled":false}}}"#) ?? std.json.Value.Null
+    assert usage_line(set, "2s", note).is_empty()
+}
+
+test "a native reply keeps indentation supplied in its first piece" {
+    let v = View { screen: true }
+    assert v.skip_leading_piece("  ")
+    v.local_dock = true
+    assert v.skip_leading_piece("") && !v.skip_leading_piece("  ") && !v.skip_leading_piece("\t")
+}

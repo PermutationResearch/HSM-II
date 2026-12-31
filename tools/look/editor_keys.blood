@@ -1,0 +1,267 @@
+namespace look
+
+/// Names, labels and terminal encodings for the editor, shared by its input
+/// loop and Blood Terminal’s key recorder. Empty defaults are opt-in.
+pub fn editor_actions() -> Vec<(str, str, str)> {
+    [
+        ("save", "Save", "ctrl+s"),
+        ("save_as", "Save as…", "alt+w"),
+        ("editor.undo", "Undo", "ctrl+z"),
+        ("editor.redo", "Redo", "ctrl+y"),
+        ("editor.add_next_occurrence", "Add next occurrence", "ctrl+d"),
+        ("editor.add_caret_above", "Add caret above", "alt+k"),
+        ("editor.add_caret_below", "Add caret below", "alt+j"),
+        ("editor.toggle_fold", "Toggle fold", "ctrl+t"),
+        ("editor.toggle_comment", "Toggle comment", "alt+c ctrl+/"),
+        ("editor.find", "Find", "ctrl+f"),
+        ("editor.go_to_line", "Go to line", "ctrl+g"),
+        ("editor.toggle_wrap", "Toggle wrap", "alt+z"),
+        ("editor.next_change", "Next change", "alt+f5"),
+        ("editor.previous_change", "Previous change", "alt+shift+f5"),
+        ("toggle_source", "Toggle Markdown source", "alt+m"),
+        ("reopen_with_encoding", "Reopen with encoding…", "alt+e"),
+        ("line_endings", "Convert line endings…", "alt+l"),
+        ("navigate_back", "Navigate back", "alt+b"),
+        ("lsp_go_to_definition", "Go to Definition", "alt+d f12"),
+        ("lsp_go_to_type_definition", "Go to Type Definition", "alt+t"),
+        ("lsp_find_references", "Find References", "alt+f"),
+        ("lsp_rename_symbol", "Rename Symbol", "alt+r f2"),
+        ("lsp_code_actions", "Code Actions", "alt+a"),
+        ("lsp_trigger_completion", "Trigger Autocomplete", "ctrl+n ctrl+space"),
+        ("editor.newline_above", "Newline above", ""),
+        ("editor.newline_below", "Newline below", ""),
+        ("editor.duplicate_lines_up", "Duplicate lines up", ""),
+        ("editor.duplicate_lines_down", "Duplicate lines down", ""),
+        ("editor.move_lines_up", "Move lines up", ""),
+        ("editor.move_lines_down", "Move lines down", ""),
+        ("editor.join_lines", "Join lines", ""),
+        ("editor.delete_to_line_end", "Delete to line end", ""),
+        ("editor.outdent", "Outdent", ""),
+        ("editor.fold", "Fold", ""),
+        ("editor.unfold", "Unfold", ""),
+        ("editor.fold_all", "Fold all", ""),
+        ("editor.unfold_all", "Unfold all", ""),
+        ("cycle_line_number_mode", "Cycle Line Number Mode", ""),
+    ]
+}
+
+/// Ctrl-C and Ctrl-Q always exit. Ctrl-H/I/J/M are indistinguishable from
+/// ordinary editing keys. Alt-S and Alt-V already control auto-save and revert.
+pub fn editor_key_allowed(key: str) -> bool {
+    if key == "f2" || key == "f12" || key == "alt+f5" || key == "alt+shift+f5" || key == "ctrl+space" || key == "ctrl+/" { return true }
+    if key.starts_with("ctrl+") && key.len() == 6 {
+        let b = key.byte(5)
+        return b >= 97 && b <= 122 && b != 99 && b != 104 && b != 105 && b != 106 && b != 109 && b != 113
+    }
+    key.starts_with("alt+") && key.len() == 5 && key.byte(4) >= 97 && key.byte(4) <= 122 && key != "alt+s" && key != "alt+v"
+}
+
+pub fn editor_update_keys(previous: [str], binding: str) -> Result<Vec<str>, str> {
+    let split = std.text.find(binding, "=") ?? return .Err("Missing editor action")
+    let key = binding[0..split].clone()
+    let name = binding[split + 1..binding.len()].clone()
+    if !editor_key_allowed(key) { return .Err("Invalid editor key") }
+    let known = name == "unbind"
+    for (action, _, _) in editor_actions() { if name == action { known = true } }
+    if !known { return .Err("Unknown editor action") }
+    let out: Vec<str> = []
+    for item in previous { if !item.starts_with("$key=") { out.push(item.clone()) } }
+    out.push(binding.clone())
+    .Ok(out)
+}
+
+pub fn editor_bindings(changes: [str]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (action, _, defaults) in editor_actions() {
+        for key in std.text.split_whitespace(defaults) { out.push((key.clone(), action.clone())) }
+    }
+    for value in changes {
+        let split = std.text.find(value, "=") ?? continue
+        let key = value[0..split].clone()
+        let action = value[split + 1..value.len()].clone()
+        if !editor_key_allowed(key) { continue }
+        let known = action == "unbind"
+        for (name, _, _) in editor_actions() { if action == name { known = true } }
+        if !known { continue }
+        for i in 0u64..out.len() {
+            if out[i].0 == key { let _ = out.try_remove(i); break }
+        }
+        if action != "unbind" { out.push((key, action)) }
+    }
+    out
+}
+
+priv fn editor_key_word(key: Press) -> str {
+    match key {
+        .Ctrl(0) => "ctrl+space",
+        .Ctrl(31) => "ctrl+/",
+        .Ctrl(b) if b >= 1 && b <= 26 => {
+            let result = "ctrl+"
+            std.text.push_scalar(mut result, b.to_u32() + 96)
+            result
+        },
+        .Alt(c) => "alt+$c",
+        .F2 => "f2",
+        .F12 => "f12",
+        .NextChange => "alt+f5",
+        .PrevChange => "alt+shift+f5",
+        _ => "",
+    }
+}
+
+/// Decode within Look only. A modal prompt must still receive its normal
+/// keys, and a removed binding must not fall through to the old shortcut.
+priv fn editor_key(key: Press, bindings: [(str, str)]) -> Press {
+    let word = editor_key_word(key)
+    if !editor_key_allowed(word) { return key.clone() }
+    for (k, action) in bindings {
+        if k != word { continue }
+        return match action {
+            "save" => .Ctrl(19),
+            "save_as" => .Alt("w"),
+            "editor.undo" => .Ctrl(26),
+            "editor.redo" => .Ctrl(25),
+            "editor.add_next_occurrence" => .Ctrl(4),
+            "editor.add_caret_above" => .Alt("k"),
+            "editor.add_caret_below" => .Alt("j"),
+            "editor.toggle_fold" => .Ctrl(20),
+            "editor.toggle_comment" => .Alt("c"),
+            "editor.find" => .Ctrl(6),
+            "editor.go_to_line" => .Ctrl(7),
+            "editor.toggle_wrap" => .Alt("z"),
+            "editor.next_change" => .NextChange,
+            "editor.previous_change" => .PrevChange,
+            "toggle_source" => .Alt("m"),
+            "reopen_with_encoding" => .Alt("e"),
+            "line_endings" => .Alt("l"),
+            "navigate_back" => .Alt("b"),
+            "lsp_go_to_definition" => .F12,
+            "lsp_go_to_type_definition" => .Alt("t"),
+            "lsp_find_references" => .Alt("f"),
+            "lsp_rename_symbol" => .F2,
+            "lsp_code_actions" => .Alt("a"),
+            "lsp_trigger_completion" => .Ctrl(14),
+            _ => .Command(action.clone()),
+        }
+    }
+    .Other
+}
+
+pub fn Ed.line_action(mut e: Ed, action: str) {
+    let row = e.curs[e.curs.len() - 1].row
+    match action {
+        "cycle_line_number_mode" => {
+            e.line_numbers = match e.line_numbers { "absolute" => "relative", "relative" => "hybrid", "hybrid" => "off", _ => "absolute" }
+            return
+        },
+        "editor.fold" | "editor.unfold" => {
+            if e.folded.contains(row) != (action == "editor.fold") { e.fold() }
+            return
+        },
+        "editor.fold_all" | "editor.unfold_all" => {
+            e.folded.clear()
+            if action == "editor.fold_all" {
+                for i in 0u64..e.lines.len() {
+                    if e.block_end(i) > i + 1 { e.folded.push(i) }
+                }
+                let visible = 0u64
+                for i in e.shown() { if i <= row { visible = i } }
+                if visible != row { e.curs = [Cur { row: visible, col: 0 }] }
+            }
+            return
+        },
+        _ => {},
+    }
+    if e.curs.len() != 1 { e.said = "Use one cursor for this line action"; return }
+    let line = e.lines[row].clone()
+    let above = action == "editor.newline_above" || action == "editor.duplicate_lines_up"
+    let duplicate = action == "editor.duplicate_lines_up" || action == "editor.duplicate_lines_down"
+    let cursor = e.curs[0].col
+    match action {
+        "editor.newline_above" | "editor.newline_below" | "editor.duplicate_lines_up" | "editor.duplicate_lines_down" => {
+            let at = if above { row } else { row + 1 }
+            let lead = 0u64
+            while lead < line.len() && (line.byte(lead) == 32 || line.byte(lead) == 9) { lead += 1 }
+            let text = if duplicate { line.clone() } else { line[0..lead].clone() }
+            e.keep_step()
+            let _ = try e.lines.insert(at, text)
+            e.curs[0] = Cur { row: at, col: if duplicate { cursor } else { lead } }
+        },
+        "editor.move_lines_up" | "editor.move_lines_down" => {
+            let up = action == "editor.move_lines_up"
+            if (up && row == 0) || (!up && row + 1 == e.lines.len()) { return }
+            let next = if up { row - 1 } else { row + 1 }
+            e.keep_step()
+            e.lines[row] = e.lines[next].clone()
+            e.lines[next] = line
+            e.curs[0].row = next
+        },
+        "editor.outdent" => {
+            let drop = 0u64
+            if line.starts_with("\t") { drop = 1 }
+            else { while drop < 4 && drop < line.len() && line.byte(drop) == 32 { drop += 1 } }
+            if drop == 0 { return }
+            e.keep_step()
+            e.lines[row] = line[drop..line.len()].clone()
+            e.curs[0].col = if cursor >= drop { cursor - drop } else { 0 }
+        },
+        "editor.join_lines" => {
+            if row + 1 == e.lines.len() { return }
+            let right = e.lines[row + 1].trim_start().clone()
+            let gap = if line.is_empty() || right.is_empty() || line.ends_with(" ") { "" } else { " " }
+            e.keep_step()
+            let _ = e.lines.try_remove(row + 1)
+            e.lines[row] = "$line$gap$right"
+            e.curs[0].col = line.len()
+        },
+        "editor.delete_to_line_end" => {
+            if cursor == line.len() { return }
+            e.keep_step()
+            e.lines[row] = line[0..cursor].clone()
+        },
+        _ => return,
+    }
+    e.folded.clear()
+    e.typing = false
+    e.tidy()
+}
+
+test "editor remaps resolve before command dispatch and do not consume text, prompts or quit" {
+    let .Ok(updated) = editor_update_keys(["ctrl+z=unbind"], "ctrl+a=editor.undo") else { assert false; return }
+    let bindings = editor_bindings(updated.view_of())
+    assert editor_key(.Ctrl(1), bindings.view_of()) is .Ctrl(26)
+    assert editor_key(.Ctrl(26), bindings.view_of()) is .Other
+    assert editor_key(.Ctrl(17), bindings.view_of()) is .Ctrl(17)
+    assert editor_key(.Text("ç"), bindings.view_of()) is .Text(t) && t == "ç"
+    assert editor_update_keys([], "ctrl+j=editor.undo") is .Err(_)
+    assert editor_update_keys([], "ctrl+c=editor.redo") is .Err(_)
+    assert editor_update_keys([], "ctrl+a=not_an_action") is .Err(_)
+    for (key, _) in editor_bindings([]) { assert editor_key_allowed(key) }
+}
+
+test "line shortcuts preserve Unicode and undo transactions" {
+    let e = Ed { path: "fixture.md", lines: ["  雪", "last"], curs: [Cur { row: 0, col: 5 }] }
+    e.line_action("editor.duplicate_lines_down")
+    assert e.lines == ["  雪", "  雪", "last"] && e.curs[0].row == 1
+    e.line_action("editor.outdent")
+    assert e.lines[1] == "雪" && e.curs[0].col == 3
+    e.line_action("editor.move_lines_up")
+    assert e.lines[0] == "雪" && e.curs[0].row == 0
+    e.line_action("editor.join_lines")
+    assert e.lines[0] == "雪 雪"
+    e.line_action("editor.delete_to_line_end")
+    assert e.lines[0] == "雪"
+    e.undo(false)
+    assert e.lines[0] == "雪 雪"
+    e.line_action("editor.newline_above")
+    assert e.lines[0].is_empty() && e.curs[0].col == 0
+}
+
+test "explicit fold actions are idempotent and unfold all restores visibility" {
+    let e = Ed { path: "fixture.txt", lines: ["one", "  two", "three"], curs: [Cur { row: 0, col: 0 }] }
+    e.line_action("editor.fold")
+    e.line_action("editor.fold")
+    assert e.shown().len() == 2
+    e.line_action("editor.unfold_all")
+    assert e.shown().len() == 3
+}

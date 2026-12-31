@@ -1,0 +1,134 @@
+namespace agent
+
+// Work from the project's own issue ledger, through `flywheel`: read an issue,
+// take it, say on it what came of it. Closing is left to the person.
+
+/// Where a folder belongs: the folders above it up to its project, the ledger
+/// that counts, and what it is a copy of.
+priv struct Project { roots: Vec<str>, ledger: str, source: str }
+
+priv fn project_of(start: str) -> Project needs { std.sys.Fs, std.sys.Env } {
+    let ledger = std.sys.Env.var_non_empty("BEADS_DIR") ?? ""
+    let pinned = !ledger.is_empty()
+    let p = Project { roots: [], ledger, source: "" }
+    let root = start.clone()
+    while true {
+        p.roots.push(root.clone())
+        if p.ledger.is_empty() && !surface_kind(root, ".beads").is_empty() { p.ledger = std.path.join(root, ".beads") }
+        p.source = copy_source(root)
+        if !p.source.is_empty() {
+            if !pinned && surface_kind(p.source, ".beads/issues.jsonl") == "file" { p.ledger = std.path.join(p.source, ".beads") }
+            break
+        }
+        if !surface_kind(root, ".git").is_empty() { break }
+        let up = std.path.parent(root) ?? break
+        if up == root || up.is_empty() || up == "/" || root == (std.sys.Env.var("HOME") ?? "") { break }
+        root = up
+    }
+    p
+}
+
+/// The ledger of the project that `dir` is in or is a copy of.
+pub fn ledger_of(dir: str) -> str needs { Machine } fails { Failed } {
+    let p = project_of(std.sys.Fs.resolve(dir) ?? fail Failed { why: "cannot resolve project folder" })
+    checked_ledger(p.ledger)?
+    p.ledger
+}
+
+/// A ledger is read and written by a program outside the cage, so nothing in it
+/// may lead elsewhere.
+priv fn checked_ledger(ledger: str) needs { std.sys.Fs } fails { Failed } {
+    if ledger.is_empty() || surface_kind(ledger, "issues.jsonl") != "file" { fail Failed { why: "no regular project ledger found" } }
+    if !((std.sys.Fs.lstat(ledger) ?? fail Failed { why: "cannot inspect ledger" }).kind is .Dir) { fail Failed { why: "expected a local ledger directory" } }
+    for name in ["issues.jsonl", "config.yaml", "policy.yaml", "gates.jsonl"] {
+        if !one_of(["", "file"], surface_kind(ledger, name)) { fail Failed { why: "refusing linked or special ledger input $name" } }
+    }
+}
+
+/// Never from the PATH, which a project can change. An engine that is installed
+/// in a folder of its own finds the one that `tools/install.sh` puts in place.
+priv fn flywheel_bin() -> str needs { Machine } fails { Failed } {
+    if std.sys.Env.var_non_empty("FLYWHEEL_BIN") is .Some(p) {
+        if !p.starts_with("/") { fail Failed { why: "set FLYWHEEL_BIN to an absolute executable path" } }
+        return p
+    }
+    let near = std.path.join(std.path.parent(std.sys.Process.self_path() ?? "") ?? "", "flywheel")
+    let usual = std.path.join(std.sys.Env.var("HOME") ?? "", ".local/bin/flywheel")
+    for p in [near, usual] { if p.starts_with("/") && (std.sys.Fs.exists(p) ?? false) { return p.clone() } }
+    fail Failed { why: "flywheel is neither beside this program nor in ~/.local/bin. Set FLYWHEEL_BIN to its absolute path" }
+}
+
+/// One command of flywheel. `who` is written down as whose doing it was.
+pub fn flywheel(ledger: str, who: str, words: [str]) -> str needs { Machine } fails { Failed } {
+    checked_ledger(ledger)?
+    let bin = flywheel_bin()?
+    let cmd = std.sys.command(bin)
+    if !who.is_empty() { std.sys.arg(mut cmd, "--actor"); std.sys.arg(mut cmd, who) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    cmd.env = .Some(["BEADS_DIR=$ledger", "PATH=/usr/bin:/bin"])
+    let went = talk(cmd, "") ?? fail Failed { why: "cannot run $bin" }
+    if went.code != 0 { fail Failed { why: plain(clip(std.text.trim(went.note), 500)) } }
+    went.text
+}
+
+/// What an issue asks for, in the words of whoever wrote it.
+pub fn issue_task(ledger: str, id: str) -> str needs { Machine } fails { Failed } {
+    if id.is_empty() || id.starts_with("-") { fail Failed { why: "give the id of an issue, such as `flywheel ready` lists" } }
+    let shown = flywheel(ledger, "", ["show", id.clone(), "--json"])?
+    let all = parts_of(std.json.Value.parse(shown) ?? std.json.Value.Null)
+    if all.is_empty() { fail Failed { why: "flywheel does not know $id" } }
+    let i = all[0].clone()
+    if text_at(i, "status") == "closed" { fail Failed { why: "$id is closed" } }
+    let out = "${text_at(i, "title")}\n\nThis is issue ${text_at(i, "id")} of the project's ledger."
+    for part in [("Description", "description"), ("Done when", "acceptance_criteria"), ("Design", "design"), ("Needed first", "prerequisites"), ("Notes", "notes")] {
+        let text = std.text.trim(text_at(i, part.1))
+        if !text.is_empty() { out.push("\n\n${part.0}:\n\n${clip(text, 20_000)}") }
+    }
+    let said = parts_of(dig(i, ["comments"]))
+    let from = if said.len() > 5 { said.len() - 5 } else { 0 }
+    for c in said[from..said.len()] { out.push("\n\nComment by ${text_at(c, "author")}:\n\n${clip(std.text.trim(text_at(c, "text")), 4_000)}") }
+    out
+}
+
+/// Takes an issue. Flywheel refuses one that is closed, waits for another, or
+/// is somebody else's.
+pub fn claim_issue(ledger: str, who: str, id: str) needs { Machine } fails { Failed } {
+    let _ = flywheel(ledger, who, ["update", id.clone(), "--claim"])?
+}
+
+pub fn release_issue(ledger: str, who: str, id: str) needs { Machine } fails { Failed } {
+    let _ = flywheel(ledger, who, ["update", id.clone(), "--status", "open", "--assignee", ""])?
+}
+
+pub fn comment_issue(ledger: str, who: str, id: str, text: str) needs { Machine } fails { Failed } {
+    let _ = flywheel(ledger, who, ["comments", "add", id.clone(), "--", text.clone()])?
+}
+
+/// `/flywheel`: what can start, or start on one, give it back, or close it.
+pub fn Talk.flywheel(mut t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if isolated_project() { fail Failed { why: "the ledger is not for isolated jobs" } }
+    let ledger = ledger_of(t.kept.root)?
+    let at = std.text.find(rest, " ") ?? rest.len()
+    let word = rest[0..at].clone()
+    let more = std.text.trim(rest[at..rest.len()])
+    if rest.is_empty() {
+        let ready = std.text.trim(flywheel(ledger, "", ["ready", "--limit", "15"])?)
+        v.say("${if ready.is_empty() { "nothing is ready to start" } else { plain(ready) }}\n${DIM}/flywheel ID starts on one; /flywheel drop ID gives it back; /flywheel close ID WHY closes it$OFF\n")?
+        return
+    }
+    if one_of(["drop", "close"], word) {
+        let end = std.text.find(more, " ") ?? more.len()
+        let id = more[0..end].clone()
+        let why = std.text.trim(more[end..more.len()])
+        if id.is_empty() || id.starts_with("-") { fail Failed { why: "say which: /flywheel $word ID" } }
+        if word == "drop" { release_issue(ledger, t.name, id)?; v.say("${DIM}${plain(id)} is open again$OFF\n")?; return }
+        if why.is_empty() { fail Failed { why: "say how it is known to be done: /flywheel close ID WHY" } }
+        v.say("${plain(std.text.trim(flywheel(ledger, t.name, ["close", id, "--reason", why])?))}\n")?
+        return
+    }
+    let task = issue_task(ledger, word)?
+    claim_issue(ledger, t.name, word)?
+    v.say("${DIM}${plain(word)} is claimed for this chat$OFF\n")?
+    t.turn(if more.is_empty() { task } else { "$task\n\n$more" }, mut v)?
+    t.follow(mut v)?
+}

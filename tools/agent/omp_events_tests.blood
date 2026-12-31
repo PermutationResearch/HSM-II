@@ -174,3 +174,39 @@ test "omp transports only permitted inline tool images and respects gallery limi
     assert omp_event_fixture(mut s, mut v, blocked, 7)
     assert v.events[3].images.is_empty() && !v.events[3].text.contains("https")
 }
+
+test "omp presents Blood MCP edit operations as a diff in the native composer" {
+    let v = View { screen: true, root: "/repo" }
+    let s = OmpStream { turn: 1 }
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_start","toolName":"mcp__agent_edit","toolCallId":"e","args":{"input":"@@:open /repo/subject.ts\n@@:find\nold\n@@:rep\nnew"}}"#, 1)
+    assert v.events[0].title == "Edit · subject.ts"
+    assert v.events[0].text == "- old\n+ new"
+    assert omp_event_fixture(mut s, mut v, r#"{"type":"tool_execution_end","toolName":"mcp__agent_edit","toolCallId":"e","result":{"details":{"diff":"- old\n+ actual"}}}"#, 2)
+    assert v.events.len() == 1 && v.events[0].text == "- old\n+ actual"
+    assert sloppy_preview("@@:open a\n@@:find\nx\n@@:before\ny").1 == "+ y\n  x"
+    assert sloppy_preview("@@:open a\n@@:find\nx\n@@:after\ny").1 == "  x\n+ y"
+    assert sloppy_preview("@@:open a\n@@:find\nx").1.is_empty()
+}
+
+test "omp batches buffered deltas and flushes before waits and at boundaries" {
+    let f = OmpFrames {}
+    let .Ok(text) = try std.json.decode<OmpEvent>(r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"x"}}"#) else { assert false; return }
+    let .Ok(thought) = try std.json.decode<OmpEvent>(r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"x"}}"#) else { assert false; return }
+    let .Ok(redacted) = try std.json.decode<OmpEvent>(r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","redacted":true}}"#) else { assert false; return }
+    assert f.ready(text, 100)
+    assert !f.ready(text, 102)
+    assert !f.flush_before_read([123u8, 125u8, 10u8])
+    assert !f.ready(text, 115)
+    assert f.ready(text, 116)
+    assert !f.ready(text, 117)
+    assert f.flush_before_read([123u8])
+    assert !f.flush_before_read([])
+    assert f.ready(thought, 118)
+    assert !f.ready(thought, 119)
+    assert f.ready(redacted, 120)
+    assert f.ready(OmpEvent { type: "tool_execution_start" }, 121)
+    assert f.ready(text, 122)
+    assert !f.ready(text, 123)
+    assert f.ready(OmpEvent { type: "message_end" }, 124)
+    assert !f.flush_before_read([])
+}

@@ -1,0 +1,105 @@
+namespace bterm
+
+test "live voice settings transport carries typed audio preferences only" {
+    let cfg = cfg_default()
+    cfg.live_input = "Studio mic"
+    cfg.live_output = "Speaker \"B\""
+    cfg.live_echo = false
+    cfg.live_gain = false
+    cfg.voice_record = "private-command"
+    let encoded = bt_voice_env(cfg)
+    assert !encoded.contains("private-command")
+    let doc = std.json.Value.parse(encoded) ?? std.json.Value.Null
+    assert (doc.get("inputDevice") ?? std.json.Value.Null).as_str() == .Some("Studio mic")
+    assert (doc.get("outputDevice") ?? std.json.Value.Null).as_str() == .Some("Speaker \"B\"")
+    assert (doc.get("echoCancellation") ?? std.json.Value.Null).as_bool() == .Some(false)
+    assert (doc.get("autoGain") ?? std.json.Value.Null).as_bool() == .Some(false)
+    assert (doc.get("noiseSuppression") ?? std.json.Value.Null).as_bool() == .Some(true)
+}
+
+test "live voice device menus separate inputs and outputs without opening audio streams" {
+    let mac = r#"{"SPAudioDataType":[{"_items":[{"_name":"Studio","coreaudio_device_input":"2"},{"_name":"Speaker","coreaudio_device_output":2},{"_name":"Idle","coreaudio_device_input":0}]}]}"#
+    let microphones = bt_voice_names(mac, true, true)
+    let speakers = bt_voice_names(mac, true, false)
+    assert microphones.len() == 1 && microphones[0] == "Studio"
+    assert speakers.len() == 1 && speakers[0] == "Speaker"
+    let listed = bt_voice_names(r#"[{"description":"USB"},{"description":"USB"},{"description":"Bad\tname"}]"#, false, true)
+    assert listed.len() == 1 && listed[0] == "USB"
+    assert bt_voice_names("invalid", true, true).is_empty()
+}
+
+test "live device choices check the effective route and exclude system monitors" {
+    let raw = r#"{"SPAudioDataType":[{"_items":[]},{"_items":[{"_name":"Second","coreaudio_device_input":1}]}]}"#
+    let names = bt_voice_names(raw, true, true)
+    let selected = bt_voice_options(names, "Second")
+    assert selected.len() == 2 && selected[0] == "System default" && selected[1] == "✓  Second"
+    let missing = bt_voice_options(names, "Detached")
+    assert missing[0] == "✓  System default" && missing[1] == "Second"
+    assert bt_voice_options([], "")[0] == "✓  System default"
+    let pulse = r#"[{"name":"usb.monitor","description":"System"},{"name":"mic","description":"USB"}]"#
+    let inputs = bt_voice_names(pulse, false, true)
+    assert inputs.len() == 1 && inputs[0] == "USB"
+}
+
+test "live call controls map only available actions in the active card" {
+    let peer = BtLiveCard { route: "peer", model: "fixture" }
+    assert bt_live_hit(BtLiveCard {}, 220.0, 62.0, 900.0) is .None
+    assert bt_live_hit(peer, 210.0, 32.0, 900.0) == .Some(0)
+    assert bt_live_hit(peer, 50.0, 62.0, 900.0) is .None
+    assert bt_live_hit(peer, 220.0, 62.0, 900.0) == .Some(3)
+    assert bt_live_hit(peer, 360.0, 62.0, 900.0) == .Some(4)
+    assert bt_live_hit(peer, 488.0, 62.0, 900.0) == .Some(1)
+    assert bt_live_hit(peer, 615.0, 62.0, 900.0) == .Some(2)
+    assert bt_live_hit(peer, 220.0, 150.0, 900.0) is .None
+    let starting = bt_live_actions(BtLiveCard { route: "starting" })
+    assert starting.len() == 1 && starting[0].1 == "End call"
+    let muted = bt_live_actions(BtLiveCard { route: "local", muted: true })
+    assert muted.len() == 2 && muted[0].1 == "Unmute"
+}
+
+test "live call device rows and pages keep their own hit targets" {
+    let card = BtLiveCard { route: "peer", menu: "Microphone", rows: ["✓  System default", "USB"], more: true }
+    assert bt_live_hit(card, 182.0, 55.0, 370.0) == .Some(8)
+    assert bt_live_hit(card, 182.0, 83.0, 370.0) == .Some(9)
+    assert bt_live_hit(card, 30.0, 120.0, 370.0) == .Some(5)
+    assert bt_live_hit(card, 120.0, 120.0, 370.0) == .Some(7)
+    assert bt_live_hit(card, 350.0, 120.0, 370.0) == .Some(0)
+}
+
+test "live call mute waits for the peer while End call keeps its target" {
+    let pending = BtLiveCard { route: "peer", pending: true }
+    assert bt_live_state(pending) == "Muting…"
+    assert bt_live_hit(pending, 488.0, 62.0, 900.0) == .Some(0)
+    assert bt_live_hit(pending, 615.0, 62.0, 900.0) == .Some(2)
+    pending.muted = true
+    assert bt_live_state(pending) == "Unmuting…"
+    pending.pending = false
+    assert bt_live_state(pending) == "Muted"
+    assert bt_live_hit(pending, 488.0, 62.0, 900.0) == .Some(1)
+}
+
+test "live call strip and device menu reserve room without losing chat scrollback" {
+    let box = BtOmpLayout { left: 100.0, top: 300.0, width: 736.0, pill: 100.0, rise: 0.0, count: 0, start: 0 }
+    let chat = BtOmpChat { editor: BtOmp { before: "next draft" }, box, busy: false }
+    for i in 0u64..20u64 {
+        chat.rows.push(BtOmpRow { source: i, role: .Event, text: "row $i", height: 22.0, event: .Some(BtOmpEvent { kind: "tool", title: "Read $i" }) })
+    }
+    bt_omp_page(mut chat, .None)
+    assert chat.tail == 9 && chat.end == 20
+    chat.editor.voice = BtLiveCard { route: "peer" }
+    bt_omp_page(mut chat, .None)
+    let (logo, top) = bt_thread_origin(chat)
+    assert !logo && top == 104.0 && chat.tail == 14 && chat.end == 20
+    bt_omp_page(mut chat, .Some(3u64))
+    assert chat.start == 3 && chat.end == 9
+    chat.editor.voice = BtLiveCard { route: "peer", menu: "Speaker", rows: ["Default", "USB"] }
+    bt_omp_page(mut chat, .Some(3u64))
+    let (_, menu_top) = bt_thread_origin(chat)
+    assert menu_top == 160.0 && chat.start == 3 && chat.end == 7 && chat.tail == 16
+    assert bt_tool_hit(chat, 460.0, 120.0, 936.0) is .None
+    assert bt_tool_hit(chat, 460.0, 161.0, 936.0) is .Some(event) && event.title == "Read 3"
+    chat.editor.voice = BtLiveCard {}
+    bt_omp_page(mut chat, .Some(3u64))
+    assert chat.start == 3 && chat.end == 14 && chat.tail == 9 && chat.rows.len() == 20
+    assert chat.editor.before == "next draft"
+}

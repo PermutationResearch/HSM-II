@@ -7,6 +7,16 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export HSM_TERM_WORK=${HSM_TERM_WORK:-$HOME/tw}
 
+# The full suite drives a real Agent in the native composer. Fail before
+# provisioning the machine if this integration cannot be exercised.
+if [ -z "${1:-}" ]; then
+  export AGENT_BIN=${AGENT_BIN:-$here/../agent/agent}
+  [[ $AGENT_BIN = /* && -x $AGENT_BIN ]] || {
+    echo "Set AGENT_BIN to an absolute path to the built Blood agent" >&2
+    exit 2
+  }
+fi
+
 # The terminal starts commands through zsh, as on a Mac.
 # `look` reads databases and records with these, as a Mac has them already.
 missing=()
@@ -98,13 +108,22 @@ for p in bterm keep look; do
   blood build "$p.main" --emit ir --target aarch64-apple-darwin --all-errors -o "/tmp/$p-mac.ll" 2>&1 | tail -5 || failed=1
 done
 
-if [ -n "${1:-}" ]; then eval "$1"; exit; fi
+if [ -n "${1:-}" ]; then
+  eval "$1" || exit $?
+  exit "$failed"
+fi
 for p in bterm keep look; do blood test "$p" 2>&1 | tail -15 || failed=1; done
 for p in bterm keep look; do
   test -x "app/$p" || { echo "missing installed binary: app/$p"; exit 1; }
 done
+# Exercise a slow, fragmented response from a private fixture socket.
+(cd "$here/../keep" && KEEP_BIN="$HSM_TERM_WORK/app/keep" python3 -m unittest \
+  test_keep.Keep.test_show_reads_a_slow_screen_in_many_pieces) || failed=1
+
 # One file at a time: look and ctl both drive keep, and a file of ctl tests
 # takes more than three minutes on this machine.
-BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/../look/*.test.mjs || failed=1
-BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-concurrency=1 --test-timeout=600000 "$here"/ctl.test.mjs "$here"/omp.test.mjs "$here"/report.test.mjs "$here"/release.test.mjs || failed=1
+BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-reporter="$here/../ci/reporter.mjs" --test-concurrency=1 --test-timeout=600000 "$here"/../look/*.test.mjs || failed=1
+BTERM=$PWD/app/bterm KEEP_BIN=$PWD/app/keep LOOK_BIN=$PWD/app/look node --test --test-reporter="$here/../ci/reporter.mjs" --test-concurrency=1 --test-timeout=600000 \
+  "$here"/ctl.test.mjs "$here"/omp.test.mjs "$here"/report.test.mjs "$here"/release.test.mjs \
+  "$here"/film-edit.test.mjs "$here"/limits_scope.test.mjs "$here"/plugin-runtime.test.mjs || failed=1
 exit $failed

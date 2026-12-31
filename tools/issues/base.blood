@@ -34,7 +34,7 @@ pub fn make_home() needs { Own } fails { Refused } {
             std.sys.Fs.make_dir_all(std.path.parent(home()) ?? "/")?
             std.sys.Fs.create_dir_mode(home(), 448)?
         }
-        for d in ["events", "threads", "drafts", "logs", "index", "deliveries"] { std.sys.Fs.make_dir_all(std.path.join(home(), d))? }
+        for d in ["events", "events/old", "threads", "drafts", "logs", "index", "deliveries"] { std.sys.Fs.make_dir_all(std.path.join(home(), d))? }
     } catch { std.sys.IoError { kind, path } => fail Refused { why: "cannot make $path: ${kind.message()}" } }
 }
 
@@ -110,6 +110,8 @@ pub struct Repo {
     pub with: Vec<str> = []
     /// Read more gates, `prepare` and `with` from `.issues.json` in the default branch.
     pub own: bool = false
+    /// Enter what is worked on in the Flywheel ledger of the clone.
+    pub ledger: bool = false
     /// Headings that the text of a pull request must have, for a fault and for a wish.
     pub template: Vec<str> = []
     pub wish_template: Vec<str> = []
@@ -208,7 +210,7 @@ pub fn Settings.must(s: Settings, name: str) -> Repo fails { Refused } {
     s.repo(name) ?? fail Refused { why: "$name is not watched; add it with `issues watch`" }
 }
 
-pub struct Ran { pub code: i32, pub text: str, pub note: str }
+pub struct Ran { pub code: i32, pub text: str, pub note: str, pub late: bool = false }
 
 /// Runs a program as the person would. It stays in our group, so that whoever
 /// stops us stops it too; what it prints goes through files, of any length.
@@ -218,9 +220,43 @@ pub fn ran(words: [str], dir: str = "", seconds: u64 = 120) -> Ran needs { Own }
 
 /// The same without the proxy's stand-ins: for the proxy itself.
 pub fn bare(words: [str], dir: str = "", seconds: u64 = 120) -> Ran needs { Own } fails { Refused } {
+    let r = timed(words, dir, seconds)?
+    if r.late { fail Refused { why: "${words[0]} took more than $seconds seconds" } }
+    r
+}
+
+/// The same for `code-agent`, whose time is ours to give. That it was used up is
+/// no fault of the network, and trying again would be paid for again.
+pub fn worked(words: [str], minutes: u64) -> Ran needs { Own } fails { Refused } {
+    let r = timed(proxied(words), "", minutes * 60 + 1_800)?
+    if r.late { r.note.push("\nIt did not end within ${minutes + 30} minutes and was stopped") }
+    r
+}
+
+/// Prints when a process began, which tells it from a later one with its number.
+priv const BEGAN: str = r#"began() { if { read -r l <"/proc/$1/stat"; } 2>/dev/null; then l=${l##*) }; set -- $l; echo "${20}"; else echo $(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1"); fi; }
+"#
+priv const NOTED: str = r#"umask 077; out=$1; shift; echo "$$ $(began $$)" >"$out.job"; exec "$@" >"$out.out" 2>"$out.err""#
+/// While the very program we started lives, the group is still ours, so all of
+/// it can be ended: gently, then for good.
+priv const ENDED: str = r#"read -r pid at <"$1" || exit 0
+[ -n "$at" ] && [ "$(began "$pid")" = "$at" ] || exit 0
+[ "$(ps -o pgid= -p "$pid" | tr -d ' ')" = "$2" ] || exit 0
+kill -TERM "-$2" || exit 0
+n=0; while kill -0 "-$2" 2>/dev/null; do n=$((n+1)); [ $n -gt 50 ] && { kill -KILL "-$2"; exit 0; }; sleep 0.1; done"#
+
+/// Ends what a worker that is gone had started and left running.
+pub fn end_left(pid: i32, group: i32) needs { Own } {
+    let job = std.path.join(home(), "logs/.$pid.job")
+    if pid <= 0 || !(std.sys.Fs.exists(job) ?? false) { return }
+    if group > 1 && group != Posix.group() { let _ = try bare(["/bin/sh", "-c", "$BEGAN$ENDED", "sh", job.clone(), "$group"], "", 20) }
+    let _ = try std.sys.Fs.remove(job)
+}
+
+priv fn timed(words: [str], dir: str, seconds: u64) -> Ran needs { Own } fails { Refused } {
     let base = std.path.join(home(), "logs/.${Posix.pid()}")
     let cmd = std.sys.command("/bin/sh")
-    for w in ["-c", "umask 077; out=$$1; shift; exec \"$$@\" >\"$$out.out\" 2>\"$$out.err\"", "sh", base.clone()] { std.sys.arg(mut cmd, w) }
+    for w in ["-c", "$BEGAN$NOTED", "sh", base.clone()] { std.sys.arg(mut cmd, w) }
     for w in words { std.sys.arg(mut cmd, w) }
     if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
     try {
@@ -235,12 +271,10 @@ pub fn bare(words: [str], dir: str = "", seconds: u64 = 120) -> Ran needs { Own 
         child.abort()
         let text = std.text.from_utf8_lossy(std.sys.Fs.read("$base.out") ?? [])
         let note = std.text.from_utf8_lossy(std.sys.Fs.read("$base.err") ?? [])
-        for x in ["out", "err"] { let _ = try std.sys.Fs.remove("$base.$x") }
-        if late { fail Refused { why: "${words[0]} took more than $seconds seconds" } }
-        Ran { code: match left { .Some(.Code { code }) => code.to_i32(), _ => 255 }, text, note }
+        for x in ["out", "err", "job"] { let _ = try std.sys.Fs.remove("$base.$x") }
+        Ran { code: match left { .Some(.Code { code }) => code.to_i32(), _ => 255 }, text, note, late }
     } catch {
         std.sys.IoError { kind, .. } => fail Refused { why: "cannot run ${words[0]}: ${kind.message()}" },
-        Refused { why } => fail Refused { why: why.clone() },
     }
 }
 
@@ -258,8 +292,19 @@ pub fn gh(words: [str]) -> std.json.Value needs { Own } fails { Refused } {
     std.json.Value.parse(told(all)?) ?? fail Refused { why: "gh gave an answer that is not understood" }
 }
 
-pub fn agent() -> str needs { std.sys.Env } { std.sys.Env.var("AGENT_BIN") ?? "code-agent" }
-pub fn checkout() -> str needs { std.sys.Env } { std.sys.Env.var("CHECKOUT_BIN") ?? "checkout" }
+/// Where another of our programs is: as it was set, beside this one, on the PATH,
+/// or where `tools/install.sh` puts it. A service often starts with a short PATH.
+pub fn program(variable: str, name: str) -> str needs { Own } {
+    if std.sys.Env.var_non_empty(variable) is .Some(p) { return p }
+    let near = std.path.join(std.path.parent(std.sys.Process.self_path() ?? "") ?? "", name)
+    if near.starts_with("/") && (std.sys.Fs.exists(near) ?? false) { return near }
+    if std.sys.which(name, .AllowScripts) is .Some(_) { return name.clone() }
+    let usual = std.path.join(std.sys.Env.var("HOME") ?? "", ".local/bin/$name")
+    if std.sys.Fs.exists(usual) ?? false { usual } else { name.clone() }
+}
+
+pub fn agent() -> str needs { Own } { std.sys.Env.var_non_empty("AGENT_BIN") ?? program("CODE_AGENT_BIN", "code-agent") }
+pub fn checkout() -> str needs { Own } { program("CHECKOUT_BIN", "checkout") }
 
 /// A part of some JSON; `Null` if it is not there.
 pub fn dig(v: std.json.Value, keys: [str]) -> std.json.Value {

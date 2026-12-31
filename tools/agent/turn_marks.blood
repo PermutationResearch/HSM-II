@@ -4,6 +4,11 @@ namespace agent
 // (`display.usage.*`) and the mark where the prompt cache was lost
 // (`display.cacheMissMarker`).
 
+fn Turn.omp_usage_note(turn: Turn) -> str {
+    let cost = if turn.cost > 0.0 { ", $$${std.text.fmt_f64_fixed(turn.cost, 6)}" } else { "" }
+    "${turn.usage.prompt_tokens} tokens in (${turn.usage.prompt_cache_hit_tokens} cached), ${turn.usage.completion_tokens} out$cost"
+}
+
 /// The line under an answer. `display.usage.items` picks what it holds; `note`
 /// is "N tokens in (C cached), M out[, $cost]".
 pub fn usage_line(set: Settings, took: str, note: str) -> str {

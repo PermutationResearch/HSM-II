@@ -1,0 +1,125 @@
+namespace bterm
+
+@derive(std.Json)
+priv struct BtVoiceOptions {
+    inputDevice: str = "", outputDevice: str = "",
+    echoCancellation: bool = true, noiseSuppression: bool = true, autoGain: bool = true
+}
+
+/// Pass only the five selected audio preferences to newly opened panes.
+/// No recorder command or provider credential belongs in this message.
+priv fn bt_voice_env(cfg: BtConfig) -> str {
+    std.json.encode(BtVoiceOptions {
+        inputDevice: cfg.live_input.clone(), outputDevice: cfg.live_output.clone(),
+        echoCancellation: cfg.live_echo, noiseSuppression: cfg.live_noise, autoGain: cfg.live_gain,
+    })
+}
+
+priv fn bt_voice_settings(mut v: ui.View<BtMsg>, pal: ChPalette, cfg: BtConfig) {
+    v.col("live_voice", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Live voice")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            for input in [true, false] {
+                let key = if input { "live_input" } else { "live_output" }
+                let label = if input { "Microphone" } else { "Speaker" }
+                let saved = if input { cfg.live_input.clone() } else { cfg.live_output.clone() }
+                let title = if saved.is_empty() { "System default" } else { saved.clone() }
+                v.row(key, ch_row_box()) { mut v =>
+                    ch_row_labels(mut v, pal, label, "")
+                    let st = ch_segment_style(mut v, pal, .Idle)
+                    let short = ch_truncate_utf8(title, 16u64)
+                    v.button_box("choose", "$short  ⌄", .Fixed { pt: 144.0 }, .Fixed { pt: 28.0 }, st, .VoiceDevice(input))
+                    v.describe(ch_selection(false), "$label · $title")
+                }
+            }
+            bt_pref_toggle(mut v, pal, "live_echo", "Echo cancellation", cfg.live_echo)
+            bt_pref_toggle(mut v, pal, "live_noise", "Noise suppression", cfg.live_noise)
+            bt_pref_toggle(mut v, pal, "live_gain", "Auto gain", cfg.live_gain)
+        }
+        v.text("scope", "Applies to /live in new panes.", ch_text_style(mut v, ch_fg(pal, 0.7), 12.0, ui.FACE_REGULAR))
+    }
+}
+
+priv fn bt_voice_names(text: str, mac: bool, input: bool) -> Vec<str> {
+    let doc = std.json.Value.parse(text) ?? return []
+    let devices: Vec<std.json.Value> = []
+    if mac {
+        let groups = doc.get("SPAudioDataType") ?? return []
+        for i in 0u64..groups.len() {
+            let group = groups.at(i) ?? continue
+            let items = group.get("_items") ?? continue
+            for j in 0u64..items.len() { devices.push(items.at(j) ?? continue) }
+        }
+    } else {
+        for i in 0u64..doc.len() { devices.push(doc.at(i) ?? continue) }
+    }
+    let names: Vec<str> = []
+    for item in devices {
+        if mac {
+            let channels = item.get(if input { "coreaudio_device_input" } else { "coreaudio_device_output" }) ?? continue
+            let count = channels.as_u64() ?? std.num.parse_u64(channels.as_str() ?? "") ?? 0
+            if count == 0 { continue }
+        } else if input {
+            // PulseAudio exposes monitor streams as sources. They play back
+            // the system mix instead of capturing the selected microphone.
+            let id = (item.get("name") ?? std.json.Value.Null).as_str() ?? ""
+            if id.ends_with(".monitor") { continue }
+        }
+        let label = item.get(if mac { "_name" } else { "description" }) ?? continue
+        let name = label.as_str() ?? continue
+        // Reject menu separators, shortcut markup and empty device names.
+        if name.is_empty() || name == "-" || name == "System default" || names.contains(name) { continue }
+        let safe = true
+        for c: u32 in std.text.chars(name) { if c < 32 || c == 127 { safe = false } }
+        if safe { names.push(name.clone()) }
+    }
+    names
+}
+
+/// Show the effective route. A disconnected preference stays saved until
+/// the user picks another route or explicitly resets to System default.
+priv fn bt_voice_options(names: Vec<str>, current: str) -> Vec<str> {
+    let fallback = current.is_empty() || !names.contains(current)
+    let rows: Vec<str> = [if fallback { "✓  System default" } else { "System default" }]
+    for name in names {
+        rows.push(if name == current { "✓  $name" } else { name.clone() })
+    }
+    rows
+}
+
+/// Inventory only after a device button is activated. Neither command
+/// opens an input stream or changes the system's selected audio device.
+priv fn bt_voice_devices(mac: bool, input: bool) -> Vec<str> needs { std.sys.Process } {
+    if std.os.target() is .Windows { return [] }
+    let cmd = std.sys.command(if mac { "/usr/sbin/system_profiler" } else { "pactl" })
+    if mac { cmd.args = ["-json", "SPAudioDataType"] }
+    else { cmd.args = ["--format=json", "list", if input { "sources" } else { "sinks" }] }
+    cmd.timeout_ns = 3_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(result) = ran else { return [] }
+    bt_voice_names(result.stdout, mac, input)
+}
+
+priv fn bt_voice_choose(mut app: BtApp, win_id: u64, input: bool, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.is_headless { return }
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return
+    let names = bt_voice_devices(app.platform is ui.terminal.HostPlatform.MacOs, input)
+    let current = if input { app.cfg.live_input.clone() } else { app.cfg.live_output.clone() }
+    if names.is_empty() && current.is_empty() {
+        bt_set_toast(mut app, win_id, "No devices found. Using the system default.", now_ns)
+        return
+    }
+    let options = bt_voice_options(names, current)
+    let picked = web.context_choice(app.wins[wi].sh.host_handle(), app.wins[wi].pointer_x, app.wins[wi].pointer_y, options)
+    if picked.is_empty() { return }
+    let selected = ""
+    if picked != options[0] {
+        for i in 0u64..names.len() { if picked == options[i + 1] { selected = names[i].clone(); break } }
+        if selected.is_empty() { return }
+    }
+    if current == selected { return }
+    let key = if input { "live_input" } else { "live_output" }
+    if bt_set(mut app, win_id, key, selected, true, mux, now_ns) is .Err(why) {
+        bt_set_toast(mut app, win_id, why.clone(), now_ns)
+    }
+}

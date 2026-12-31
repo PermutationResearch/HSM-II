@@ -86,6 +86,8 @@ priv fn collapsed(text: str) -> Vec<Stack> {
 pub fn profiled(pid: u64, seconds: u64) -> str needs { Disk } fails { Failed } {
     let work = std.path.join(std.sys.temp_dir(), "look-profile-$pid-${std.sys.Clock.wall().ns}")
     let _ = try std.sys.Fs.make_dir_all(work)
+    // What perf wrote is large, and only the stacks are wanted.
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
     let own = std.sys.Env.var("LOOK_SAMPLER")
     let text = if own is .Some(program) { said_by("/", program, ["$pid", "$seconds"], 0)? }
         else if has("sample") { said_by("/", "sample", ["$pid", "$seconds", "-mayDie", "-file", "/dev/stdout"], 0)? }
@@ -94,7 +96,7 @@ pub fn profiled(pid: u64, seconds: u64) -> str needs { Disk } fails { Failed } {
     if stacks.is_empty() { fail Failed { why: "No stack of process $pid was sampled" } }
     let out: str = ""
     for s in stacks { out.push("${s.path} ${s.n}\n") }
-    let file = std.path.join(work, "stacks.txt")
+    let file = "$work.txt"
     let wrote = try std.sys.Fs.write(file, std.bytes.of_str(out))
     if wrote is .Err(_) { fail Failed { why: "$file could not be written" } }
     file

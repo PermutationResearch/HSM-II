@@ -1,0 +1,84 @@
+namespace bterm
+
+// Tern's sf-work-arrive and sf-run-in each start with a 2 pt Gaussian.
+// A nested body receives both filters. Gaussian variances add.
+priv fn bt_tool_blur(detail: BtOmpEvent, body: bool) -> f32 {
+    if detail.ms >= 350 || !body && detail.ms >= 220 || detail.state != "running" || detail.pace == 0 || detail.pace >= 250 { return 0.0 }
+    let outer = 2.0 * (1.0 - bt_rail_out(detail.ms, 220))
+    if !body { return outer }
+    let inner = 2.0 * (1.0 - bt_rail_out(detail.ms, 350))
+    (outer * outer + inner * inner).sqrt()
+}
+
+// The retained label owns sizing, selection and its accessibility name.
+// Paint-only subpixel taps approximate a separable [1,2,1] Gaussian. Below
+// half a point, shrink the weights toward the crisp original as it settles.
+priv fn bt_tool_text_fx(mut v: ui.View<BtMsg>, key: str, text: str, ink: ui.Color, size: f32, face: u8, detail: BtOmpEvent, body: bool, w: ui.Sizing) {
+    let sigma = bt_tool_blur(detail, body)
+    if sigma < 0.0625 || detail.ms == 0 || text.is_empty() {
+        v.text_box(key, text, w, .Hug, bt_omp_text(mut v, ink, size, face))
+        return
+    }
+    let distance = std.f32.max(sigma, 0.5) * 1.41421356
+    let weight = std.f32.min(1.0, 4.0 * sigma * sigma)
+    let font = bt_omp_font(size, face)
+    let frame = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w, h: .Hug, style: frame }) { mut v =>
+        for i in 0u64..9u64 {
+            if i == 4 { continue }
+            let dx = (i % 3).to_f32() - 1.0
+            let dy = (i / 3).to_f32() - 1.0
+            let tap: f32 = if dx == 0.0 || dy == 0.0 { 0.125 } else { 0.0625 }
+            let _ = v.paint_text(text, ui.PaintText {
+                at: ui.Rect.new(0.0, 0.0, 16384.0, size), pin_y: .Center, trim_cap: true,
+                color: ink.scale_alpha(weight * tap), font, shift_x: dx * distance, shift_y: dy * distance,
+            })
+        }
+        v.text_box("label", text, w, .Hug, bt_omp_text(mut v, ink.scale_alpha(1.0 - 0.75 * weight), size, face))
+    }
+}
+
+// The installed live rail uses a 2 pt line and a 55% 10 px box shadow.
+// For a narrow line the horizontal profile is a Gaussian with sigma 5,
+// integrated across the 2 pt ink width. Endpoints soften over the same span.
+priv fn bt_rail_glow_alpha(x: f32) -> f32 {
+    0.08777 * (-x * x / 50.0).exp()
+}
+
+priv fn bt_rail_glow_end(y: f32) -> f32 {
+    if y >= 15.0 { return 1.0 }
+    if y <= -15.0 { return 0.0 }
+    1.0 / (1.0 + (-0.34 * y).exp())
+}
+
+priv fn bt_rail_glow(mut c: ui.canvas.Ctx, color: ui.Color, height: f32, offset: f32, extent: f32) {
+    if extent <= 0.0 || offset >= extent + 15.0 { return }
+    // Four bands and twelve strips fit in a single canvas (96 of 128
+    // triangles). Interior rows use the same global axis at their seams.
+    let xs: [f32; 13] = [-15.0, -11.0, -8.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 11.0, 15.0]
+    let ys: [f32; 5] = [0.0, height * 0.25, height * 0.5, height * 0.75, height]
+    let profile: [f32; 5] = [0.0; 5]
+    for i in 0u64..5u64 {
+        let at = offset + ys[i]
+        profile[i] = std.f32.max(0.0, bt_rail_glow_end(at) - bt_rail_glow_end(at - extent))
+    }
+    let left = bt_rail_glow_alpha(xs[0])
+    for i in 1u64..13u64 {
+        let right = bt_rail_glow_alpha(xs[i])
+        let x0 = 4.0 + xs[i - 1]
+        let x1 = 4.0 + xs[i]
+        for j in 1u64..5u64 {
+            let a = bt_mark_pt(x0, ys[j - 1])
+            let b = bt_mark_pt(x1, ys[j - 1])
+            let d = bt_mark_pt(x0, ys[j])
+            let e = bt_mark_pt(x1, ys[j])
+            let ca = color.scale_alpha(left * profile[j - 1])
+            let cb = color.scale_alpha(right * profile[j - 1])
+            let cd = color.scale_alpha(left * profile[j])
+            let ce = color.scale_alpha(right * profile[j])
+            c.tri(a, b, e, ca, cb, ce, 0u32)
+            c.tri(a, e, d, ca, ce, cd, 0u32)
+        }
+        left = right
+    }
+}

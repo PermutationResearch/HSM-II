@@ -142,6 +142,7 @@ priv struct ToolLesson { memory: str, context: str = "", scope: str = "project",
 pub fn Shop.tool_learn(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<ToolLesson>("learn", input)?
     if std.text.trim(a.memory).is_empty() { fail Failed { why: "say what was learned in `memory`" } }
+    if !experience_helper().is_empty() { return s.suggest_lesson(input, "learn")? }
     let item = "{\"content\":${std.json.encode(a.memory)},\"context\":${std.json.encode(a.context)},\"scope\":${std.json.encode(a.scope)}}"
     let kept = s.memory_tool("retain", "{\"items\":[$item]}")? ?? (s.memory_tool("memory", "{\"action\":\"keep\",\"text\":${std.json.encode(a.memory)},\"everywhere\":${a.scope == "global"}}")? ?? fail Failed { why: "memory is off, so there is nowhere to keep it" })
     if a.skill is .Null { return kept }

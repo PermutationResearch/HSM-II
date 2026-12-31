@@ -1,0 +1,64 @@
+namespace agent
+
+// What `code-agent run` can be told. A struct of its own, as `chat` has: the
+// compiler reads each list of options within a fixed budget, and that of all
+// commands together is full.
+@derive(cli.Command)
+pub struct RunOptions {
+    @cli.Command(positional: true, help: "What to do. May be left out with --issue")
+    pub task: Vec<str> = [],
+    @cli.Command(help: "Take this issue of the project's Flywheel ledger: claim it, do what it says, and note on it how that went", value_name: "ID")
+    pub issue: str = "",
+    @cli.Command(help: "A command that succeeds when the task is done")
+    pub check: str,
+    @cli.Command(help: "The folder to work on")
+    pub dir: str = ".",
+    @cli.Command(help: "Start from this Git revision, not the files as they are")
+    pub rev: str = "",
+    @cli.Command(help: "Stop at this many dollars. Only Claude and omp say what it costs")
+    pub budget: f64 = 2.0,
+    pub minutes: u64 = 30,
+    @cli.Command(help: "What commands may reach: none, local (this computer) or all")
+    pub network: str = "none",
+    @cli.Command(help: "claude, codex, omp, local or acp:NAME")
+    pub engine: str = "claude",
+    pub model: str = "",
+    @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+    pub url: str = "http://127.0.0.1:11434/v1",
+    @cli.Command(help: "Run the check on Linux at E2B, with these `e2b run` options, such as '--send .'")
+    pub e2b: str = "",
+    @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
+    pub second: str = "",
+    @cli.Command(help: "Let the model ask up to this many others at once, which only look. A quarter of the budget is theirs")
+    pub helpers: u64 = 0,
+    @cli.Command(help: "A file with the MCP servers to offer. They run without our limits")
+    pub mcp: str = "",
+    @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+    pub think: str = "",
+    @cli.Command(help: "Take this folder along though Git ignores it, such as target. May be repeated")
+    pub with: Vec<str> = [],
+    @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
+    pub prepare: str = "",
+    @cli.Command(help: "Run this before each check; what it changes, as a formatter does, is part of the change")
+    pub tidy: str = "",
+    @cli.Command(short: "e", help: "A TypeScript or JavaScript extension to load. May be repeated")
+    pub extension: Vec<str> = [],
+    @cli.Command(help: "A flag of an extension, as NAME or NAME=VALUE. May be repeated")
+    pub flag: Vec<str> = [],
+    @cli.Command(help: "Go on when an extension does not load, without what it guards")
+    pub allow_unloaded: bool = false,
+}
+
+pub fn RunOptions.job(o: RunOptions, me: str) -> Job needs { Machine } fails { Failed } {
+    if o.task.len() > 1 { fail Failed { why: "put the task in quotes" } }
+    let task = if o.task.is_empty() { "" } else { o.task[0].clone() }
+    if std.text.trim(task).is_empty() && o.issue.is_empty() || std.text.trim(o.check).is_empty() { fail Failed { why: "give a task or an --issue, and a --check that says when it is done" } }
+    Job {
+        task, issue: o.issue.clone(), check: o.check.clone(), dir: o.dir.clone(), rev: o.rev.clone(),
+        limits: Limits { budget: o.budget, minutes: o.minutes }, network: network_of(o.network)?,
+        engine: engine_of(o.engine)?, model: o.model.clone(), url: outer_or(o.engine, o.url),
+        e2b: o.e2b.clone(), second: o.second.clone(), helpers: few(o.helpers)?, servers: o.mcp.clone(),
+        think: o.think.clone(), with: o.with.clone(), prepare: o.prepare.clone(), tidy: o.tidy.clone(),
+        extensions: o.extension.clone(), flags: o.flag.clone(), allow_unloaded: o.allow_unloaded, me: me.clone(),
+    }
+}

@@ -17,7 +17,7 @@ pub fn token_cli(provider: str, account: u64, list: bool, force_refresh: bool = 
         let url = signed_address(provider)?
         if url.is_empty() { fail Failed { why: "there is no provider $provider, nor an MCP server of that name; the providers are ${std.text.join(known, ", ")}" } }
         let token = if force_refresh { token_fresh(url)? } else { token_for(url)? }
-        if token.is_empty() { fail Failed { why: "there is no sign-in to $provider; `agent mcp login $provider` makes one" } }
+        if token.is_empty() { fail Failed { why: "there is no sign-in to $provider; `code-agent mcp login $provider` makes one" } }
         if account > 1 { fail Failed { why: "there is one sign-in to $provider" } }
         std.sys.Stdio.write_out(if list { "1  $url\n" } else { "$token\n" })?
         return 0
@@ -144,7 +144,7 @@ pub fn auth_cli(what: str, file: str, show: bool) -> u8 needs { Machine, std.sys
         },
         "key" => {
             if file.is_empty() {
-                if std.sys.Stdio.is_tty(1) && !show { fail Failed { why: "that would show the master key on the screen: say --show, or hand it on, as `agent auth key | ssh HOST agent auth key -`" } }
+                if std.sys.Stdio.is_tty(1) && !show { fail Failed { why: "that would show the master key on the screen: say --show, or hand it on, as `code-agent auth key | ssh HOST agent auth key -`" } }
                 std.sys.Stdio.write_out("${start_master_hex()?}\n")?
             } else {
                 let new: str = file.clone()

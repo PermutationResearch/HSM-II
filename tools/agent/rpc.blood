@@ -49,6 +49,8 @@ pub struct Rpc {
     out: Vec<str> = []
     /// Commands that wait until no turn runs.
     later: Vec<str> = []
+    /// Commands following a session boundary belong to the next child.
+    pending_host: Vec<std.json.Value> = []
     asks: Vec<RpcAsked> = []
     questions: Vec<RpcQuestion> = []
     next: u64 = 0
@@ -121,7 +123,11 @@ pub fn rpc_asked(words: [str]) -> Option<(str, Vec<str>)> {
 
 fn quote(text: str) -> str { std.json.encode(text) }
 fn json_list(all: Vec<str>) -> str { "[${std.text.join([a.clone() for a in all], ",")}]" }
-fn rpc_texts(all: [Waiting]) -> str { json_list([quote(w.text) for w in all]) }
+/// OMB ca_session/queue_view: the visible chip identifies a queued message,
+/// even when it consists solely of an image. The payload stays in Waiting.
+fn Waiting.chip(w: Waiting) -> str { if w.text.is_empty() && !w.images.is_empty() { "[Image]" } else { w.text.clone() } }
+
+fn rpc_texts(all: [Waiting]) -> str { json_list([quote(w.chip()) for w in all]) }
 fn text_block(text: str) -> str { "{\"type\":\"text\",\"text\":${quote(text)}}" }
 fn rpc_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
@@ -305,10 +311,15 @@ fn Rpc.result(mut r: Rpc, name: str, text: str) needs { Machine, std.sys.Stdio }
 /// Hands the next steering message to the child.
 fn Rpc.steer_now(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     if r.steering.is_empty() { return }
+    // A steer frame carries text only. Leave images for the next full
+    // prompt instead of silently discarding them during tool execution.
+    if !r.steering[0].images.is_empty() { return }
+    if r.steer_all { for w in r.steering { if !w.images.is_empty() { return } } }
     let take: Vec<Waiting> = if r.steer_all { [w.clone() for w in r.steering] } else { [r.steering[0].clone()] }
     r.steering = [r.steering[k].clone() for k in take.len()..r.steering.len()]
+    let text = std.text.join([w.text.clone() for w in take], "\n\n")
+    r.out.push("{\"steer\":${quote(text)},\"interruptMode\":${quote(r.interrupt)}}")
     for w in take {
-        r.out.push("{\"steer\":${quote(w.text)}}")
         if !w.ticket.is_empty() { r.owed.push(w.ticket.clone()) }
     }
     r.queue()?
@@ -385,6 +396,13 @@ fn Rpc.drain(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoErro
     if next.is_empty() { r.event("session_settled", "")?; return }
     let first = next[0].clone()
     first.text = std.text.join([w.text.clone() for w in next], "\n\n")
+    if next.len() > 1 {
+        let images: Vec<str> = []
+        for w in next {
+            for image in parts_of(std.json.Value.parse(w.images) ?? std.json.Value.Null) { images.push(image.encode()) }
+        }
+        if !images.is_empty() { first.images = json_list(images) }
+    }
     r.run(first)?
     for k in 1..next.len() { if !next[k].ticket.is_empty() { r.owed.push(next[k].ticket.clone()) } }
     r.queue()?
@@ -472,9 +490,10 @@ fn Rpc.hear(mut r: Rpc, text: str) needs { Machine, std.sys.Stdio } fails { std.
 
 /// The child has opened a chat: at the start, or because it was told to.
 fn Rpc.opened(mut r: Rpc, name: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let moved = r.ready
     r.chat = name.clone()
     r.state = .Null
-    r.todos = todos_of(name)
+    if moved { r.shell = ""; r.fresh = [] }
     // It starts with no tools of the host, so they are lent again.
     if !r.host_tools.is_empty() { r.lend() }
     if !r.ready {
@@ -482,6 +501,10 @@ fn Rpc.opened(mut r: Rpc, name: str) needs { Machine, std.sys.Stdio } fails { st
         r.line("{\"type\":\"ready\",\"protocolVersion\":1,\"supportedProtocolVersions\":[1,2],\"maxFrameBytes\":$RPC_FRAME,\"maxReassembledFrameBytes\":67108864,\"supportsBashExcludeFromContext\":true}")?
         r.tell("\"get\":\"commands\"", "announce", "", "")
     }
+    // OMB SessionTask.restore_todo also announces an empty list on a move
+    // so the host cannot display the previous branch's tasks.
+    r.todos = todos_in(r.session_desk())
+    if moved || r.todos != "[]" { r.event("todo_updated", ",\"phases\":${r.todos}")? }
     r.tell("\"get\":\"messages\"", "messages", "", "")
     r.keep_schemes()
     r.tell("\"get\":\"state\"", "cache", "", "")
@@ -497,10 +520,10 @@ fn Rpc.opened(mut r: Rpc, name: str) needs { Machine, std.sys.Stdio } fails { st
 /// The answer of a command that opened another chat.
 fn Rpc.switched(mut r: Rpc, a: RpcAsked) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     let data = match a.command {
-        "open_session" => "{\"cancelled\":false,\"resumed\":${!a.arg.is_empty()},\"sessionId\":${quote(session_id(r.chat))},\"sessionFile\":${quote(session_file(r.chat))}}",
+        "open_session" => "{\"cancelled\":false,\"resumed\":${!a.arg.is_empty()},\"sessionId\":${quote(session_id(r.chat))},\"sessionFile\":${quote(r.session_file())}}",
         "branch" => "{\"cancelled\":false,\"text\":${quote(a.arg)}}",
         "navigate_tree" => "{\"cancelled\":false,\"editorText\":${quote(a.arg)}}",
-        "handoff" => "{\"savedPath\":${quote(session_file(r.chat))}}",
+        "handoff" => "{\"savedPath\":${quote(r.session_file())}}",
         // A setting that took a new child; the answer was made before.
         "set_auto_compaction" | "set_auto_retry" | "set_cache_warming" => a.arg,
         _ => "{\"cancelled\":false}",
@@ -638,7 +661,9 @@ fn Rpc.models_answer(mut r: Rpc, a: RpcAsked) needs { Machine, std.sys.Stdio } f
     r.done(a.ticket, a.command, "{\"rows\":${json_list(rows)},\"recent\":0,\"total\":${fit.len()}}")?
 }
 
-fn session_file(name: str) -> str needs { std.sys.Env } { std.path.join(desk_of(name), "turns.jsonl") }
+fn Rpc.session_desk(r: Rpc) -> str needs { std.sys.Env } { std.path.join(r.state_folder(), r.chat) }
+
+fn Rpc.session_file(r: Rpc) -> str needs { std.sys.Env } { std.path.join(r.session_desk(), "turns.jsonl") }
 
 fn commands_of(data: std.json.Value) -> str {
     let out: Vec<str> = []
@@ -721,9 +746,16 @@ fn Rpc.messages_answer(mut r: Rpc, a: RpcAsked, all: Vec<str>) needs { Machine, 
         "get_branch_messages" => r.done(a.ticket, a.command, "{\"messages\":${json_list(["{\"entryId\":\"m$k\",\"text\":${quote(words[k])}}" for k in 0..all.len() if roles[k] == "user"])}}")?,
         "get_entries" | "get_tree" => r.entries(a, all)?,
         "get_session_stats" => {
-            let used = dig(r.state, ["used"]).as_i64() ?? 0
+            // OMP separates cache hits/writes from uncached input. Blood
+            // includes both in prompt_tokens. Context occupancy is neither.
+            let desk = r.session_desk()
+            let totals = counts(desk)
+            let sent = totals[0]
+            let read = std.num.min(sent, totals[2])
+            let written = std.num.min(sent - read, totals[4])
+            let premium = premium_requests(desk)
             let cost = dig(r.state, ["cost"]).as_f64() ?? 0.0
-            r.done(a.ticket, a.command, "{\"sessionFile\":${quote(session_file(r.chat))},\"sessionId\":${quote(session_id(r.chat))},\"userMessages\":${how_many(roles, "user")},\"assistantMessages\":${how_many(roles, "assistant")},\"toolCalls\":${how_many(roles, "toolResult")},\"toolResults\":${how_many(roles, "toolResult")},\"totalMessages\":${all.len()},\"tokens\":{\"input\":$used,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":$used},\"cost\":${std.text.fmt_f64_fixed(cost, 4)}}")?
+            r.done(a.ticket, a.command, "{\"sessionFile\":${quote(r.session_file())},\"sessionId\":${quote(session_id(r.chat))},\"userMessages\":${how_many(roles, "user")},\"assistantMessages\":${how_many(roles, "assistant")},\"toolCalls\":${how_many(roles, "toolResult")},\"toolResults\":${how_many(roles, "toolResult")},\"totalMessages\":${all.len()},\"tokens\":{\"input\":${sent - read - written},\"output\":${totals[1]},\"cacheRead\":$read,\"cacheWrite\":$written,\"total\":${sent + totals[1]}},\"premiumRequests\":$premium,\"contextUsage\":${rpc_context(r.state)},\"cost\":${std.text.fmt_f64_fixed(cost, 4)}}")?
         },
         "branch" | "fork" | "navigate_tree" => r.go_back(a, all, roles, words)?,
         "set_label" => {
@@ -746,7 +778,7 @@ fn spoken_text(message: str) -> str {
     std.text.join([text_at(p, "text") for p in parts_of(dig(v, ["content"])) if text_at(p, "type") == "text"], "")
 }
 
-fn Rpc.labels(r: Rpc) -> str needs { std.sys.Env } { std.path.join(desk_of(r.chat), "rpc-labels") }
+fn Rpc.labels(r: Rpc) -> str needs { std.sys.Env } { std.path.join(r.session_desk(), "rpc-labels") }
 
 /// The chat as entries, each the child of the one before.
 fn Rpc.entries(mut r: Rpc, a: RpcAsked, all: [str]) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
@@ -798,26 +830,72 @@ fn Rpc.go_back(mut r: Rpc, a: RpcAsked, all: [str], roles: [str], words: [str]) 
     r.order(order, "switch", a.command, a.ticket, if before { words[at] } else { "" })
 }
 
+/// Report only names, never role definitions or provider settings. Resolve
+/// overrides the same way as Settings.preset and /modelpreset switch.
+priv fn rpc_model_presets(s: Settings) -> str {
+    let names: Vec<str> = []
+    for layer in [s.own.clone(), s.profile.clone(), s.run.clone(), s.over.clone()] {
+        for name in names_in(dig(layer, ["modelPresets"])) {
+            if !name.is_empty() && !names.contains(name) && s.value("modelPresets", name) is .Some(v) && v is .Object { .. } {
+                names.push(name.clone())
+            }
+        }
+    }
+    std.Vec.sort_by(mut names) { a, b => std.text.lower(a).cmp(std.text.lower(b)) }
+    let chosen = s.word("", "modelPreset", "modelPreset", "")
+    let active = if names.contains(chosen) { std.json.encode(chosen) } else { "null" }
+    "{\"names\":${std.json.encode(names)},\"active\":$active}"
+}
+
+priv fn rpc_boundaries(limit: u64, window: u64, ahead: bool) -> str {
+    if window == 0 || limit == 0 || limit > window { return "null" }
+    let percent = limit.to_f64() * 100.0 / window.to_f64()
+    // Mind.look_ahead starts at eight tenths of the compaction limit.
+    let speculation = if ahead { std.text.fmt_f64_fixed(percent * 0.8, 6) } else { "null" }
+    "{\"thresholdPercent\":${std.text.fmt_f64_fixed(percent, 6)},\"speculationPercent\":$speculation}"
+}
+
+/// The window and both markers must use the same denominator. Mind.room is
+/// the trigger in tokens, not the window. External engines own their context.
+priv fn rpc_compaction(m: Mind) -> (u64, str) needs { Machine } {
+    if !(m.engine is .Local) { return (0, "null") }
+    let c = m.choice() ?? return (0, "null")
+    let room = m.how.room.clone()
+    let window = room.window(m.model, c.room)
+    if !room.on || room.methods.is_empty() { return (window, "null") }
+    let ahead = room.ahead && room.endpoint.is_empty() && room.methods[0] == "remote" && m.seals(c, "")
+    (window, rpc_boundaries(m.room, window, ahead))
+}
+
+fn rpc_context(s: std.json.Value) -> str {
+    let used = dig(s, ["used"]).as_i64() ?? 0
+    let window = dig(s, ["contextWindow"]).as_i64() ?? 0
+    let room = if window > 0 { window } else { dig(s, ["room"]).as_i64() ?? 0 }
+    let percent = if room > 0 { std.text.fmt_f64_fixed(used.to_f64() * 100.0 / room.to_f64(), 2) } else { "0" }
+    "{\"tokens\":$used,\"contextWindow\":$room,\"percent\":$percent}"
+}
+
 /// `get_state`, from what the child last said of itself.
 fn Rpc.state_of(r: Rpc) -> str needs { Machine } {
     let s = r.state.clone()
     let model = text_at(s, "model")
-    let used = dig(s, ["used"]).as_i64() ?? 0
-    let room = dig(s, ["room"]).as_i64() ?? 0
-    let percent = if room > 0 { std.text.fmt_f64_fixed(used.to_f64() * 100.0 / room.to_f64(), 2) } else { "0" }
     let level = quote(r.level())
     let levels = json_list([quote(l) for l in ALL_LEVELS])
     let turns = dig(s, ["turns"]).as_i64() ?? 0
     let fast = r.pace == "on"
     let slow = r.pace == "slow"
+    let shortcuts = match s.get_view("continueShortcuts") { .Some(keys) => keys.encode(), .None => "[\".\",\"c\"]" }
+    let presets = match s.get_view("modelPresets") { .Some(value) => value.encode(), .None => "{\"names\":[],\"active\":null}" }
+    let automatic = r.auto_compaction && (dig(s, ["compactionEnabled"]).as_bool() ?? true)
+    let boundaries = if automatic { dig(s, ["compactionBoundaries"]).encode() } else { "null" }
     let title = text_at(s, "title")
-    "{${if model.is_empty() { "" } else { "\"model\":${model_object(model)}," }}\"thinkingLevel\":$level,\"configuredThinkingLevel\":$level,\"thinkingLevels\":$levels,\"isStreaming\":${r.busy},\"isCompacting\":false,\"steeringMode\":\"${if r.steer_all { "all" } else { "one-at-a-time" }}\",\"followUpMode\":\"${if r.follow_all { "all" } else { "one-at-a-time" }}\",\"interruptMode\":\"${r.interrupt}\",\"sessionFile\":${quote(session_file(r.chat))},\"sessionId\":${quote(session_id(r.chat))},\"sessionName\":${quote(title)},\"fastModeEnabled\":$fast,\"fastModeActive\":$fast,\"fastModeSupported\":true,\"slowModeEnabled\":$slow,\"slowModeSupported\":true,\"tokensPerSecond\":null,\"planModeEnabled\":${dig(s, ["plan"]).as_bool() ?? false},\"extendedContextEnabled\":false,\"computerActive\":false,\"dictationAvailable\":false,\"advisorEnabled\":false,\"advisors\":[],\"autoCompactionEnabled\":${r.auto_compaction},\"messageCount\":${turns * 2},\"queuedMessageCount\":${r.steering.len() + r.follow.len()},\"hasPendingAsyncWork\":false,\"isSettled\":${r.settled()},\"queuedMessages\":{\"steering\":${rpc_texts(r.steering)},\"followUp\":${rpc_texts(r.follow)}},\"todoPhases\":${r.todos},\"systemPrompt\":[],\"dumpTools\":[],\"contextUsage\":{\"tokens\":$used,\"contextWindow\":$room,\"percent\":$percent},\"goal\":${goal_json(s)}}"
+    "{${if model.is_empty() { "" } else { "\"model\":${model_object(model)}," }}\"thinkingLevel\":$level,\"configuredThinkingLevel\":$level,\"thinkingLevels\":$levels,\"isStreaming\":${r.busy},\"isCompacting\":false,\"steeringMode\":\"${if r.steer_all { "all" } else { "one-at-a-time" }}\",\"followUpMode\":\"${if r.follow_all { "all" } else { "one-at-a-time" }}\",\"interruptMode\":\"${r.interrupt}\",\"sessionFile\":${quote(r.session_file())},\"sessionId\":${quote(session_id(r.chat))},\"sessionName\":${quote(title)},\"fastModeEnabled\":$fast,\"fastModeActive\":$fast,\"fastModeSupported\":true,\"slowModeEnabled\":$slow,\"slowModeSupported\":true,\"tokensPerSecond\":null,\"planModeEnabled\":${dig(s, ["plan"]).as_bool() ?? false},\"extendedContextEnabled\":false,\"computerActive\":false,\"dictationAvailable\":false,\"advisorEnabled\":false,\"advisors\":[],\"autoCompactionEnabled\":$automatic,\"modelPresets\":$presets,\"compactionBoundaries\":$boundaries,\"messageCount\":${turns * 2},\"queuedMessageCount\":${r.steering.len() + r.follow.len()},\"hasPendingAsyncWork\":false,\"isSettled\":${r.settled()},\"queuedMessages\":{\"steering\":${rpc_texts(r.steering)},\"followUp\":${rpc_texts(r.follow)}},\"todoPhases\":${r.todos},\"systemPrompt\":[],\"dumpTools\":[],\"contextUsage\":${rpc_context(s)},\"continueShortcuts\":$shortcuts,\"loop\":${dig(s, ["rpcLoop"]).encode()},\"goal\":${goal_json(s)}}"
 }
 
 // ------------------------------------------------------------------- todos
 
-fn todos_of(chat: str) -> str needs { Machine } {
-    let steps = std.json.decode<Steps>(file_text(std.path.join(desk_of(chat), "todo.json")) ?? "{}") ?? Steps {}
+fn todos_in(desk: str) -> str needs { Machine } {
+    let steps = std.json.decode<Steps>(file_text(std.path.join(desk, "todo.json")) ?? "{}") ?? Steps {}
     let phases: Vec<str> = []
     for x in steps.items { if !phases.contains(x.phase) { phases.push(x.phase.clone()) } }
     json_list(["{\"name\":${quote(p)},\"tasks\":${json_list(["{\"content\":${quote(x.text)},\"status\":\"${match x.state { "doing" => "in_progress", "done" => "completed", "dropped" => "abandoned", _ => "pending" }}\"}" for x in steps.items if x.phase == p])}}" for p in phases])
@@ -831,8 +909,12 @@ fn Rpc.set_todos(mut r: Rpc, id: str, phases: std.json.Value) needs { Machine, s
             steps.items.push(Step { text: text_at(x, "content"), state: state.clone(), phase: text_at(p, "name") })
         }
     }
-    let _ = try std.sys.Fs.write_atomic(std.path.join(desk_of(r.chat), "todo.json"), std.json.encode(steps))
-    r.todos = todos_of(r.chat)
+    if (try std.sys.Fs.write_atomic(std.path.join(r.session_desk(), "todo.json"), std.json.encode(steps))) is .Err(_) {
+        r.wrong(id, "set_todos", "could not save session tasks")?
+        return
+    }
+    r.todos = todos_in(r.session_desk())
+    r.event("todo_updated", ",\"phases\":${r.todos}")?
     r.done(id, "set_todos", "{\"todoPhases\":${r.todos}}")?
 }
 

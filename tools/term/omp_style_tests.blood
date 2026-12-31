@@ -1,0 +1,151 @@
+namespace bterm
+
+test "composer effort is independent of model, file and branch at both widths" {
+    let home = BtOmp { dock: true }
+    bt_omp_metadata(mut home, "provider\tstudio\nmodel\tstudio/small\neffort\thigh\nomp_effort\tfull\npath\tsrc\ngit\tmain\nstream\t23 tok/s")
+    assert home.model == "studio/small" && home.provider == "studio" && home.rate == "23 tok/s"
+    assert home.cycle_effort && home.effort == "high" && !home.compact_effort
+    for w in [368.0f32, 1000.0f32] {
+        let .Some(box) = bt_omp_layout(home, w, 640.0) else { assert false; return }
+        let slot = bt_effort_slot(home, box)
+        assert (slot > 0.0) == (w > 900.0)
+        let x = if slot > 0.0 { 23.0 + box.pill + slot * 0.5 } else { 33.0 }
+        assert bt_omp_control_press(home, box, x) == "\x1b[Z"
+        assert bt_omp_control_press(home, box, 13.0 + box.pill * 0.75) == "\x1bp"
+        let start = 23.0 + box.pill + if slot > 0.0 { slot + 10.0 } else { 0.0 }
+        let (folder, git) = bt_omp_chips(home, box)
+        assert bt_omp_control_press(home, box, start + folder * 0.5) == "review-files"
+        assert bt_omp_control_press(home, box, start + folder + 6.0 + git * 0.5) == "review-git"
+        let chat = BtOmpChat { editor: home.clone(), box: box.clone(), busy: false }
+        assert bt_omp_chat_press(chat, box.left + x, box.top + 56.0, w, 640.0) == "\x1b[Z"
+        chat.busy = true
+        assert bt_omp_chat_press(chat, box.left + x, box.top + 56.0, w, 640.0).is_empty()
+    }
+}
+
+test "old effort reports do not cycle a remapped key or discard the draft" {
+    let home = BtOmp {}
+    bt_omp_metadata(mut home, "model\tstudio/small\neffort\tpersistent")
+    let .Some(box) = bt_omp_layout(home, 1000.0, 640.0) else { assert false; return }
+    assert bt_omp_control_press(home, box, 33.0) == "\x1bp"
+    bt_omp_metadata(mut home, "omp_effort\tcompact")
+    assert bt_omp_control_press(home, box, 33.0) == "\x1b[Z"
+    assert bt_omp_effort_level("persistent") == 4 && bt_omp_effort_level("max") == 6
+}
+
+test "effort picker and composer show an empty track at default and a measured arc at every other stop" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 16.0, 16.0), 0u64)
+    let white = ui.Color.from_rgb(0xFFFFFF, 1.0)
+    for compact in [true, false] {
+        for i in 0u64..BT_EFFORT_LABELS.len() {
+            c.begin()
+            let amount = bt_omp_effort_level(BT_EFFORT_LABELS[i]).to_f32() / (BT_EFFORT_LABELS.len() - 1).to_f32()
+            bt_effort_ring(mut c, amount, white.scale_alpha(0.36), white, compact)
+            assert c.len() == (if i == 0 { 1u64 } else { 2u64 }) && c.dropped() == 0
+        }
+    }
+}
+
+test "Codex provider tile draws the cloud gradient and white prompt inside one canvas" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 14.5, 14.5), 0u64)
+    bt_mark_codex(mut c)
+    assert c.tri_len() == 36 && c.len() == 3 && c.dropped() == 0
+    assert bt_codex_ink(1.75).r > bt_codex_ink(7.25).r && bt_codex_ink(7.25).r > bt_codex_ink(12.75).r
+}
+
+test "effort heat gates glow and fire and hides the middle tick" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 465.0, 22.0), 0u64)
+    for heat in [0.0f32, 0.2f32, 0.4f32, 0.6f32, 0.8f32, 1.0f32] {
+        c.begin()
+        bt_effort_halo(mut c, 465.0, heat, 1.5)
+        assert c.dropped() == 0 && (c.len() > 0) == (heat >= 0.6)
+    }
+    c.begin()
+    bt_flux_sparks(mut c, 465.0, 1.5)
+    assert c.len() > 0 && c.dropped() == 0
+    c.begin()
+    bt_omp_effort_marks(mut c, 465.0, 307.0, ui.Color.from_rgb(0x89869D, 1.0))
+    assert c.len() == 5 && c.dropped() == 0
+}
+
+test "effort glow falls away from both round shoulders and fire gains a second core" {
+    let mass = 0.0f32
+    for i in 0u64..BT_EFFORT_BLUR.len() {
+        assert BT_EFFORT_BLUR[i] > 0.0
+        if i > 0 { assert BT_EFFORT_BLUR[i] < BT_EFFORT_BLUR[i - 1] }
+        mass += BT_EFFORT_BLUR[i]
+    }
+    assert (mass - 1.0).abs() < 0.0001
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 465.0, 22.0), 0u64)
+    c.begin()
+    bt_effort_halo(mut c, 307.0, 0.6, 1.5)
+    let outer = c.len()
+    c.begin()
+    bt_effort_halo(mut c, 465.0, 1.0, 1.5)
+    assert c.len() > outer && c.dropped() == 0
+    c.begin()
+    bt_effort_rim(mut c, 21.0)
+    assert c.len() == 0
+    bt_effort_rim(mut c, 307.0)
+    assert c.len() > 0 && c.dropped() == 0
+    assert bt_flux_columns(307.0, 0.6) == 154
+    assert bt_flux_columns(307.0, 0.2) == 77
+}
+
+test "Tern flux repeats every minute, holds two 60 Hz samples and freezes with reduced motion" {
+    assert bt_effort_phase(ui.Time.from_ns(675_000_000u64), false) == 0.0
+    assert bt_effort_phase(ui.Time.from_ns(16_666_667u64), true) == 0.0
+    assert bt_effort_phase(ui.Time.from_ns(33_333_334u64), true) > 0.0
+    assert bt_effort_phase(ui.Time.from_ns(60_000_000_000u64), true) == 0.0
+    let grid = bt_flux_grid()
+    assert (bt_flux_noise(grid, -1.75, 2.0) - bt_flux_noise(grid, 14.25, 2.0)).abs() < 0.001
+    assert (bt_flux_drift(0.6, 1.0) - 1.6).abs() < 0.001
+    assert bt_flux_drift(1.0, 1.0) == 4.0
+    assert bt_effort_heat(4.0 / 6.0) == 0.6
+    let start = ui.rgb_bytes(0x4A76D2)
+    let tail = ui.rgb_bytes(0x385587)
+    let initial = bt_flux_sample(grid, start, tail, 307.0, 0.6, 0.0, 50.0, 11.0)
+    let moving = bt_flux_sample(grid, start, tail, 307.0, 0.6, 0.5, 50.0, 11.0)
+    assert initial != moving
+}
+
+test "effort animation wakes only the focused model picker after the chart settles" {
+    let m = cht_model()
+    let .Some(id) = ly_active_pane(m.ws) else { assert false; return }
+    m.panes.push(cht_pane(id))
+    m.is_focused = true
+    m.preferred_motion = .Full
+    m.panes[0].state.term = vt.Terminal.new(24u64, 100u64)
+    m.panes[0].state.term.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | model | 1\r\nSearch: \r\n> local/model\r\nScope: 1|0|high|0|local")
+    bt_frontier_step(mut m, 0)
+    bt_frontier_step(mut m, 700_000_000)
+    assert !m.panes[0].omp_frontier.active && bt_effort_running(m, 0)
+    let due = m.panes[0].omp_frontier.effort_due_ns
+    assert due > 720_000_000 && due < 740_000_000
+    m.dirty = false
+    bt_frontier_step(mut m, 720_000_000)
+    assert !m.dirty
+    bt_frontier_step(mut m, due)
+    assert m.dirty && m.panes[0].omp_frontier.effort_due_ns > due
+    m.is_focused = false
+    bt_frontier_step(mut m, 740_000_000)
+    assert m.panes[0].omp_frontier.effort_due_ns == 0
+    m.is_focused = true
+    m.preferred_motion = .Reduced
+    assert !bt_effort_running(m, 0)
+    m.preferred_motion = .Full
+    m.panes[0].state.term.feed_str("\r\x1b[2KScope: 1|0|default|0|local")
+    assert !bt_effort_running(m, 0)
+    m.panes[0].state.term.feed_str("\x1b[?1049l")
+    assert !bt_effort_running(m, 0)
+}
+
+test "effort ticks sit at the measured capsule ends" {
+    assert (bt_effort_stop(461.0, 1u64) - 65.83).abs() < 0.01
+    assert bt_effort_stop(461.0, 6u64) == 450.0
+    for width in [190.0f32, 240.0f32, 461.0f32] {
+        for i in 1u64..BT_EFFORT_LABELS.len() {
+            assert bt_effort_index(bt_effort_stop(width, i), width) == i
+        }
+    }
+}

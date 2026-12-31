@@ -32,8 +32,11 @@ pub fn Places.based_on(p: Places, given: str) -> Held needs { Disk } fails { Ref
 /// The commits made in a checkout that no ref of its folder's repository
 /// reaches, the newest first. Removing the checkout would lose them.
 pub fn Places.only_here(p: Places, r: Record) -> Vec<str> needs { Disk } fails { Refused } {
-    if r.start.is_empty() { return [] }
-    let commit = p.commits(r)?
+    p.only_here_at(r, p.commits(r)?)?
+}
+
+priv fn Places.only_here_at(p: Places, r: Record, commit: str) -> Vec<str> needs { Disk } fails { Refused } {
+    if r.start.is_empty() || commit == r.start { return [] }
     let out: Vec<str> = []
     for id in std.text.lines(p.repo(r).git(["rev-list", "${r.start}..$commit"])?) {
         // A commit the folder does not have at all makes git say no.
@@ -134,13 +137,16 @@ pub fn stale_delay() -> i64 needs { Disk } fails { Refused } {
 }
 
 /// Marks a checkout whose folder now holds all it has. Gives when it goes.
-pub fn Places.mark_stale(p: Places, name: str) -> Option<i64> needs { Disk } fails { Refused } {
+pub fn Places.mark_stale(p: Places, name: str, applied: str) -> Option<i64> needs { Disk } fails { Refused } {
     let after = stale_delay()?
     if after == 0 { return .None }
     let r = p.record(name)?
-    if !p.only_here(r)?.is_empty() || !p.nested_work(r)?.is_empty() { return .None }
+    // Check and remember the same commit. A later edit must invalidate the
+    // purge mark, so keep the exact tree considered by apply when available.
     let head = p.commits(r)?
-    r.stale = .Some(Stale { at: std.sys.Clock.wall().ns, tree: p.snapshot(r)?, head })
+    if !p.only_here_at(r, head)?.is_empty() || !p.nested_work(r)?.is_empty() { return .None }
+    let tree = if applied.is_empty() { p.snapshot(r)? } else { applied.clone() }
+    r.stale = .Some(Stale { at: std.sys.Clock.wall().ns, tree, head })
     p.save(r)?
     .Some(std.sys.Clock.wall().ns + after)
 }

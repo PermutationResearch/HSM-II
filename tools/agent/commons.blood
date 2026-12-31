@@ -163,7 +163,7 @@ priv fn keep_server(folder: str) -> u8 needs { Serving } fails { Failed, std.sys
     for a in s.args { std.sys.arg(mut cmd, a) }
     std.sys.in_dir(mut cmd, text_at(spec, "dir"))
     let env: Vec<str> = []
-    for pair in std.sys.Env.vars() { if !s.env.contains(pair.0) { env.push("${pair.0}=${pair.1}") } }
+    for pair in std.sys.Env.vars() { if pair.0 != "BLOOD_KNOWLEDGE_URL" && !s.env.contains(pair.0) { env.push("${pair.0}=${pair.1}") } }
     for key in s.env.keys() { env.push("$key=${s.env.get(key) ?? ""}") }
     cmd.env = .Some(env)
     let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?

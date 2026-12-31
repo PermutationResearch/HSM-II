@@ -65,7 +65,7 @@ priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Fai
         for a in v.args { std.sys.arg(mut cmd, a) }
         std.sys.in_dir(mut cmd, if v.cwd.is_empty() { s.root.clone() } else { v.cwd.clone() })
         let env: Vec<str> = []
-        for pair in std.sys.Env.vars() { if !v.env.contains(pair.0) { env.push("${pair.0}=${pair.1}") } }
+        for pair in std.sys.Env.vars() { if pair.0 != "BLOOD_KNOWLEDGE_URL" && !v.env.contains(pair.0) { env.push("${pair.0}=${pair.1}") } }
         for key in v.env.keys() { env.push("$key=${v.env.get(key) ?? ""}") }
         cmd.env = .Some(env)
         let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run MCP server $name: ${kind.message()}" } }

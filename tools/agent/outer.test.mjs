@@ -45,7 +45,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       let done = "written";
       try { writeFileSync("../outside.txt", "x"); } catch { done = "refused"; }
       say("outside " + done + ", key " + (process.env.STAND_KEY ?? "none") + ", other " + (process.env.OTHER_KEY ?? "none"));
-    } else say("hello from outside");
+    } else if (text.includes("Write down what is needed")) say("SUMMARY-9" + (text.includes("first words") ? " of all" : ""));
+    else if (text.includes("Which facts from it")) say("- The door is blue.");
+    else if (text.includes("A question beside the work")) say("BESIDE-7" + (text.includes("first words") ? " knowing" : ""));
+    else say("hello from outside");
     out({ id: m.id, result: { stopReason: "end_turn" } });
   } else if (m.method === "session/cancel") {
     writeFileSync("cancelled", "yes");
@@ -321,4 +324,54 @@ for await (const line of createInterface({ input: process.stdin })) {
   );
   assert.notEqual(ours.status, 0);
   assert.match(ours.stderr, /holds only another maker's program/);
+});
+
+const prompts = (l) =>
+  l
+    .got()
+    .filter((m) => m.method === "session/prompt")
+    .map((m) => m.params.prompt[0].text);
+const hellos = (c) => c.all().split("hello from outside").length - 1;
+
+test("/compact, /btw and /learn work with it, and the summary stays in every question", async (t) => {
+  const l = lab(t);
+  const c = l.chat();
+  c.send({ say: "first words" });
+  await c.until(() => hellos(c) > 0);
+  c.send({ say: "/btw what is it?" });
+  await c.until(() => c.all().includes("BESIDE-7 knowing"));
+  c.send({ say: "/learn" });
+  await c.until(() => c.all().includes("The door is blue."));
+  c.send({ say: "/compact" });
+  await c.until(() => c.all().includes("summed up"));
+  const before = hellos(c);
+  c.send({ say: "second words" });
+  await c.until(() => hellos(c) > before);
+  const between = hellos(c);
+  c.send({ say: "third words" });
+  await c.until(() => hellos(c) > between);
+  await c.end();
+  const [second, third] = prompts(l).slice(-2);
+  // It keeps no talk between two questions, so each brings the summary, once.
+  for (const p of [second, third]) {
+    assert.equal(p.split("SUMMARY-9 of all").length, 2, p);
+    assert.doesNotMatch(p, /first words/);
+  }
+  assert.match(third, /second words[^]*third words$/);
+});
+
+test("/handoff starts a chat with it that keeps knowing the summary", async (t) => {
+  const l = lab(t);
+  const c = l.chat();
+  c.send({ say: "first words" });
+  await c.until(() => hellos(c) > 0);
+  c.send({ say: "/handoff" });
+  await c.until(() => c.all().includes("SUMMARY-9 of all"));
+  for (const words of ["second words", "third words"]) {
+    const n = hellos(c);
+    c.send({ say: words });
+    await c.until(() => hellos(c) > n);
+  }
+  await c.end();
+  for (const p of prompts(l).slice(-2)) assert.equal(p.split("SUMMARY-9 of all").length, 2, p);
 });

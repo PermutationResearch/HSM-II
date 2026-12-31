@@ -1,0 +1,97 @@
+namespace bterm
+
+test "ordinary shells are not Look blocks in a standalone build" {
+    assert !bt_look_launch("", "")
+    assert !bt_look_launch("/bin/zsh", "")
+    assert !bt_look_launch("/bin/zsh", "/fixture/bin/look")
+    assert bt_look_launch("/fixture/bin/look --file sample", "/fixture/bin/look")
+}
+
+test "completion learning needs two actual accepts and a dominant share" {
+    let memory: Vec<BtCompletionChoice> = []
+    let menu = bt_completion_list(1, ["ca", "cat", "call", "cargo", "cargo", "car", "exit", "ca", "ca\n"])
+    menu.scope = "fixture"
+    assert menu.items == ["cat", "call", "cargo", "car"]
+    menu.selected = 2
+    bt_completion_accepted(mut memory, menu, false)
+    assert memory.is_empty()
+    bt_completion_accepted(mut memory, menu, true)
+    let first = menu.clone()
+    first.selected = 0
+    bt_completion_rank(mut first, memory.view_of())
+    assert first.items == menu.items
+    bt_completion_accepted(mut memory, menu, true)
+    menu.selected = 1
+    bt_completion_accepted(mut memory, menu, true)
+    let ranked = menu.clone()
+    ranked.selected = 0
+    bt_completion_rank(mut ranked, memory.view_of())
+    assert ranked.items == ["cargo", "cat", "call", "car"]
+    assert ranked.selected == 0 && bt_completion_suffix(ranked) == "rgo"
+    menu.selected = 3
+    bt_completion_accepted(mut memory, menu, true)
+    let ambiguous = menu.clone()
+    ambiguous.selected = 0
+    bt_completion_rank(mut ambiguous, memory.view_of())
+    assert ambiguous.items == menu.items
+    let reduced = bt_completion_list(1, ["ca", "cat", "call"])
+    reduced.scope = "fixture"
+    bt_completion_rank(mut reduced, memory.view_of())
+    assert reduced.items == ["cat", "call"]
+}
+
+test "shell ranking uses only the active pane folder and never changes the live command" {
+    let m = cht_model()
+    let .Some(id) = ly_active_pane(m.ws) else { assert false; return }
+    let pane = cht_pane(id)
+    pane.cwd = "/fixture/a"
+    m.panes.push(pane)
+    m.cfg.native_completion = true
+    let names: Vec<str> = ["ch", "cherry-pick", "checkout"]
+    assert bt_offer_completions(mut m, id, names.view_of()) is .Ok(_)
+    assert !m.completion.scope.contains("/fixture")
+    assert m.completion_memory.is_empty() && m.pending_msgs.is_empty()
+    let accepted = m.completion.clone()
+    accepted.selected = 1
+    bt_completion_accepted(mut m.completion_memory, accepted, true)
+    bt_completion_accepted(mut m.completion_memory, accepted, true)
+    assert bt_offer_completions(mut m, id, names.view_of()) is .Ok(_)
+    assert m.completion.items == ["checkout", "cherry-pick"]
+    assert bt_completion_current(m.completion, m.panes[0], true)
+    assert !bt_completion_current(m.completion, m.panes[0], false)
+    m.panes[0].cwd = "/fixture/b"
+    assert !bt_completion_current(m.completion, m.panes[0], true)
+    assert bt_offer_completions(mut m, id, names.view_of()) is .Ok(_)
+    assert m.completion.items == ["cherry-pick", "checkout"]
+    m.panes[0].mux_id += 1
+    assert !bt_completion_current(m.completion, m.panes[0], true)
+    m.panes[0].is_remote = true
+    assert bt_completion_scope(m.panes[0]).is_empty()
+    m.panes[0].block = true
+    assert bt_offer_completions(mut m, id, names.view_of()) is .Err(_)
+    assert m.completion_memory.len() == 2 && m.pending_msgs.is_empty()
+}
+
+test "completion memory excludes sensitive or unoffered strings and expires old acceptances" {
+    for word in ["--token", "secret", "password", "bearer", "api-key", "user@example.invalid",
+                 "NAME=value", "some/path", "key.pem", "two words", "1234", "abcdefghijabcdefghijabcdefghij"] {
+        assert bt_completion_key("fixture", word[0..1], word) is .None
+    }
+    assert bt_completion_key("", "cl", "clone") is .None
+    assert bt_completion_key("fixture", "", "clone") is .None
+    assert bt_completion_key("fixture", "xx", "clone") is .None
+    let memory: Vec<BtCompletionChoice> = []
+    let menu = bt_completion_list(3, ["cl", "clean", "clone"])
+    menu.scope = "fixture"
+    menu.selected = 2
+    bt_completion_accepted(mut memory, menu, true)
+    assert memory.is_empty()
+    menu.selected = 1
+    bt_completion_accepted(mut memory, menu, true)
+    let expired = memory[0].key.clone()
+    assert expired.len() == 64 && !expired.contains("clone")
+    menu.selected = 0
+    for i in 0u64..BT_COMPLETION_LIMIT { bt_completion_accepted(mut memory, menu, true) }
+    assert memory.len() == BT_COMPLETION_LIMIT
+    for entry in memory { assert entry.key != expired }
+}

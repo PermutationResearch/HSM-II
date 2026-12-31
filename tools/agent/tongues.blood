@@ -329,6 +329,12 @@ priv fn Mind.body_as(m: Mind, c: Choice, messages: [str], tools: str, live: bool
         .Replies => replies_body(c, messages, tools, live),
         .Gemini => gemini_body(c, messages, tools),
     }
+    // Apply before explicit CLI, provider and model fields, which take precedence.
+    if !m.cache_project.is_empty() {
+        if inference_key(m, c, messages, tools) is .Some(key) {
+            body = "${body[0..body.len() - 1]},\"prompt_cache_key\":\"$key\"}"
+        }
+    }
     body = m.how.ask.into_body(c, body)
     if !m.extra.is_empty() { body = with_more(body, std.json.Value.parse("{${m.extra}}") ?? std.json.Value.Null) }
     for_cloud(c, with_more(body, c.more))
@@ -519,8 +525,15 @@ pub fn Ear.hear(mut e: Ear, mut a: Answer, piece: str) -> Vec<(bool, str)> {
     show
 }
 
+/// What an OpenAI-style server means by `length`.
+pub const CUT_OFF: str = "the answer was cut off: it reached the most it may write (max_tokens)"
+
 /// Puts the parts together, once all are there.
 pub fn Ear.finish(mut e: Ear, mut a: Answer, model: str) {
+    if e.tongue is .Chat && !e.native && a.short() {
+        a.whole = false
+        if e.trouble.is_empty() { e.trouble = CUT_OFF.clone() }
+    }
     if e.tongue is .Chat || e.native { return }
     // It never says that it is done, only why it stopped.
     if e.tongue is .Gemini { a.whole = !e.end.is_empty() }
@@ -582,6 +595,7 @@ pub fn whole_answer(t: Tongue, model: str, text: str) -> Answer fails { Failed }
             let u = dig(v, ["usage"])
             a.usage = Usage { prompt_tokens: number_at(u, "prompt_tokens"), completion_tokens: number_at(u, "completion_tokens"), prompt_cache_hit_tokens: number_at(u, "prompt_cache_hit_tokens") }
             a.whole = true
+            a.cut = text_at(first, "finish_reason") == "length"
         },
         .Claude => {
             e.parts = parts_of(dig(v, ["content"]))

@@ -212,7 +212,7 @@ priv fn rules(network: Network, looking: bool, also: u64, closed: u64, caches: u
 /// name, so the places people keep private things in are hidden whole, and
 /// only what the work needs is shown again. `.Local` reaches only servers that
 /// the command itself started.
-priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str]) -> Vec<str> needs { Machine } {
+priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str], reads: bool) -> Vec<str> needs { Machine } {
     let out: Vec<str> = ["--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run"]
     // Without this a command could type into the terminal we run in. One with a
     // terminal of its own has only that one to type into, and needs it.
@@ -266,7 +266,8 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str]) -> Vec<str> 
     // A device mounted like this cannot be opened, moved or removed.
     let places = changing.clone()
     if s.looking { places.push(s.root.clone()) }
-    for p in secrets_in(places) { for a in ["--ro-bind-try", "/dev/null", p.clone()] { out.push(a.clone()) } }
+    let secret: Vec<str> = if reads { secrets_in(places) } else { [] }
+    for p in secret { for a in ["--ro-bind-try", "/dev/null", p.clone()] { out.push(a.clone()) } }
     for p in shut {
         let found = try std.sys.Fs.stat(p)
         let .Ok(f) = found else { continue }
@@ -291,6 +292,35 @@ priv fn secrets_in(folders: [str]) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
     if got is .Some(o) { for p in std.text.split(o.stdout, "\0") { if !p.is_empty() { out.push(p.clone()) } } }
     out
+}
+
+/// Says what kind of special file its argument is, if any.
+pub const KIND_OF: str = "[ -p \"$$1\" ] && echo 'a FIFO'; [ -S \"$$1\" ] && echo 'a socket'; [ -c \"$$1\" ] && echo 'a character device'; [ -b \"$$1\" ] && echo 'a block device'; true"
+
+/// Whether these are exactly the words with which we ask what is at a path.
+/// They read no file, so the whole checkout need not be searched for `.env`
+/// files first; that takes longer the larger it is, and one `read` asks four
+/// times. What is or leads to such a file is still asked with all of them
+/// closed, so the answer about it stays the same. Never add a program here
+/// that opens a file: a path can be swapped for another after we looked.
+priv fn Shop.only_asks(s: Shop, words: [str]) -> bool needs { std.sys.Fs, std.sys.Env } {
+    // A variable such as `BASH_ENV` or `LD_PRELOAD` would run code of the project in them.
+    if !shop_variables(s.scratch).is_empty() { return false }
+    // The programs themselves must be out of the reach of earlier commands.
+    if s.root == "/" || under("/bin/test", [s.root.clone()]) || under("/usr/bin/test", [s.root.clone()]) { return false }
+    for a in s.also { if a == "/" || under("/bin/test", [a.clone()]) || under("/usr/bin/test", [a.clone()]) { return false } }
+    let path = if words.len() == 3 && words[0] == "/bin/test" && (words[1] == "-e" || words[1] == "-f" || words[1] == "-d") { words[2].clone() }
+        else if words.len() == 5 && words[0] == "/bin/bash" && words[1] == "-c" && words[2] == KIND_OF { words[4].clone() }
+        else { return false }
+    let full = if path.starts_with("/") { path } else { std.path.join(s.root, path) }
+    !env_named(full) && !env_named(std.sys.Fs.resolve(full) ?? "")
+}
+
+/// The names that `secrets_in` looks for.
+pub fn env_named(path: str) -> bool {
+    let name = path[(std.text.rfind(path, "/") ?? return path == ".env") + 1..path.len()].clone()
+    if name != ".env" && !name.starts_with(".env.") { return false }
+    !name.ends_with(".example") && !name.ends_with(".sample") && !name.ends_with(".template")
 }
 
 priv fn under(path: str, folders: [str]) -> bool {
@@ -322,7 +352,7 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
             all.push("--gid")
             all.push("$uid")
         }
-        for a in s.walls(home, terminal, shut) { all.push(a.clone()) }
+        for a in s.walls(home, terminal, shut, !s.only_asks(words)) { all.push(a.clone()) }
     } else {
         // Nor the words that open the holders of language servers.
         let records = std.sys.Fs.resolve(desk_of("lsp-shared")) ?? ""
@@ -409,6 +439,8 @@ priv fn watch(cmd: std.sys.Command, seconds: u64, keep: u64) -> Ran needs { Mach
     let note: str = ""
     let ended: Option<std.sys.Exit> = .None
     let dropped: u64 = 0
+    // Most end at once: look soon, then less often.
+    let nap: u64 = 250_000
     while true {
         let got = try child.read_stdout_within(mut out, 200_000_000)
         let quiet = match got {
@@ -431,7 +463,8 @@ priv fn watch(cmd: std.sys.Command, seconds: u64, keep: u64) -> Ran needs { Mach
             // Something left running may hold the output open for ever.
             let done = try child.try_wait()
             if done is .Ok(state) && state is .Some(exit) { ended = .Some(exit); break }
-            std.sys.Clock.sleep(std.time.millis(5))
+            std.sys.Clock.sleep(std.time.nanos(nap))
+            nap = std.num.min(nap * 2, 5_000_000)
         }
     }
     // This also ends what the command left running.

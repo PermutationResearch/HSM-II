@@ -93,7 +93,7 @@ pub fn find(words: str) -> Vec<Hit> needs { Own } {
     let out: Vec<Hit> = []
     let w = std.text.lower(std.text.trim(words))
     if w.is_empty() { return out }
-    let all = events()
+    let all = all_events()
     std.Vec.sort_by(mut all) { a, b => b.made.cmp(a.made) }
     for e in all {
         for l in std.text.lines(std.sys.Fs.read_text(std.path.join(home(), "logs/${e.id}.log")) ?? "") {
@@ -110,7 +110,7 @@ pub struct Item { pub number: u64, pub title: str, pub open: bool, pub pull: boo
 
 /// What the repository holds as far as we know, with what we did about it.
 pub fn items(r: Repo) -> Vec<Item> needs { Own } {
-    let ours = [e.clone() for e in events() if e.repo == r.name]
+    let ours = [e.clone() for e in all_events() if e.repo == r.name]
     let talks = [t.clone() for t in threads() if t.repo == std.text.lower(r.name) || t.repo == r.name]
     let out: Vec<Item> = []
     for k in shelved(r) {

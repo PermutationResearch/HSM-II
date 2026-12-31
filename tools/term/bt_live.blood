@@ -1,0 +1,82 @@
+namespace bterm
+
+/// Stage scalar edits against the original TOML, then commit once. Preserve
+/// comments, the existing config error guard and the on-disk edit check.
+priv fn bt_configure(mut store: BtConfigStore, cfg: BtConfig, pairs: [str]) -> Result<(), str> needs { std.sys.Fs } {
+    if pairs.is_empty() || pairs.len() % 2u64 != 0 { return .Err("configure KEY VALUE [KEY VALUE ...]") }
+    if store.path.is_empty() { return .Err("no config path") }
+    if store.status is BtConfigStatus.Error(_) { return .Err("Fix config.toml before saving") }
+    let text = if store.stamp.exists { store.raw.clone() } else { cfg_render_toml(cfg) }
+    let catalog = bt_setting_catalog()
+    let seen: Vec<str> = []
+    let i = 0u64
+    while i < pairs.len() {
+        let key = pairs[i].clone()
+        let value = pairs[i + 1u64].clone()
+        let kind = ""
+        for field in catalog { if field.key == key { kind = field.kind.clone(); break } }
+        if kind.is_empty() || kind == "list" { return .Err("unknown or non-scalar setting $key") }
+        if seen.contains(key) { return .Err("duplicate setting $key") }
+        if kind == "bool" && value != "true" && value != "false" { return .Err("expected true or false for $key") }
+        if kind == "number" && (try std.num.parse_f64(value)) is .Err(_) { return .Err("expected a number for $key") }
+        if key == "theme" && bt_theme_index(value) is .None && !bt_has_name(bt_custom_themes(store.path).view_of(), value) { return .Err("there is no theme $value") }
+        text = cfg_apply_edit(text, key, value, kind == "text")?
+        seen.push(key)
+        i += 2
+    }
+    let checked = cfg_parse_toml(text)?
+    for warning in checked.warnings { if !store.warnings.contains(warning) { return .Err(warning.clone()) } }
+    match cio_stat_checked(store.path) {
+        .Err(msg) => return .Err(msg),
+        .Present(cur) => if cur != store.stamp { return .Err("Config changed on disk; reload before saving") },
+        .Missing => if store.stamp.exists { return .Err("Config was removed on disk; reload before saving") },
+    }
+    cio_write_atomic(mut store, text, .Loaded)
+}
+
+/// Project UTF-16 offsets onto the original, unwrapped draft.
+priv fn bt_omp_offset(text: str, offset: u64) -> Option<u64> {
+    let units = 0u64
+    let bytes = 0u64
+    for ch: u32 in std.text.chars(text) {
+        if units == offset { return .Some(bytes) }
+        units += if ch > 65535u32 { 2u64 } else { 1u64 }
+        bytes += if ch <= 127u32 { 1u64 } else if ch <= 2047u32 { 2u64 } else if ch <= 65535u32 { 3u64 } else { 4u64 }
+    }
+    if units == offset { .Some(bytes) } else { .None }
+}
+
+priv fn bt_units(text: str) -> u64 {
+    let units = 0u64
+    for ch: u32 in std.text.chars(text) { units += if ch > 65535u32 { 2u64 } else { 1u64 } }
+    units
+}
+
+priv fn bt_dock_command(text: str, props: std.json.Value, args: [str]) -> Result<str, str> {
+    let op = args[0].clone()
+    let source = bt_draft_source(text, props)
+    let len = bt_units(source)
+    let tag = "\"sf\":\"omp.editor\",\"id\":\"input\""
+    let busy = (try props.get("busy")) is .Ok(b) && b.as_bool() == .Some(true)
+    let ready = !busy && (try props.get("sendable")) is .Ok(r) && r.as_bool() == .Some(true)
+    if op == "state" && args.len() == 2 {
+        let selection = if (try props.get("selection_text")) is .Ok(value) { value.as_str() ?? "" } else { "" }
+        return .Ok("{$tag,\"text\":${std.json.encode(source)},\"len\":$len,\"selection\":${std.json.encode(selection)},\"busy\":$busy,\"sendable\":$ready}")
+    }
+    if busy { return .Err("chat is busy") }
+    if (op == "undo" || op == "redo") && args.len() == 2 { return .Ok("{$tag,\"ev\":\"$op\"}") }
+    if op == "send" && args.len() == 3 {
+        if !ready || args[2].is_empty() || args[2].contains("\x1b") { return .Err("send needs an empty, ready composer and nonempty text") }
+        return .Ok("{$tag,\"ev\":\"send\",\"text\":${std.json.encode(args[2])}}")
+    }
+    if (op == "edit" && args.len() == 5) || (op == "select" && args.len() == 4) {
+        let a = std.num.parse_u64(args[2]) ?? return .Err("invalid UTF-16 start")
+        let b = std.num.parse_u64(args[3]) ?? return .Err("invalid UTF-16 end")
+        if bt_omp_offset(source, a) is .None || bt_omp_offset(source, b) is .None { return .Err("invalid UTF-16 boundary") }
+        let value = if op == "edit" { args[4].clone() } else { "" }
+        if (op == "edit" && a > b) || value.contains("\x1b") { return .Err("invalid range or escape in draft") }
+        let cursor = a + bt_units(value)
+        return .Ok("{$tag,\"ev\":\"$op\",\"from\":$a,\"to\":$b,\"len\":$len,\"cursor\":$cursor,\"text\":${std.json.encode(value)}}")
+    }
+    .Err("expected state, undo, redo, select, edit or send")
+}

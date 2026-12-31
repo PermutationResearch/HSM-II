@@ -8,6 +8,10 @@ pub struct Mind {
     pub engine: Engine
     /// Where helpers may be launched while their call is still coming.
     pub early: Option<Shop> = .None
+    /// Opt-in routing scope for this conversation, never a saved response.
+    pub cache_project: str = ""
+    priv cache_shared: bool = false
+    priv cache_hint: str = ""
     pub model: str
     /// For `Local`: where an OpenAI-style server listens.
     pub url: str
@@ -18,6 +22,8 @@ pub struct Mind {
     pub me: str
     /// How much to think, in the engine's own words; empty for its default.
     pub think: str = ""
+    /// Only an explicit native picker edit may override this alias's default.
+    pub picker_model: str = ""
     /// Sum up the talk beyond this many tokens.
     pub room: u64 = 100_000
     /// Models of the same server to try when the first cannot answer.
@@ -47,6 +53,10 @@ pub struct Turn {
     pub talk: str
     /// Dollars, where the engine says.
     pub cost: f64
+    /// Multiple OMP assistant messages can belong to one user turn.
+    pub metered: bool = false
+    pub usage: Usage = Usage {}
+    pub occupied: u64 = 0
     /// Why it stopped early, if it did.
     pub trouble: str = ""
 }
@@ -229,8 +239,27 @@ pub struct OmpEvent { type: str = "", message: OmpMessage = OmpMessage {}, assis
 
 /// omp's command, with its folder made ready.
 pub fn Mind.omp_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64) -> std.sys.Command needs { Machine } fails { Failed } {
+    m.omp_invocation(s, prompt, talk, budget, false)?
+}
+
+pub fn Mind.omp_scope(m: Mind, s: Shop) -> str {
+    let fields: Vec<str> = [m.desk.clone(), m.me.clone(), m.rules.clone(), m.model.clone(), m.url.clone(), m.cache_project.clone(), sent_effort(m.think), std.json.encode(s.server_words())]
+    std.json.encode(fields)
+}
+
+pub fn Mind.omp_invocation(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, rpc: bool) -> std.sys.Command needs { Machine } fails { Failed } {
     let program = omp_program()?
-    let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())},\"timeout\":900000}}}"
+    // The MCP process can have a filtered environment. Keep it on this chat's
+    // control socket, including when another Blood Terminal profile is open.
+    let terminal = ""
+    if s.terminal_attached() {
+        let vars: Vec<str> = []
+        for key in ["TERM_PROGRAM", "HSM_BTERM", "TERN_PANE_SOCKET"] {
+            vars.push("${std.json.encode(key)}:${std.json.encode(std.sys.Env.var(key) ?? "")}")
+        }
+        terminal = ",\"env\":{${std.text.join(vars, ",")}}"
+    }
+    let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())},\"timeout\":900000$terminal}}}"
     let home = std.path.join(m.desk, "omp")
     let settings = std.path.join(home, ".omp")
     try {
@@ -238,14 +267,30 @@ pub fn Mind.omp_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64) -
         if !std.sys.Fs.exists(settings)? { std.sys.Fs.create_dir_mode(settings, 448)? }
         std.sys.Fs.write_atomic(std.path.join(settings, "mcp.json"), servers)?
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in $home: ${kind.message()}" } }
+    // The child can run MCP tools and retain a session. It only needs the
+    // explicitly selected excerpt, never the capability for the whole snapshot.
     let cmd = std.sys.command(program)
-    for a in ["--print", "--mode", "json", "--tools=", "--only-mcp", "agent", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--auto-approve",
+    if std.sys.Env.var_non_empty("BLOOD_KNOWLEDGE_URL") is .Some(_) {
+        let vars: Vec<str> = []
+        for pair in std.sys.Env.vars() {
+            if pair.0 != "BLOOD_KNOWLEDGE_URL" && !pair.0.starts_with("HSM_PROJECT_") { vars.push("${pair.0}=${pair.1}") }
+        }
+        cmd.env = .Some(vars)
+    }
+    if !rpc { std.sys.arg(mut cmd, "--print") }
+    std.sys.arg(mut cmd, "--mode")
+    std.sys.arg(mut cmd, if rpc { "rpc" } else { "json" })
+    for a in ["--tools=", "--only-mcp", "agent", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--auto-approve",
         "--session-dir", std.path.join(home, "sessions"), "--system-prompt", m.rules.clone(), "--max-cost", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
     let effort = sent_effort(m.think)
     if !effort.is_empty() { std.sys.arg(mut cmd, "--thinking"); std.sys.arg(mut cmd, if effort == "none" { "off" } else { effort }) }
+    if talk.is_empty() && !m.cache_hint.is_empty() {
+        std.sys.arg(mut cmd, "--prompt-cache-key")
+        std.sys.arg(mut cmd, m.cache_hint)
+    }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--continue") }
-    std.sys.arg(mut cmd, prompt)
+    if !rpc { std.sys.arg(mut cmd, prompt) }
     std.sys.in_dir(mut cmd, home)
     cmd
 }
@@ -321,14 +366,17 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
         if over_budget(m.how.soft, round) { trouble = "it used half as many requests again as task.soft_request_budget allows"; break }
         if budget_note(if m.how.unannounced { 0 } else { m.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
         let _ = shorten(mut messages, m.room)
-        let answer = m.post(messages, tools, left.to_u64())?
+        let got = try m.post(messages, tools, left.to_u64())
+        // What was done before stays, so that a resume need not do it again.
+        if got is .Err(e) && round > 0 { trouble = e.why.clone(); break }
+        let answer = got?
         cost += cost_of(choice, answer.usage) ?? 0.0
         let content = answer.said.clone()
         let calls: Vec<ToolCall> = answer.calls.clone()
         if calls.is_empty() {
             messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)}${answer.native}}")
             said = content.clone()
-            trouble = ""
+            trouble = if answer.short() { CUT_OFF.clone() } else { "" }
             break
         }
         let named: Vec<str> = []

@@ -8,6 +8,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
+#include "limits_bridge.h"
 
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 
@@ -17,6 +18,10 @@ static const uint64_t PANES = 1ULL << 40;
 
 // Read the system preference independently of the appearance we set on
 // the terminal window, which may still be displaying the previous theme.
+uint32_t hsm_web_reduce_motion(void) {
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+}
+
 uint32_t hsm_web_appearance(void) {
     NSString *style = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"];
     return [style isEqualToString:@"Dark"] ? 2 : 1;

@@ -8,7 +8,7 @@ priv const DEARER: [(str, u64, u64); 5] = [("claude-haiku-5-5", 100_000, 1_000_0
 
 /// The window to count with. Off, `extendedContext` stays within the usual
 /// price; on, it takes the long window of such a model.
-priv fn Compacting.window(c: Compacting, model: str, window: u64) -> u64 {
+pub fn Compacting.window(c: Compacting, model: str, window: u64) -> u64 {
     let parts = std.text.split(model, "/")
     let bare = parts[parts.len() - 1].clone()
     for d in DEARER {
@@ -85,6 +85,8 @@ pub fn Compacting.prune(c: Compacting, mut messages: Vec<str>) {
     let calls = calls_in(messages)
     let after: u64 = 0
     let seen_since = false
+    // Later reads that did give the file.
+    let read: Vec<u64> = []
     let k = messages.len()
     while k > 0 && after <= NEAR {
         k -= 1
@@ -100,9 +102,10 @@ pub fn Compacting.prune(c: Compacting, mut messages: Vec<str>) {
             if i > 0 {
                 i -= 1
                 let again = false
-                for j in i + 1..calls.len() {
+                if calls[i].name == "read" {
                     // A later read of the whole file, or of the same part.
-                    if calls[j].name == "read" && calls[j].path == calls[i].path && calls[j].at > k && (calls[j].args == calls[i].args || calls[j].args == "{\"path\":${std.json.encode(calls[i].path)}}") { again = true }
+                    for j in read { if calls[j].path == calls[i].path && (calls[j].args == calls[i].args || calls[j].args == "{\"path\":${std.json.encode(calls[i].path)}}") { again = true } }
+                    if !again && !text.starts_with("Failed: ") { read.push(i) }
                 }
                 let new: str = if c.supersede && calls[i].name == "read" && again { SUPERSEDED.clone() } else if c.drop_useless && seen_since && found_nothing(text) { UNEVENTFUL.clone() } else { "" }
                 if !new.is_empty() && (new == UNEVENTFUL || text.len() > new.len()) { messages[k] = result_of(id, new) }

@@ -114,7 +114,8 @@ pub fn Api.run(a: Api, j: Job) -> u8 needs { std.sys.Host } fails { Failed, std.
         if j.jobs > 1 && !to.contains("{job}") { fail Failed { why: "--get with several jobs needs {job} in FILE, or they overwrite each other" } }
         files.push((g[0..cut].clone(), to))
     }
-    let desk = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "e2b-${std.sys.Clock.wall().ns}")
+    // Several may start in the same microsecond, which is all a Mac's clock tells apart.
+    let desk = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "e2b-${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}")
     std.sys.Fs.create_dir_mode(desk, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(desk) }
     let source = std.path.join(desk, "source.tar.gz")
@@ -167,7 +168,7 @@ priv fn Api.work(a: Api, j: Job, wishes: Vec<str>, files: Vec<(str, str)>, desk:
     for k in 0..j.jobs {
         let r = a.ask("POST", "/v2/sandboxes", body)
         // With this, a repeated request makes no second sandbox.
-        r.headers.push("Idempotency-Key: $OWNER-${std.sys.Clock.wall().ns}-$k")
+        r.headers.push("Idempotency-Key: blood${std.sys.Process.pid()}n${std.sys.Clock.wall().ns}n$k")
         r.seconds = 120
         orders.push(r)
     }

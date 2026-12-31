@@ -60,11 +60,11 @@ export async function lab(t, steps) {
           type: "function",
           function: { name, arguments: JSON.stringify(args) },
         }));
-      return res.end(JSON.stringify({ choices: [{ message, finish_reason: "stop" }] }));
+      return res.end(JSON.stringify({ choices: [{ message, finish_reason: step.end ?? "stop" }] }));
     }
     res.writeHead(200, { "content-type": "text/event-stream", ...step.headers });
     const send = (delta, more = {}) =>
-      `data: ${JSON.stringify({ choices: [{ index: 0, delta }], usage: null, ...more })}\n\n`;
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: more.usage ? (step.end ?? null) : null }], usage: null, ...more })}\n\n`;
     let out = ": keep-alive\n\n";
     if (step.think) out += send({ role: "assistant", reasoning_content: step.think });
     for (const piece of step.say?.match(/[^]{1,3}/gu) ?? []) out += send({ content: piece });

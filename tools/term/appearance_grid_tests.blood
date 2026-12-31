@@ -1,0 +1,14 @@
+namespace bterm
+
+test "theme preview grid accommodates four columns and contracts on narrow panes" {
+    assert ch_palette_columns(570.0) == 4
+    assert ch_palette_columns(459.0) == 3
+    assert ch_palette_columns(272.0) == 2
+    assert ch_palette_columns(180.0) == 1
+    for label in ["Blood Light", "Blood Dark"] {
+        let .Some(i) = bt_theme_index(label) else { assert false; return }
+        assert BT_THEME_NAMES[i] == label
+    }
+    assert bt_settings_matches(.Appearance, "dark palette")
+    assert bt_settings_matches(.Behavior, "reload config")
+}

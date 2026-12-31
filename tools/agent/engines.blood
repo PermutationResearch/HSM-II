@@ -125,12 +125,46 @@ priv fn Mind.hear_codex(m: Mind, s: Shop, prompt: str, mut child: std.sys.IoChil
 
 /// A turn of omp, showing everything as it happens.
 pub fn Mind.omp_live(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, mut v: View) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    let child = start(m.omp_command(s, prompt, talk, budget)?, .Null)?
+    let rpc = (std.sys.Env.var("BLOOD_OMP_OPTIMIZE") ?? "") == "1" && (std.sys.Env.var("BLOOD_OMP_REUSE") ?? "") != "0" &&
+        (std.sys.Env.var("OMP_BIN") ?? "").ends_with("/blood-omp") && m.model.contains("/") &&
+        (std.sys.Env.var("BLOOD_OMP_MODEL") ?? m.model) == m.model &&
+        !std.text.trim(prompt).starts_with("/") && !std.text.trim(prompt).starts_with("!") && (m.cache_hint.is_empty() || !talk.is_empty())
+    let ticket = if rpc { "blood-${std.sys.Clock.wall().ns}" } else { "" }
+    let scope = m.omp_scope(s)
+    let slot: Vec<std.sys.IoChild> = []
+    defer drop_omp(move slot)
+    Addons.exchange_omp(mut slot)
+    if !rpc || talk.is_empty() || scope != Addons.noted("omp_scope") || omp_cap(budget) != Addons.noted("omp_left") {
+        close_omp(mut slot)
+    }
+    if slot.is_empty() {
+        let cmd = m.omp_invocation(s, prompt, talk, budget, rpc)?
+        let child = start(cmd, if rpc { .Pipe } else { .Null })?
+        slot.push(move child)
+    }
+    if rpc {
+        let request = "{\"id\":\"$ticket\",\"type\":\"prompt\",\"message\":${std.json.encode(prompt)}}\n"
+        if (try slot[0].write_all(std.bytes.of_str(request))) is .Err(_) {
+            close_omp(mut slot)
+            fail Failed { why: "omp: session disconnected before acknowledgment; check the chat before retrying" }
+        }
+    }
     let turn = Turn { said: "", talk: "", cost: 0.0 }
-    let stream = OmpStream { turn: std.sys.Clock.wall().ns }
+    let asked_at = std.sys.Clock.wall().ns
+    let stream = OmpStream { turn: asked_at }
     v.omp_results = true
-    let went = try hear_omp(mut child, mut turn, mut v, m.until, mut stream)
-    child.abort()
+    let went = try hear_omp(mut slot[0], mut turn, mut v, m.until, mut stream, ticket)
+    if turn.metered {
+        m.count_tokens(turn.usage, asked_at, 0)
+        m.note_used(turn.occupied)
+    }
+    Addons.note("omp_compacting", "")
+    if rpc && went is .Ok(_) && !Halt.asked() && turn.trouble.is_empty() && !turn.talk.is_empty() {
+        Addons.note("omp_scope", scope)
+        Addons.note("omp_left", omp_cap(budget - turn.cost))
+        Addons.exchange_omp(mut slot)
+    }
+    close_omp(mut slot)
     let rested = try v.rest()
     v.omp_results = false
     if v.dock_seq > 0 && !stream.active.is_empty() {
@@ -147,23 +181,100 @@ pub fn Mind.omp_live(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, mut 
     turn
 }
 
-priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until: i64, mut stream: OmpStream) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+priv fn omp_cap(budget: f64) -> str { std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4) }
+
+priv fn close_omp(mut slot: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    while (try slot.pop()) is .Ok(child) { child.abort() }
+}
+
+priv fn drop_omp(move slot: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    for child in move slot { child.abort() }
+}
+
+pub fn stop_omp() needs { Machine } {
+    let slot: Vec<std.sys.IoChild> = []
+    Addons.exchange_omp(mut slot)
+    drop_omp(move slot)
+}
+
+/// Sum each completed assistant message once. OMP input excludes cache
+/// reads and writes. Its reasoning count is already part of output.
+fn Turn.add_omp_usage(mut turn: Turn, usage: std.json.Value) {
+    if dig(usage, ["input"]).as_u64() is .None && dig(usage, ["output"]).as_u64() is .None { return }
+    turn.metered = true
+    turn.occupied = omp_occupied(usage)
+    turn.usage.prompt_tokens += omp_usage_sum(usage, ["input", "cacheRead", "cacheWrite"])
+    turn.usage.prompt_cache_hit_tokens += dig(usage, ["cacheRead"]).as_u64() ?? 0u64
+    turn.usage.cache_creation_tokens += dig(usage, ["cacheWrite"]).as_u64() ?? 0u64
+    turn.usage.completion_tokens += dig(usage, ["output"]).as_u64() ?? 0u64
+    turn.usage.premiumRequests += dig(usage, ["premiumRequests"]).as_f64() ?? 0.0
+}
+
+priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until: i64, mut stream: OmpStream, ticket: str) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let got = std.bytes.Bytes.new()
     let other: str = ""
+    let first_answer = true
     let spoke = false
     let veil = if v.dock_seq > 0 || v.thoughts { veil_of(v.root) } else { Veil {} }
+    let frames = OmpFrames {}
+    let completed = false
+    let settled = false
     while true {
-        let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
+        if frames.flush_before_read(got.view_of()) { v.publish_events()? }
+        let deadline = if !ticket.is_empty() && until == 0 { std.sys.Clock.wall().ns + 900_000_000_000 } else { until }
+        let line = std.text.trim(next_by(mut child, mut got, mut v, 0, deadline)? ?? break)
         if line.is_empty() { continue }
         if until > 0 && std.sys.Clock.wall().ns > until { turn.trouble = LATE.clone(); return }
-        let read = try std.json.decode<OmpEvent>(line)
-        let .Ok(e) = read else { other = clip(line, 600); continue }
-        if v.dock_seq > 0 && stream.update_span(mut v, e, line, spoke, omp_millis()) {
-            if e.type == "message_end" && e.message.role == "assistant" {
-                let raw = std.json.Value.parse(line) ?? std.json.Value.Null
-                if dig(raw, ["message", "usage", "totalTokens"]).as_u64() is .Some(used) && used > 0 {
-                    Addons.note("omp_usage", "$used")
+        // An RPC confirmation's message is a string, not an assistant message.
+        // Never approve a dialog or write unsolicited content into the editor.
+        if !ticket.is_empty() && line.contains("extension_ui_request") {
+            let frame = std.json.Value.parse(line) ?? std.json.Value.Null
+            if text_at(frame, "type") == "extension_ui_request" {
+                match text_at(frame, "method") {
+                    "notify" | "setStatus" | "setWidget" | "setTitle" | "set_editor_text" => continue,
+                    _ => { turn.trouble = "omp requested interactive input"; return },
                 }
+            }
+        }
+        let read = try std.json.decode<OmpEvent>(line)
+        let .Ok(e) = read else { if ticket.is_empty() { other = clip(line, 600) }; continue }
+        if !ticket.is_empty() {
+            if e.type == "rpc_frame_error" { turn.trouble = "omp could not deliver the response"; return }
+            if e.type == "session_settled" && completed { settled = true; break }
+            if e.type == "prompt_result" || e.type == "response" {
+                let frame = std.json.Value.parse(line) ?? std.json.Value.Null
+                if text_at(frame, "command") == "parse" { turn.trouble = "omp could not parse the request"; return }
+                if text_at(frame, "id") != ticket { continue }
+                if e.type == "response" {
+                    if dig(frame, ["success"]).encode() == "false" || dig(frame, ["data", "agentInvoked"]).encode() == "false" {
+                        turn.trouble = "omp did not accept the prompt"
+                        return
+                    }
+                    continue
+                }
+                if text_at(frame, "status") != "completed" {
+                    if turn.trouble.is_empty() { turn.trouble = "omp: ${text_at(dig(frame, ["error"]), "message")}" }
+                    return
+                }
+                completed = true
+                if dig(frame, ["sessionSettled"]).encode() == "true" { settled = true; break }
+                continue
+            }
+        }
+        if v.dock_seq > 0 && omp_compaction_event(e.type, line) {
+            frames = OmpFrames {}
+            v.publish_events()?
+            continue
+        }
+        let now = if v.dock_seq > 0 { omp_millis() } else { 0u64 }
+        let assistant_end = e.type == "message_end" && e.message.role == "assistant"
+        let usage = if assistant_end { dig(std.json.Value.parse(line) ?? std.json.Value.Null, ["message", "usage"]) } else { std.json.Value.Null }
+        if assistant_end { turn.add_omp_usage(usage) }
+        if v.dock_seq > 0 && stream.update_span(mut v, e, line, spoke, now) {
+            if assistant_end {
+                let used = omp_occupied(usage)
+                Addons.note("omp_usage", "$used")
+                Addons.note("omp_usage_fields", omp_usage_fields(usage))
             }
             // The JSON stream can expose call arguments before Shop masks them.
             if stream.changed_tool is .Some(i) {
@@ -177,7 +288,7 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
                 let held = if v.events[i].state == "running" { veil.unfinished(text) } else { 0u64 }
                 v.events[i].text = hidden(veil.hide(text[0..text.len() - held].clone()))
             }
-            v.publish_events()?
+            if frames.ready(e, now) { v.publish_events()? }
         }
         match e.type {
             "message_update" => match text_at(e.assistantMessageEvent, "type") {
@@ -194,6 +305,15 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
             "tool_execution_end" => v.result(omp_tool(e.toolName), std.text.join([text_at(c, "text") for c in parts_of(dig(e.result, ["content"]))], ""))?,
             "message_end" => {
                 if e.message.role != "assistant" { continue }
+                if first_answer && !v.knowledge_note.is_empty() && !v.knowledge_sample.group.is_empty() {
+                    // OMP reports fresh input separately from reads and writes.
+                    if dig(usage, ["input"]).as_u64() is .Some(_) && dig(usage, ["cacheRead"]).as_u64() is .Some(read) {
+                        v.knowledge_sample.input = omp_usage_sum(usage, ["input", "cacheRead", "cacheWrite"])
+                        v.knowledge_sample.cached = read
+                        v.knowledge_sample.observed = v.knowledge_sample.input > 0
+                    }
+                }
+                first_answer = false
                 turn.talk = "omp"
                 turn.cost += e.message.usage.cost.total
                 // An answer after an error means that trying again worked.
@@ -205,6 +325,7 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
             _ => {},
         }
     }
+    if !ticket.is_empty() && !settled && !Halt.asked() { turn.trouble = "omp disconnected before the turn settled"; return }
     if !Halt.asked() && turn.talk.is_empty() { fail Failed { why: "omp: ${if other.is_empty() { "it ended without an answer" } else { other }}" } }
 }
 

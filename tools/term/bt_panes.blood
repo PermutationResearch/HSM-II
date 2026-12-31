@@ -10,7 +10,10 @@ priv struct BtDo {
 }
 
 priv fn bt_do_list() -> Vec<BtDo> {
-    [
+    let entries: Vec<BtDo> = [
+        BtDo { name: "select_all", title: "Select All", group: "Panes" },
+        BtDo { name: "copy_pane_id", title: "Copy Pane ID", group: "Panes" },
+        BtDo { name: "record_pane", title: "Record Pane", group: "Panes" },
         BtDo { name: "new_block", title: "New Block", group: "Panes" },
         BtDo { name: "restart_shell", title: "Restart Shell", group: "Panes" },
         BtDo { name: "keep_open", title: "Keep Pane When Its Program Ends", group: "Panes" },
@@ -42,6 +45,9 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "task_manager", title: "Task Manager", group: "Panes" },
         BtDo { name: "move_to_session", title: "Move Pane to Session…", group: "Panes" },
         BtDo { name: "move_to_window", title: "Move Pane to Window…", group: "Panes" },
+        BtDo { name: "move_to_tab", title: "Move Pane to Tab…", group: "Panes" },
+        BtDo { name: "close_session", title: "Close Session…", group: "Tabs and sessions" },
+        BtDo { name: "search_project", title: "Search in Project…", group: "Files" },
         BtDo { name: "insert_path", title: "Insert Path…", group: "Files" },
         BtDo { name: "pip_pane", title: "Picture in Picture", group: "Panes" },
         BtDo { name: "dock_pane", title: "Dock Floating Pane", group: "Panes" },
@@ -68,6 +74,8 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "layout:studio", title: "Layout: Studio", group: "Panes" },
         BtDo { name: "layout:dock", title: "Layout: Dock", group: "Panes" },
     ]
+    for item in bt_settings_extra_actions() { entries.push(item.clone()) }
+    entries
 }
 
 priv fn bt_do_named(name: str) -> Option<BtAction> {
@@ -80,23 +88,46 @@ priv const BT_GOING: str = "Go to directory: "
 priv const BT_ASKING: str = "Ask the agent: "
 priv const BT_TO_SESSION: str = "Move the pane to session: "
 priv const BT_TO_WINDOW: str = "Move the pane to window: "
+priv const BT_TO_TAB: str = "Move the pane to tab number: "
+priv const BT_CLOSE_SESSION: str = "Close a session and end its programs. Its name: "
 priv const BT_GAPS: str = "Gap between panes, in points (0 to 32): "
 
 /// The questions of `bt_prompt` that `bt_prompted` does not know.
 priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let asks: str = ""
-    for a in [BT_GOING, BT_ASKING, BT_TO_SESSION, BT_TO_WINDOW, BT_GAPS] { if query.starts_with(a) { asks = a.clone() } }
+    for (_, prefix) in BT_TOOL_QUESTIONS { if query.starts_with(prefix) { asks = prefix.clone() } }
+    for a in [BT_GOING, BT_ASKING, BT_TO_SESSION, BT_TO_WINDOW, BT_TO_TAB, BT_CLOSE_SESSION, BT_GAPS] { if query.starts_with(a) { asks = a.clone() } }
     if asks.is_empty() { return false }
     let said: str = query[asks.len()..query.len()].trim().clone()
     let win_id: u64 = app.wins[wi].model.win_id
     app.wins[wi].model.overlay = BtOverlay.None
     app.wins[wi].model.dirty = true
     if said.is_empty() { return true }
+    for (name, prefix) in BT_TOOL_QUESTIONS {
+        if asks != prefix { continue }
+        if name == "search_manual" {
+            bt_settings_manual(mut app, win_id, said, mux, now_ns)
+        } else if bt_settings_look_args(name, said) is .Some(args) {
+            bt_look_open(mut app, win_id, args.view_of(), mux, now_ns)
+        } else { bt_set_toast(mut app, win_id, "Enter a path or process ID", now_ns) }
+        return true
+    }
     if asks == BT_ASKING {
         bt_agent_open(mut app, win_id, ["ask", said.clone()], true, mux, now_ns)
         return true
     }
+    if asks == BT_CLOSE_SESSION {
+        if bt_close_session(mut app, win_id, said, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        return true
+    }
     let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return true }
+    if asks == BT_TO_TAB {
+        if bt_other_tab(app.wins[wi].model.ws, said) is .Some(to) {
+            app.extra.dropping = .Some(pane)
+            bt_handle_msg(mut app, win_id, .SelectTab(to), mux, now_ns)
+        } else { bt_set_toast(mut app, win_id, "Enter the number of another tab", now_ns) }
+        return true
+    }
     if asks == BT_GAPS {
         match bt_set(mut app, win_id, "pane_gap", said.clone(), false, mux, now_ns) { .Ok(_) => {}, .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) }
         return true
@@ -107,6 +138,13 @@ priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, n
     }
     if !bt_type_into(mut app, wi, pane, bt_cd_line(said, app.home), mux) { bt_set_toast(mut app, win_id, "Its program has ended", now_ns) }
     true
+}
+
+/// The place of the tab a person counts as `said`, unless it is the one in sight.
+priv fn bt_other_tab(ws: LyWorkspace, said: str) -> Option<u64> {
+    let n = std.num.parse_u64(said) ?? return .None
+    if n == 0u64 || n > ws.tabs.len() || n - 1u64 == ws.active { return .None }
+    .Some(n - 1u64)
 }
 
 /// A pane let go away from the panes: on a tab it joins that tab, and at the
@@ -140,9 +178,13 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
     let all: Vec<BtDo> = bt_do_list()
     if n >= all.len() { return }
     let name: str = all[n].name.clone()
+    if bt_settings_run_action(mut app, win_id, name, mux, now_ns) { return }
     match name {
+        "select_all" => bt_menu_select_all(mut app, win_id, mux, now_ns),
+        "copy_pane_id" => bt_menu_copy_pane(mut app, win_id, now_ns),
+        "record_pane" => bt_menu_record_pane(mut app, win_id, now_ns),
         "new_block" => bt_new_block(mut app, win_id, "", mux, now_ns),
-        "restart_shell" => bt_restart_pane(mut app, win_id, mux, now_ns),
+        "restart_shell" => bt_request_restart(mut app, win_id, mux, now_ns),
         "keep_open" => bt_toggle_stays(mut app, win_id, now_ns),
         "keep_quick_tab" => if bt_keep_quick_tab(mut app, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
         "park_pane" => bt_park(mut app, win_id, mux, now_ns),
@@ -161,6 +203,9 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "next_layout" => bt_next_layout(mut app, win_id, mux, now_ns),
         "layout:rail" | "layout:float" | "layout:tiles" | "layout:studio" | "layout:dock" => bt_layout(mut app, win_id, name[7u64..name.len()].clone(), mux, now_ns),
         "move_to_session" => bt_prompt(mut app, win_id, BT_TO_SESSION, now_ns),
+        "move_to_tab" => bt_prompt(mut app, win_id, BT_TO_TAB, now_ns),
+        "close_session" => bt_prompt(mut app, win_id, BT_CLOSE_SESSION, now_ns),
+        "search_project" => bt_look_open(mut app, win_id, ["search"], mux, now_ns),
         "move_to_window" => bt_prompt(mut app, win_id, BT_TO_WINDOW, now_ns),
         "insert_path" => bt_look_open(mut app, win_id, ["pick"], mux, now_ns),
         "pip_pane" => if bt_pip(mut app, win_id, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
@@ -214,21 +259,54 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
     }
 }
 
-/// A new pane where there is most room: the largest one is split along its longer side.
-priv fn bt_new_block(mut app: BtApp, win_id: u64, cmd: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
-    let placed: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bt_ws_bounds(app.wins[wi].model), bt_gap(app.wins[wi].model.cfg))
+/// A fixed edge splits the focused pane. Automatic placement keeps the
+/// largest available pane and cuts along its longer side.
+priv fn bt_block_target(m: BtWinModel) -> (Option<PaneId>, SplitDir) {
+    if m.cfg.block_placement == "right" { return (ly_active_pane(m.ws), SplitDir.Horizontal) }
+    if m.cfg.block_placement == "below" { return (ly_active_pane(m.ws), SplitDir.Vertical) }
+    let placed = ly_compute_rects(m.ws, bt_ws_bounds(m), bt_gap(m.cfg))
     let most: f32 = 0.0
     let at: Option<PaneId> = .None
-    let wide: bool = true
+    let dir: SplitDir = .Horizontal
     for p in placed.panes {
         if p.rect.w * p.rect.h <= most { continue }
         most = p.rect.w * p.rect.h
         at = .Some(p.pane)
-        wide = p.rect.w >= p.rect.h
+        dir = if p.rect.w >= p.rect.h { SplitDir.Horizontal } else { SplitDir.Vertical }
     }
-    if at is .Some(pane) { let _ = ly_focus_pane(mut app.wins[wi].model.ws, pane) }
-    bt_exec_split(mut app, win_id, if wide { SplitDir.Horizontal } else { SplitDir.Vertical }, cmd, mux, now_ns)
+    (at, dir)
+}
+
+priv fn bt_new_block(mut app: BtApp, win_id: u64, cmd: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let (at, dir) = bt_block_target(app.wins[wi].model)
+    if at is .Some(pane) && ly_active_pane(app.wins[wi].model.ws) != at {
+        let _ = ly_focus_pane(mut app.wins[wi].model.ws, pane)
+    }
+    bt_exec_split(mut app, win_id, dir, cmd, mux, now_ns)
+}
+
+/// Whether a restart would end something: a shell at an empty prompt is nothing.
+priv fn bt_restart_ends(mut app: BtApp, wi: u64, pi: u64) -> bool {
+    if !app.wins[wi].model.panes[pi].running || app.wins[wi].model.panes[pi].exited_banner { return false }
+    !bt_idle_prompt(mut app.wins[wi].model.panes[pi].state.term)
+}
+
+/// Restarts the shell of the pane with the keyboard, asking first when that ends
+/// a program.
+priv fn bt_request_restart(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_active_index(app, wi) else { return }
+    let ends = bt_restart_ends(mut app, wi, pi)
+    if !bt_ask_close(app.cfg, ends) { bt_restart_pane(mut app, win_id, mux, now_ns); return }
+    bt_clear_pending_clipboard_if_overlay(mut app, wi)
+    bt_clear_win_pointer_state(mut app.wins[wi])
+    app.wins[wi].model.overlay = BtOverlay.Confirm {
+        kind: BtConfirmKind.RestartShell(ly_pane_raw(app.wins[wi].model.panes[pi].id)),
+        running_count: if ends { 1u64 } else { 0u64 },
+        title: app.wins[wi].model.panes[pi].title.clone(),
+    }
+    app.wins[wi].model.dirty = true
 }
 
 /// Ends the pane's program and starts a new shell in the same place and folder.
@@ -310,16 +388,20 @@ priv fn bt_programs(app: BtApp) -> Vec<BtProgram> needs { std.sys.Process } {
 priv struct BtParked { name: str, cwd: str, title: str }
 
 priv fn bt_parked(dir: str) -> Vec<BtParked> needs { std.sys.Fs } {
-    let out: Vec<BtParked> = Vec.new<BtParked>()
-    if dir.is_empty() { return out }
-    let text: str = std.sys.Fs.read_text(std.path.join(dir, "parked.json")) ?? return out
-    let read = try std.json.decode<Vec<BtParked>>(text)
-    if read is .Ok(all) { for p in all { out.push(p.clone()) } }
-    out
+    bt_read_parked(dir) ?? []
 }
 
-priv fn bt_write_parked(dir: str, all: Vec<BtParked>) needs { std.sys.Fs, std.Log } {
-    if bt_make_state_dir(dir) { bt_write_file(std.path.join(dir, "parked.json"), std.json.encode(all)) }
+priv fn bt_read_parked(dir: str) -> Option<Vec<BtParked>> needs { std.sys.Fs } {
+    if dir.is_empty() { return .None }
+    let path = std.path.join(dir, "parked.json")
+    if !(std.sys.Fs.exists(path) ?? true) { return .Some(Vec.new<BtParked>()) }
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let all = std.json.decode<Vec<BtParked>>(text) ?? return .None
+    .Some(all)
+}
+
+priv fn bt_write_parked(dir: str, all: Vec<BtParked>) -> bool needs { std.sys.Fs, std.Log } {
+    bt_make_state_dir(dir) && bt_store_file(std.path.join(dir, "parked.json"), std.json.encode(all))
 }
 
 priv fn bt_park(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.Log } {
@@ -340,9 +422,15 @@ priv fn bt_park(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs
         bt_set_toast(mut app, win_id, "Its program has not started yet", now_ns)
         return
     }
-    let all: Vec<BtParked> = bt_parked(app.extra.dir)
+    let .Some(all) = bt_read_parked(app.extra.dir) else {
+        bt_set_toast(mut app, win_id, "Could not read the parked panes", now_ns)
+        return
+    }
     all.push(BtParked { name: app.wins[wi].model.panes[pi].kept.clone(), cwd: app.wins[wi].model.panes[pi].cwd.clone(), title: app.wins[wi].model.panes[pi].title.clone() })
-    bt_write_parked(app.extra.dir, all)
+    if !bt_write_parked(app.extra.dir, all) {
+        bt_set_toast(mut app, win_id, "Could not save the parked pane", now_ns)
+        return
+    }
     bt_take_pane(mut app, wi, pi, false, mux)
     let _ = ly_close_pane(mut app.wins[wi].model.ws, pane)
     bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
@@ -377,14 +465,30 @@ priv fn bt_unpark(mut app: BtApp, win_id: u64, name: str, mux: view BtMux, now_n
     let cwd: Option<str> = .None
     for p in all { if p.name == name { cwd = .Some(p.cwd.clone()) } else { left.push(p.clone()) } }
     let .Some(folder) = cwd else { return .Err("nothing is parked as $name") }
-    bt_write_parked(app.extra.dir, left)
+    let wi = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+    if app.wins[wi].model.is_quick { return .Err("restore the pane in a regular window") }
     let runs: bool = false
     for k in bt_programs(app) { if k.name == name { runs = true } }
     if !runs { return .Err("its program has ended") }
-    app.to_show.clear()
-    app.to_show.push(BtKept { name: name.clone(), attached: false, cwd: folder })
+    let before = app.wins[wi].model.panes.len()
+    let mine: Vec<BtKept> = [BtKept { name: name.clone(), attached: false, cwd: folder }]
+    let rest = std.mem.replace(mut app.to_show, mine)
     bt_exec_split(mut app, win_id, SplitDir.Horizontal, "", mux, now_ns)
-    app.to_show.clear()
+    app.to_show = rest
+    let now = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("the window has gone")
+    let pi = bt_active_index(app, now) ?? return .Err("could not restore the parked pane")
+    if app.wins[now].model.panes.len() <= before || app.wins[now].model.panes[pi].kept != name {
+        return .Err("could not restore the parked pane")
+    }
+    if !bt_write_parked(app.extra.dir, left) {
+        // The original entry is still the owner. Undo only the new split
+        // without ending its keeper, so a retry cannot attach a second copy.
+        let pane = app.wins[now].model.panes[pi].id
+        bt_take_pane(mut app, now, pi, false, mux)
+        let _ = ly_close_pane(mut app.wins[now].model.ws, pane)
+        bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+        return .Err("could not update the parked list. The pane is still parked")
+    }
     .Ok(())
 }
 
@@ -394,7 +498,7 @@ priv fn bt_close_parked(mut app: BtApp, name: str) -> Result<(), str> needs { st
     let found: bool = false
     for p in bt_parked(app.extra.dir) { if p.name == name { found = true } else { left.push(p.clone()) } }
     if !found { return .Err("nothing is parked as $name") }
-    bt_write_parked(app.extra.dir, left)
+    if !bt_write_parked(app.extra.dir, left) { return .Err("could not update the parked list") }
     app.to_end.push(name.clone())
     .Ok(())
 }

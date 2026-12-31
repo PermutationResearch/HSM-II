@@ -1,0 +1,115 @@
+namespace bterm
+
+test "tool header copy targets the original event and never the disclosure or body" {
+    let body = "$$ test\nfirst\nsecond\nthird\n4\n5\n6\n7\n8\n9\n10\n11\nlast"
+    let call = BtOmpEvent { kind: "tool", id: "s", title: "Shell", text: body.clone(), state: "done" }
+    let home = BtOmp { model: "test", events: [call] }
+    let .Some(box) = bt_omp_layout(home, 1210.0, 850.0) else { assert false; return }
+    let chat = BtOmpChat { editor: home, box, busy: false }
+    bt_event_rows(mut chat.rows, chat.editor.events, 64u64, BtOmpFolds {})
+    bt_omp_page(mut chat, .None)
+    assert chat.rows[0].tool_copy && chat.rows[0].height == 24.0
+    assert chat.rows[2].inline_expand && chat.rows[3].text == "third"
+    let (_, top) = bt_thread_origin(chat)
+    let y = top + chat.rows[0].height + chat.rows[1].height + 9.0
+    assert bt_tool_hit(chat, 605.0, y, 1210.0) is .Some(expand) && expand.kind == "tool-footer" && expand.id == "s"
+    assert bt_tool_copy_at(chat, 1034.0, y, 1210.0) is .None
+    assert bt_tool_copy_at(chat, 1034.0, 26.0, 1210.0) is .Some(text) && text == body
+    assert bt_tool_copy_at(chat, 1007.0, 26.0, 1210.0) is .None
+    assert bt_tool_hit(chat, 1007.0, 26.0, 1210.0) is .Some(hit) && hit.id == "s"
+    assert bt_tool_copy_at(chat, 1045.0, 26.0, 1210.0) is .None
+    assert bt_tool_copy_at(chat, 1034.0, 38.0, 1210.0) is .None
+    chat.style = "console"
+    assert bt_tool_copy_at(chat, 1034.0, 26.0, 1210.0) is .None
+    assert bt_tool_copy_at(chat, 1187.0, 26.0, 1210.0) is .Some(full) && full == body
+    // Ten points of the Console action overlap the right-hand scroll track.
+    chat.tail = 1
+    assert bt_tool_copy_at(chat, 1194.0, 26.0, 1210.0) is .Some(edge) && edge == body
+    assert bt_tool_copy_at(chat, 1200.0, 26.0, 1210.0) is .None
+    chat.start = 1
+    assert bt_tool_copy_at(chat, 1187.0, 26.0, 1210.0) is .None
+}
+
+test "tool header short Bash disclosure keeps visible output and survives new deltas" {
+    let event = BtOmpEvent { kind: "tool", id: "s", title: "Bash", text: "$$ test\nstart", state: "running" }
+    let folds = BtOmpFolds {}
+    let rows: Vec<BtOmpRow> = []
+    bt_event_rows(mut rows, [event.clone()], 64u64, folds)
+    assert rows[0].event is .Some(head) && head.id == "s" && !rows[0].open
+    assert rows.len() == 3 && rows[2].text == "start"
+    bt_fold_set(mut folds, "s", true)
+    rows.clear()
+    bt_event_rows(mut rows, [event.clone()], 64u64, folds)
+    assert rows[0].open && rows.len() == 3 && rows[2].text == "start"
+    event.text = "$$ test\nstart\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\nend"
+    rows.clear()
+    bt_event_rows(mut rows, [event.clone()], 64u64, folds)
+    assert rows[0].open && rows[2].text == "start" && rows[13].text == "end"
+    bt_fold_set(mut folds, "s", false)
+    rows.clear()
+    bt_event_rows(mut rows, [event.clone()], 64u64, folds)
+    assert !rows[0].open && rows[3].text == "2" && rows[2].text == "2 more lines"
+    rows.clear()
+    event.text = ""
+    bt_event_rows(mut rows, [event], 64u64, folds)
+    assert !rows[0].tool_copy && rows[0].event is .Some(blank) && blank.id.is_empty()
+}
+
+test "tool header motion matches Tern hover, turn and nested entrance samples" {
+    let u: f32 = 6.2831853 * 16.0 / 150.0
+    let sample = 1.0 - (1.0 + u) * (-u).exp()
+    assert (bt_tool_action_progress(sample, true, false) - 0.381831).abs() < 0.001
+    assert (bt_tool_action_progress(1.0 - sample, false, false) - 0.618169).abs() < 0.001
+    let r: f32 = 6.2831853 * 16.0 / 200.0
+    let at = 1.0 - (1.0 + r) * (-r).exp()
+    let angle = bt_tool_action_progress(at, true, true) * 1.5707963
+    let width = (std.f32.cos(angle) + std.f32.sin(angle)) * 16.0
+    assert (width - 22.44).abs() < 0.02
+    let detail = BtOmpEvent { state: "running", ms: 64 }
+    assert (bt_tool_entrance(detail, false) - 0.869085).abs() < 0.001
+    assert (bt_tool_entrance(detail, true) - 0.869085 * 0.720146).abs() < 0.001
+    detail.pace = 0
+    assert bt_tool_entrance(detail, true) == 1.0
+    detail.pace = 250
+    assert bt_tool_entrance(detail, false) == 1.0
+    detail.pace = 80
+    detail.state = "done"
+    assert bt_tool_entrance(detail, true) == 1.0
+    detail.ms = 0
+    detail.state = "pending"
+    assert bt_tool_entrance(detail, true) == 1.0
+}
+
+priv fn bt_tool_test_draw(m: BtWinModel, mut v: ui.View<BtMsg>) {
+    let pal = ChPalette { bg: m.theme.bg, fg: m.theme.fg, is_dark: true, focused: true }
+    let detail = BtOmpEvent { kind: "tool", title: "Read · synthetic.txt", id: "read", state: "done" }
+    let header = BtOmpRow { text: detail.title.clone(), role: .Event, height: 24.0, tool_copy: true }
+    v.col("test_tool", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bt_tool_header(mut v, pal, header, 0u64, detail)
+    }
+}
+
+test "tool header scene has independent activation for file, disclosure and copy" {
+    let m = cht_model()
+    let scene = ui.Scene.open<BtMsg>(512, 880.0, 180.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_tool_test_draw)
+    let head = ui.key("test_tool").index(0)
+    scene.input_with(mut m, .Move { x: 842.0, y: 12.0 }, bt_tool_test_draw, bt_on_msg)
+    let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_tool_test_draw)
+    let .Some(copy_button) = scene.rect_of(head.child("copy_tool")) else { assert false; return }
+    assert (copy_button.x - 858.0).abs() < 0.5 && copy_button.w == 22.0 && copy_button.h == 22.0
+    let ids = [head.child("tool_file"), head, head.child("copy_tool")]
+    let layers: Vec<BtOmpLayer> = [.ToolFile, .Fold, .Content]
+    for i in 0u64..ids.len() {
+        let id = ids[i]
+        scene.input_with(mut m, .Activate { id }, bt_tool_test_draw, bt_on_msg)
+        assert m.pending_msgs.len() == i + 1
+        let .OmpPress(target, layer) = m.pending_msgs[i] else { assert false; return }
+        assert target == id && layer == layers[i]
+    }
+    assert !bt_omp_layer_active(.ToolFile, true, false)
+    assert !bt_omp_layer_active(.ToolFile, false, true)
+}

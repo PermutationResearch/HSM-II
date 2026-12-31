@@ -1,0 +1,53 @@
+/// Stopping a program that nobody uses, and waking it. The keeper wakes it for
+/// whoever types, be it a window, a phone or `keep type`.
+namespace keep
+
+priv const SIGNAL_ALL: str = r##"tree() { echo "$1"; for c in $(pgrep -P "$1"); do tree "$c"; done; }
+all=$(tree "$0")
+case "$1" in
+    STOP) order=$all ;;
+    # A shell must not see that what it runs is stopped, so it wakes last.
+    *) order=; for p in $all; do order="$p $order"; done ;;
+esac
+# The background jobs and helpers of a chat have to go on.
+if [ -n "$2" ]; then
+    ps -ww -o args= -p "$(echo $all | tr ' ' ',')" | grep -Eq ' job --root | hand /' && exit 3
+fi
+kill -"$1" $order 2>/dev/null
+exit 0"##
+
+priv fn asleep_file(name: str) -> str needs { std.sys.Env } { std.path.join(home(), "$name.asleep") }
+
+pub fn is_asleep(name: str) -> bool needs { std.sys.Env, std.sys.Fs } { std.sys.Fs.exists(asleep_file(name)) ?? false }
+
+/// The exit code of the script, or none if it could not run.
+priv fn signal_all(pid: u64, signal: str, spare_busy: bool) -> Option<i32> needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", SIGNAL_ALL.clone(), "$pid", signal.clone(), if spare_busy { "spare" } else { "" }] { std.sys.arg(mut cmd, a) }
+    cmd.timeout_ns = 5_000_000_000u64
+    let ran = try std.sys.Process.run_status(cmd)
+    let .Ok(done) = ran else { return .None }
+    if done.status is .Code { code } { .Some(code.to_i32()) } else { .None }
+}
+
+/// Stops the program and all it started. With `spare_busy` not while background
+/// work of a chat goes on. Marked first, so that a key pressed meanwhile wakes it.
+pub fn put_to_sleep(name: str, pid: u64, spare_busy: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if (try std.sys.Fs.write(asleep_file(name), [])) is .Err(_) { return false }
+    if signal_all(pid, "STOP", spare_busy) != .Some(0i32) {
+        let _ = signal_all(pid, "CONT", false)
+        wide_awake(name)
+        return false
+    }
+    if !is_asleep(name) { let _ = signal_all(pid, "CONT", false); return false }
+    true
+}
+
+/// Lets the program and all it started go on.
+pub fn wake_up(name: str, pid: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    wide_awake(name)
+    signal_all(pid, "CONT", false) == .Some(0i32)
+}
+
+/// Takes the mark away, also when the program has ended.
+priv fn wide_awake(name: str) needs { std.sys.Env, std.sys.Fs } { let _ = try std.sys.Fs.remove(asleep_file(name)) }

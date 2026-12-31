@@ -2,8 +2,13 @@
 Package {
     name: "agent"
     version: "0.1.0"
-    toolchain: "0.0.23"
+    toolchain: "0.0.26"
     entry: "agent.main"
-    deps: [Dep { name: "regex", source: .Blood }]
+    deps: [
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    grants: [Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }]
     ffi: Ffi { symbols: ["getppid", "getpid", "kill", "fork", "wait4", "signal", "getpgrp", "tcsetpgrp"] }
 }

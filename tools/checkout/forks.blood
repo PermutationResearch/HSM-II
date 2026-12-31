@@ -24,6 +24,10 @@ pub fn Places.commits(p: Places, r: Record) -> str needs { Disk } fails { Refuse
     // A file or link here could name some other repository.
     if !(kind_of(theirs) is .Some(k) && k is .Dir) { fail Refused { why: "$theirs is not the folder this program made", exit: 1 } }
     let ours = p.repo(r)
+    // A file-only repair has no new commit to fetch. Ask the same guarded
+    // upload-pack for HEAD and only trust an exact match to the starting id.
+    let head = ours.try_git(["ls-remote", "--upload-pack=GIT_NO_LAZY_FETCH=1 git-upload-pack", theirs.clone(), "HEAD"])?
+    if head.0 == 0 && head.1 == "${r.start}\tHEAD\n" { return r.start.clone() }
     // Lets git see that nearly everything is here already.
     ours.git(["update-ref", "refs/start", r.start.clone()])?
     // Their settings may name a program for fetching what is missing.

@@ -1,0 +1,91 @@
+namespace bterm
+
+test "composer uses the OMP name while preserving the routed model and nested ids" {
+    let home = BtOmp {}
+    bt_omp_metadata(mut home, "model\tstudio/family/model\nomp_label\tClaude Sonnet 4")
+    assert home.model == "studio/family/model" && home.label == "Sonnet 4"
+    let custom = BtOmp {}
+    bt_omp_metadata(mut custom, "model\tstudio/family/model\nomp_label\t   ")
+    assert custom.label == "family/model" && custom.provider.is_empty()
+    let .Some(box) = bt_omp_layout(home, 1000.0, 640.0) else { assert false; return }
+    assert bt_omp_model_caption(home, box) == "Sonnet 4"
+}
+
+test "long composer names elide at cell boundaries and leave effort and location controls clickable" {
+    let home = BtOmp {}
+    bt_omp_metadata(mut home, "model\tstudio/family/model\nomp_label\t猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫\nprovider\tstudio\neffort\thigh\nomp_effort\tcompact\npath\tsrc\ngit\tmain")
+    let .Some(box) = bt_omp_layout(home, 368.0, 600.0) else { assert false; return }
+    let caption = bt_omp_model_caption(home, box)
+    assert caption.starts_with("猫") && caption.ends_with("…") && std.text.str_width(caption) < 11
+    assert bt_omp_control_press(home, box, 33.0) == "\x1b[Z"
+    assert bt_omp_control_press(home, box, 40.0 + box.pill) == "review-files"
+    assert home.model == "studio/family/model"
+}
+
+test "footer retains the reported cost when only one metric fits and never invents values" {
+    let home = BtOmp {}
+    bt_omp_metadata(mut home, "model\tstudio/small\npath\tsrc\ngit\tmain\nstream\t23 tok/s\ncost\t0.001")
+    for w in [368.0f32, 450.0f32, 500.0f32] {
+        let .Some(box) = bt_omp_layout(home, w, 600.0) else { assert false; return }
+        let (folder, git) = bt_omp_chips(home, box)
+        let (rate, cost) = bt_omp_metric_widths(home, box, folder, git)
+        assert (rate > 0.0) == (w >= 500.0)
+        assert (cost > 0.0) == (w >= 450.0)
+        let (missing_rate, missing_cost) = bt_omp_metric_widths(BtOmp {}, box, folder, git)
+        assert missing_rate == 0.0 && missing_cost == 0.0
+    }
+}
+
+test "measured composer stays in logical points and file actions follow the visible model pill" {
+    let home = BtOmp { model: "studio/custom", label: "Studio Model With A Long Display Name", path: "project", branch: "main" }
+    for w in [1178.0f32, 1710.0f32] {
+        let .Some(initial) = bt_omp_layout(home, w, 740.0) else { assert false; return }
+        let box = bt_omp_fit_model(home, initial, 194.0)
+        assert box.width == 736.0 && box.left == (w - 736.0) / 2.0
+        assert box.pill == 250.0 && bt_omp_model_caption(home, box) == home.label
+        assert bt_omp_control_press(home, box, 260.0) == "\x1bp"
+        assert bt_omp_control_press(home, box, 266.0).is_empty()
+        assert bt_omp_control_press(home, box, 272.0) == "review-files"
+        let (folder, _) = bt_omp_chips(home, box)
+        assert bt_omp_control_press(home, box, 278.0 + folder) == "review-git"
+        let fallback = bt_omp_fit_model(home, initial, 0.0)
+        assert fallback.pill == initial.pill
+    }
+}
+
+test "draft click targets use the same two-line inset as the drawn caret" {
+    let home = BtOmp { dock: true, model: "studio/custom", lines: ["one", "two"] }
+    let .Some(box) = bt_omp_layout(home, 860.0, 556.0) else { assert false; return }
+    let shell = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        assert bt_draft_click(shell, home, box, box.left + 19.0, box.top + 35.0) == "\x1b[94;0;0~"
+        assert bt_draft_click(shell, home, box, box.left + 19.0, box.top + 36.0) == "\x1b[94;1;0~"
+    }
+}
+
+test "native send and streaming stop share the same right inset and control bounds" {
+    let home = BtOmp { dock: true, model: "local", before: "fixture" }
+    let .Some(box) = bt_omp_layout(home, 1000.0, 600.0) else { assert false; return }
+    let chat = BtOmpChat { editor: home, box: box.clone(), busy: false }
+    let right = box.left + box.width - 10.0
+    let y = box.top + box.rise + 62.0
+    for busy in [false, true] {
+        chat.busy = busy
+        let expected = if busy { "\x03" } else { "\r" }
+        assert bt_omp_chat_press(chat, right - 32.0, y, 1000.0, 600.0) == expected
+        assert bt_omp_chat_press(chat, right - 0.5, y, 1000.0, 600.0) == expected
+        assert bt_omp_chat_press(chat, right, y, 1000.0, 600.0).is_empty()
+        assert bt_omp_chat_press(chat, right - 33.0, y, 1000.0, 600.0).is_empty()
+    }
+}
+
+test "chat screens share a clipped dark fade without tinting light profiles" {
+    let paper = ui.Color.from_rgb(0xFAFAFA, 1.0)
+    let light = bt_omp_backdrop(false, false, paper)
+    assert light.clip_children && light.gradient is .None
+    let dark = bt_omp_backdrop(true, false, paper)
+    assert dark.clip_children && dark.bg is .Some(_)
+    if dark.gradient is .Some(g) {
+        assert g.vertical && g.rim_alpha == 0.0
+    } else { assert false }
+}

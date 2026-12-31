@@ -1,0 +1,93 @@
+namespace bterm
+
+test "Frontier drop matches installed Tern scale, delay, transparent surface and translation" {
+    for ms in [0u64, 32u64, 40u64] {
+        let card = bt_frontier_frame(ms, true, 324.0)
+        assert card.opacity == 1.0 && card.fill == 0.0
+        assert (card.scale * 434.0 - 420.98).abs() < 0.01
+        assert (card.scale * 324.0 - 314.28).abs() < 0.01
+        assert (card.dy + 2.91).abs() < 0.01
+    }
+    let start = bt_frontier_frame(41, true, 324.0)
+    assert (start.scale * 434.0 - 421.35).abs() < 0.02
+    let mid = bt_frontier_frame(64, true, 324.0)
+    assert (mid.scale * 434.0 - 427.83).abs() < 0.02
+    assert (mid.dy + 1.40).abs() < 0.02
+    let end = bt_frontier_frame(260, true, 324.0)
+    assert end.scale == 1.0 && end.fill == 1.0 && end.dy == 0.0
+    let rise = bt_frontier_frame(40, false, 324.0)
+    assert rise.opacity == 0.0 && (rise.dy - 12.63).abs() < 0.01
+}
+
+test "Frontier clock is local to a model picker, freezes and resets on removal" {
+    let m = cht_model()
+    let .Some(id) = ly_active_pane(m.ws) else { assert false; return }
+    m.panes.push(cht_pane(id))
+    m.preferred_motion = .Full
+    m.panes[0].state.term = vt.Terminal.new(24u64, 100u64)
+    m.panes[0].state.term.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | model | 0\r\nSearch: ")
+    bt_frontier_step(mut m, 0)
+    assert m.panes[0].omp_frontier.active
+    m.panes[0].state.term.feed_str("hello")
+    bt_frontier_step(mut m, 64_000_000)
+    bt_frontier_step(mut m, 64_000_000)
+    assert m.panes[0].omp_frontier.ms == 64
+    bt_frontier_step(mut m, 260_000_000)
+    assert m.panes[0].omp_frontier.active
+    bt_frontier_step(mut m, 680_000_000)
+    assert m.panes[0].omp_frontier.ms == BT_FRONTIER_END && !m.panes[0].omp_frontier.active
+    m.panes[0].state.term.feed_str("\x1b[?1049l")
+    bt_frontier_step(mut m, 700_000_000)
+    assert !m.panes[0].omp_frontier.mounted && m.pending_msgs.is_empty()
+    m.preferred_motion = .Reduced
+    m.panes[0].state.term.feed_str("\x1b[?1049h\x1b[H\x1b[2Jomp · Blood | model | 0\r\nSearch: ")
+    bt_frontier_step(mut m, 720_000_000)
+    assert m.panes[0].omp_frontier.mounted && !m.panes[0].omp_frontier.active && m.panes[0].omp_frontier.ms == BT_FRONTIER_END
+}
+
+test "Frontier and list count the window gutter once" {
+    let panel = BtOmpPicker { mode: "model", home_bottom: 469.0, preview_margin: 1.0 }
+    let box = bt_picker_box(panel, 1194.0, 802.0)
+    let rail = bt_picker_rail(panel, 1194.0)
+    assert box.side + 8.0 == 237.0 && box.top + 40.0 == 517.0
+    assert box.bottom - box.top == 324.0 && rail - 10.0 == 434.0
+    assert 1194.0 - box.side - box.right - rail == 520.0
+}
+
+test "model sheet starts immediately and finishes before its preview" {
+    let initial = bt_picker_frame(0, false, 324.0)
+    assert initial.opacity == 0.0 && (initial.dy - 12.63).abs() < 0.01
+    let sheet = bt_picker_frame(24, true, 324.0)
+    let delayed = bt_frontier_frame(64, true, 324.0)
+    assert sheet.scale == delayed.scale && sheet.dy == delayed.dy
+    assert sheet.fill > bt_frontier_frame(24, true, 324.0).fill
+    let done = bt_picker_frame(220, false, 324.0)
+    assert done.opacity == 1.0 && done.scale == 1.0 && done.dy == 0.0
+}
+
+test "conversation picker is immediate and Frontier draws points before labels" {
+    let list = bt_list_frame(0, false, 379.0)
+    assert list.opacity == 1.0 && list.scale == 1.0 && list.dy == 0.0
+    assert bt_list_frame(0, true, 379.0).fill == 0.0
+    assert bt_frontier_dot(90, 62) > 0.0 && bt_frontier_dot(90, 29) == 0.0
+    assert bt_frontier_dot(200, 29) > 0.0 && bt_frontier_trace(270) == 0.0
+    assert bt_frontier_trace(320) > 0.0 && bt_frontier_trace(320) < 0.8
+    assert bt_frontier_dot(BT_FRONTIER_END, 20) == 1.0
+    assert bt_frontier_trace(BT_FRONTIER_END) == 1.0
+}
+
+test "Frontier stroke and labels follow the measured opening frames" {
+    assert bt_frontier_plot_time(BT_FRONTIER_END) == BT_FRONTIER_END
+    assert bt_frontier_path(bt_frontier_plot_time(0)) == 0.0
+    assert bt_frontier_trace(bt_frontier_plot_time(0)) == 0.0
+    assert bt_frontier_trace(bt_frontier_plot_time(333)) > 0.50
+    assert bt_frontier_path(183) == 0.0
+    assert (bt_frontier_path(201) - 0.12).abs() < 0.02
+    assert (bt_frontier_path(250) - 0.39).abs() < 0.02
+    assert (bt_frontier_path(333) - 0.68).abs() < 0.02
+    assert bt_frontier_path(400) > 0.80 && bt_frontier_path(400) < 0.85
+    assert bt_frontier_path(BT_FRONTIER_END) == 1.0
+    assert bt_frontier_trace(285) == 0.0
+    assert (bt_frontier_trace(333) - 0.42).abs() < 0.03
+    assert bt_frontier_trace(400) > 0.8
+}

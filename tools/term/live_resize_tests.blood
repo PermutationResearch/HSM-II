@@ -1,0 +1,98 @@
+namespace bterm
+
+priv fn lr_chat(cols: u64) -> BtOmpChat {
+    let chat = bt_nav_fixture("")
+    let events: Vec<BtOmpEvent> = [BtOmpEvent { kind: "user", text: "first" }]
+    for i in 0u64..12u64 {
+        events.push(BtOmpEvent { kind: "reply", text: "Part $i begins here and ${std.text.repeat("goes on with more words ", 24u64)}\n\nPart $i closes with a last line." })
+    }
+    chat.rows = []
+    bt_event_rows(mut chat.rows, events, cols, BtOmpFolds {})
+    bt_omp_page(mut chat, .None)
+    chat
+}
+
+test "a new width keeps the same words under the reader, and coming back returns to the same row" {
+    let wide = lr_chat(90u64)
+    let narrow = lr_chat(40u64)
+    assert narrow.rows.len() > wide.rows.len()
+    for i in 0u64..wide.rows.len() {
+        let anchor = bt_nav_anchor(wide, .Some(i))
+        assert bt_nav_resolve(wide, anchor) == .Some(i)
+        let .Some(j) = bt_nav_resolve(narrow, anchor) else { assert false; return }
+        assert narrow.rows[j].source == wide.rows[i].source
+        let word = wide.rows[i].text.trim().split(" ")[0u64]
+        if !word.is_empty() { assert narrow.rows[j].text.contains(word) }
+    }
+}
+
+test "during a drag output passes at once but the end of a program waits for the main loop" {
+    let events: Vec<BtMuxEvent> = Vec.new<BtMuxEvent>()
+    for text in ["one", "two"] { events.push(BtMuxEvent.Output { mux_id: 1u64, bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }) }
+    events.push(BtMuxEvent.StreamClosed { mux_id: 1u64 })
+    events.push(BtMuxEvent.Output { mux_id: 2u64, bytes: std.bytes.Bytes.from_vec(std.bytes.of_str("three")) })
+    assert bt_take_output(mut events).len() == 2 && events.len() == 2
+    assert events[0u64] is .StreamClosed { .. }
+    assert bt_take_output(mut events).is_empty() && events.len() == 2
+}
+
+/// A chat pane whose reply is longer than any window of these tests.
+priv fn lr_model(w: f32, h: f32) -> BtWinModel {
+    let m = dt_model(false)
+    m.win_w = w
+    m.win_h = h
+    let id = ly_active_pane(m.ws) ?? PaneId { raw: 0 }
+    let pane = tt_pane(id, 1, "chat", "")
+    let reply = ""
+    for i in 0u64..12u64 { reply = "${reply}Part $i begins here and ${std.text.repeat("goes on with more words ", 12u64)}\n\n" }
+    let events = "[{\"kind\":\"user\",\"text\":\"first\"},{\"kind\":\"reply\",\"text\":${std.json.encode(reply)}}]"
+    pane.state.term.feed_str("\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\")
+    pane.state.term.feed_str("\x1b_tsp;f;{\"sf\":\"omp.editor\",\"s\":1,\"ops\":[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":\"next\",\"cursor\":4,\"bar\":\"model\\tlocal\",\"chat\":true,\"busy\":false,\"events\":$events}}]}],[\"focus\",\"input\"]]}\x1b\\")
+    m.panes.push(pane)
+    m
+}
+
+priv fn lr_shown(m: BtWinModel) -> Option<BtOmpChat> {
+    let rect = bt_pane_rect_for(m, m.panes[0u64].id)
+    match bt_omp_surface(m, 0u64, rect.w, rect.h) { .Some(.Chat(chat)) => .Some(chat), _ => .None }
+}
+
+test "the composer and the wrapping follow the window at every size" {
+    let m = lr_model(1100.0, 700.0)
+    let .Some(before) = lr_shown(m) else { assert false; return }
+    m.win_w = 640.0
+    m.win_h = 460.0
+    let .Some(after) = lr_shown(m) else { assert false; return }
+    let rect = bt_pane_rect_for(m, m.panes[0u64].id)
+    assert after.rows.len() > before.rows.len() && after.end == after.rows.len()
+    assert after.box.top < before.box.top && after.box.top + 108.0 <= rect.h + 0.5
+    assert after.box.left >= 0.0 && after.box.left + after.box.width <= rect.w
+}
+
+test "a window grown until the end is in sight follows new output again" {
+    let m = lr_model(640.0, 460.0)
+    let .Some(chat) = lr_shown(m) else { assert false; return }
+    assert chat.tail > 2
+    m.panes[0u64].omp_scroll = bt_nav_anchor(chat, .Some(chat.tail - 1))
+    bt_nav_follow(mut m, 0u64)
+    assert m.panes[0u64].omp_scroll is .Some(_)
+    m.win_h = 760.0
+    bt_nav_follow(mut m, 0u64)
+    assert m.panes[0u64].omp_scroll is .None
+}
+
+test "jump to the start of a reply, and from there to the prompt before it" {
+    let m = lr_model(640.0, 460.0)
+    let .Some(chat) = lr_shown(m) else { assert false; return }
+    let .Some(first) = bt_nav_target(chat, "reply") else { assert false; return }
+    assert chat.rows[first].source == 2 && chat.rows[first - 1].source == 1
+    bt_omp_page(mut chat, .Some(first))
+    assert bt_nav_target(chat, "reply") == .Some(0u64)
+}
+
+test "a pane moves only to another tab that is there" {
+    let ws = tt_model().ws
+    assert ws.tabs.len() == 4 && ws.active == 0
+    assert bt_other_tab(ws, "2") == .Some(1u64)
+    for no in ["0", "1", "5", "two", ""] { assert bt_other_tab(ws, no) is .None }
+}

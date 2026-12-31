@@ -36,6 +36,11 @@ for pair in code-index:code-index flywheel:flywheel checkout:checkout agent:code
   put "$here/$dir/$dir" "${pair##*:}"
 done
 
+# Local documentation is opt-in. No server, package or network access at install.
+if [ "${BLOOD_INSTALL_KNOWLEDGE:-0}" = 1 ]; then
+  node "$here/knowledge/install.mjs" "$bin"
+fi
+
 # So that the window also opens from the Finder and Spotlight.
 app=${APP_DIR:-$HOME/Applications}/Desk.app/Contents
 mkdir -p "$app/MacOS"

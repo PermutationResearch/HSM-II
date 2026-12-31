@@ -1,0 +1,120 @@
+namespace bterm
+
+test "file calls skip provider spacer parts without losing source numbers or final punctuation" {
+    let rows: Vec<BtOmpRow> = []
+    let calls: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "tool", title: "Read · subject.ts", id: "r", state: "done" },
+        BtOmpEvent { kind: "reply", text: ".\n\n", state: "done" },
+        BtOmpEvent { kind: "tool", title: "Edit · subject.ts", id: "e", state: "done", text: "- old\n+ new" },
+        BtOmpEvent { kind: "reply", text: ".", state: "done" },
+    ]
+    let folds = BtOmpFolds { fold_finished: false }
+    bt_event_rows(mut rows, calls, 80u64, folds)
+    assert rows.len() == 5 && rows[0].source == 1 && rows[1].source == 3 && rows[4].source == 4
+    assert rows[1].open && rows[1].added == 1 && rows[1].removed == 1 && rows[4].text == "."
+    assert rows[1].event is .Some(file) && file.id == "e" && bt_tool_file(file) == .Some("subject.ts")
+    rows.clear()
+    bt_fold_set(mut folds, "e", false)
+    bt_event_rows(mut rows, calls, 80u64, folds)
+    assert rows.len() == 3 && !rows[1].open && rows[1].tool_copy && rows[1].added == 1 && rows[1].removed == 1
+    calls[1].state = "running"
+    assert !bt_tool_separator(calls, 1u64)
+    calls[1].state = "done"
+    calls[1].text = "Note.\n\nNext"
+    assert !bt_tool_separator(calls, 1u64)
+}
+
+test "short read disclosure animates its body and retains finished group preferences" {
+    let rows: Vec<BtOmpRow> = []
+    let events: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "tool", id: "r", title: "Read · file", state: "done", text: "one\ntwo" },
+        BtOmpEvent { kind: "reply", text: "Done", state: "done" },
+    ]
+    let folds = BtOmpFolds { fold_finished: false }
+    bt_event_rows(mut rows, events, 80u64, folds)
+    assert rows.len() == 4 && rows[0].open && rows[1].text == "one" && rows[2].text == "two"
+    rows.clear()
+    folds.disclosure = BtDisclosure { id: "r", opening: true, amount: 0.25 }
+    bt_event_rows(mut rows, events, 80u64, folds)
+    assert rows.len() == 3 && rows[1].height == 11.75 && rows[2].text == "Done"
+    rows.clear()
+    bt_event_rows(mut rows, events, 80u64, BtOmpFolds {})
+    assert rows[0].event is .Some(group) && group.kind == "work" && !rows[0].open
+}
+
+test "MCP Read counts source lines before wrapping and expands past twelve" {
+    let rows: Vec<BtOmpRow> = []
+    let event = BtOmpEvent { kind: "tool", id: "file", title: "Read · long.ts", state: "done",
+        text: "12345678\n2\n3\n4\n${std.text.repeat("line\n", 97u64)}end" }
+    bt_tool_block(mut rows, event, 7u64, BtOmpFolds {})
+    assert rows.len() == 7 && rows[1].text == "1234" && rows[2].text == "5678"
+    assert rows[5].text == "4" && rows[6].text == "98 more lines"
+    rows.clear()
+    bt_tool_block(mut rows, event, 7u64, BtOmpFolds { all: true })
+    assert rows.len() == 104 && rows[0].open && rows[103].last && rows[103].text == "end"
+}
+
+test "MCP edits keep the successful result, exact diff counts and a usable disclosure" {
+    let rows: Vec<BtOmpRow> = []
+    let event = BtOmpEvent { kind: "tool", id: "e", title: "Edit · src/file.ts", state: "done",
+        text: "- before\n+ after\n${std.text.repeat("same\n", 30u64)}+ last" }
+    let folds = BtOmpFolds { mcp_files: true, fold_finished: false }
+    bt_event_rows(mut rows, [event.clone()], 80u64, folds)
+    assert rows.len() == 3 && rows[0].mcp && !rows[0].open && rows[0].tool_copy
+    assert rows[0].added == 2 && rows[0].removed == 1
+    assert rows[1].text == "Edited src/file.ts · 2 lines added, 1 line removed" && rows[2].text == "Changes"
+    assert rows[2].event is .Some(footer) && footer.id == "e" && footer.kind == "tool-footer"
+    bt_fold_set(mut folds, "e", true)
+    rows.clear()
+    bt_event_rows(mut rows, [event.clone()], 80u64, folds)
+    assert rows.len() == 36 && rows[0].open && rows[2].open && rows[35].last
+    assert rows[3].event is .Some(old) && old.kind == "removed"
+    assert rows[35].event is .Some(last) && last.kind == "added" && rows[35].text == "+ last"
+    event.state = "error"
+    rows.clear()
+    bt_event_rows(mut rows, [event], 80u64, folds)
+    assert !rows[0].mcp && rows[1].text == "- before"
+}
+
+test "Reader MCP read collapses numbered indentation only in the four-line preview" {
+    let rows: Vec<BtOmpRow> = []
+    let event = BtOmpEvent { kind: "tool", id: "r", title: "Read · file", state: "done",
+        text: "70\t    first\n71    second\n72\n73\n74" }
+    let folds = BtOmpFolds { mcp_files: true, fold_finished: false }
+    bt_event_rows(mut rows, [event.clone()], 80u64, folds)
+    assert rows.len() == 6 && rows[1].mcp && rows[1].text == "70 first" && rows[2].text == "71 second"
+    assert rows[4].fade && rows[5].text == "1 more line"
+    rows.clear()
+    folds.all = true
+    bt_event_rows(mut rows, [event], 80u64, folds)
+    assert !rows[1].mcp && rows[1].text == "70        first" && rows[5].text == "74"
+}
+
+test "Reader keeps tool preview fading and gaps outside the selectable result" {
+    let events: Vec<BtOmpEvent> = [
+        BtOmpEvent { kind: "tool", id: "read", title: "Read · file", state: "done", text: "a\nb\nc\nd\ne" },
+        BtOmpEvent { kind: "thought", id: "step", state: "done", text: "Next" },
+        BtOmpEvent { kind: "reply", state: "done", text: "Done" },
+    ]
+    let rows: Vec<BtOmpRow> = []
+    let folds = BtOmpFolds { mcp_files: true, fold_thinking: false, group_work: false }
+    bt_event_rows(mut rows, events, 80u64, folds)
+    assert rows.len() == 10 && rows[3].preview_dim && rows[4].fade
+    assert rows[5].text == "1 more line" && rows[5].mcp
+    assert rows[6].role is .Gap && rows[6].event is .None && rows[6].source == 1
+    assert rows[7].thought is .Some(_) && !rows[7].thought_rail && rows[7].source == 2
+    assert rows[8].role is .Gap && rows[8].event is .None && rows[8].source == 2
+    assert rows[9].text == "Done" && rows[9].source == 3
+    rows.clear()
+    folds.all = true
+    bt_event_rows(mut rows, events, 80u64, folds)
+    assert !rows[3].preview_dim && !rows[4].fade && rows[5].text == "e"
+}
+
+test "Reader edit summary includes only measured lines when the label fits" {
+    assert bt_mcp_edit_result("Edited a.ts", 0, 0, 80) == "Edited a.ts"
+    assert bt_mcp_edit_result("Edited a.ts", 1, 0, 80) == "Edited a.ts · 1 line added"
+    assert bt_mcp_edit_result("Edited a.ts", 0, 2, 80) == "Edited a.ts · 2 lines removed"
+    assert bt_mcp_edit_result("Edited a.ts", 1, 2, 24) == "Edited a.ts · +1 −2"
+    assert bt_mcp_edit_result("Edited a.ts", 1, 2, 12) == "Edited a.ts"
+}

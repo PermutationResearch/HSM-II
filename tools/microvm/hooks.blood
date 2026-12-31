@@ -188,9 +188,7 @@ pub fn signature(secret: str, body: str) -> str {
 /// Sends one event: up to three tries, half a second and a second apart, each
 /// kept as a delivery of its own, as vibemon does.
 pub fn deliver(event: str, hook: str) needs { Stay } fails { Refused, std.sys.IoError } {
-    let found: Option<Event> = .None
-    for e in events_of("") { if e.id == event { found = .Some(e.clone()) } }
-    let .Some(e) = found else { return }
+    let .Some(e) = event_of(event) else { return }
     for h in hooks() {
         if h.id != hook { continue }
         let body = webhook_body(e)

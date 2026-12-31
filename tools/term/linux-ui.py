@@ -7,11 +7,24 @@ import re
 def change(path, old, new):
     text = path.read_text()
     if old not in text:
-        raise SystemExit(f"unexpected Blood 0.0.23 source in {path}: {old}")
+        raise SystemExit(f"unexpected Blood source in {path}: {old}")
     path.write_text(text.replace(old, new))
 
 
-# Blood 0.0.23 disallows inline assembly. The upstream C headers use it
+def local_batches(manifest, name, directory):
+    """Older manifests list upstream paths. Blood 0.0.26 discovers sources."""
+    text = manifest.read_text()
+    head, batches, _ = text.partition("    batches:")
+    if not batches:
+        return text
+    return head + f'''    batches: [
+        Batch {{ name: "{name}", include: ["{directory}/*.blood"] }}
+    ]
+}}
+'''
+
+
+# Blood 0.0.26 disallows inline assembly. The upstream C headers use it
 # only to emit .deplibs records. Link the installed libraries explicitly.
 ui = Path("ui")
 header = ui / "linux/ui_linux.h"
@@ -54,11 +67,7 @@ if standalone:
     change(app, 'name: "ui.app"', 'name: "bapp"')
     change(app, 'name: "ui"', 'name: "bui"')
     change(app, 'name: "ui.tokens"', 'name: "ui.tokens", source: .Blood')
-    app.write_text(app.read_text().split("    batches:")[0] + """    batches: [
-        Batch { name: "bapp", include: ["app/*.blood"] }
-    ]
-}
-""")
+    app.write_text(local_batches(app, "bapp", "app"))
 else:
     # bterm embeds only the panel.
     Path("desk/main.blood").unlink()
@@ -66,11 +75,7 @@ else:
     change(desk, '        Dep { name: "ui.app", source: .Blood, allow_ffi: true }\n', "")
 
 manifest = ui / "package.blood"
-text = manifest.read_text().split("    batches:")[0] + """    batches: [
-        Batch { name: "bui", include: ["ui/*.blood"] }
-    ]
-}
-"""
+text = local_batches(manifest, "bui", "ui")
 text = text.replace('name: "ui"', 'name: "bui"')
 text = re.sub(r"    test_deps: .*\n", "", text)
 text = re.sub(r'(Dep \{ name: "[^"]+") \}', r'\1, source: .Blood }', text)

@@ -1,0 +1,82 @@
+namespace agent
+
+/// Match OMP session/messages.ts usageContextTokens. The billable total
+/// includes provider orchestration that need not occupy this conversation.
+priv fn omp_usage_sum(usage: std.json.Value, keys: Vec<str>) -> u64 {
+    let sum = 0u64
+    for key in keys { sum = sum.saturating_add(dig(usage, [key.clone()]).as_u64() ?? 0u64) }
+    sum
+}
+
+priv fn omp_orchestration(usage: std.json.Value) -> u64 {
+    omp_usage_sum(dig(usage, ["orchestration"]), ["input", "output", "cacheRead"])
+}
+
+fn omp_occupied(usage: std.json.Value) -> u64 {
+    if dig(usage, ["contextTokens"]).as_u64() is .Some(n) { return n }
+    let total = dig(usage, ["totalTokens"]).as_u64() ?? 0u64
+    if total == 0 { total = omp_usage_sum(usage, ["input", "output", "cacheRead", "cacheWrite"]) }
+    total.saturating_sub(omp_orchestration(usage))
+}
+
+/// Usage belongs to the most recent completed assistant message. Copy only
+/// provider counters, including explicit zeroes. Missing fields stay absent.
+fn omp_usage_fields(usage: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    // reasoningTokens is a subset of output. Never add it to occupancy.
+    for key in ["input", "output", "cacheRead", "cacheWrite", "reasoningTokens"] {
+        if dig(usage, [key.clone()]).as_u64() is .Some(n) { parts.push("$key=$n") }
+    }
+    let overhead = omp_orchestration(usage)
+    if overhead > 0 { parts.push("orchestration=$overhead") }
+    if dig(usage, ["totalTokens"]).as_u64() is .Some(n) && n > 0 && n != omp_occupied(usage) {
+        parts.push("billable=$n")
+    }
+    std.text.join(parts, "\t")
+}
+
+fn omp_reset_context() needs { Addons } {
+    Addons.note("omp_usage", "")
+    Addons.note("omp_usage_fields", "")
+    Addons.note("omp_compactions", "")
+    Addons.note("omp_compacting", "")
+    Addons.note("omp_before", "")
+}
+
+/// Only completed, committed compactions count. The wire result contains
+/// tokensBefore and a private summary, never a measured post-compact total.
+fn omp_compaction_committed(event: std.json.Value) -> bool {
+    dig(event, ["result"]).is_object() && dig(event, ["aborted"]).as_bool() == .Some(false) &&
+        !(dig(event, ["skipped"]).as_bool() ?? false)
+}
+
+fn omp_compaction_event(kind: str, line: str) -> bool needs { Addons } {
+    match kind {
+        "auto_compaction_start" | "manual_compaction_start" => Addons.note("omp_compacting", "1"),
+        "auto_compaction_end" | "manual_compaction_end" => {
+            Addons.note("omp_compacting", "")
+            let event = std.json.Value.parse(line) ?? return true
+            if !omp_compaction_committed(event) { return true }
+            let n = (std.num.parse_u64(Addons.noted("omp_compactions")) ?? 0u64) + 1
+            Addons.note("omp_compactions", "$n")
+            let before = dig(event, ["result", "tokensBefore"]).as_u64() ?? 0u64
+            Addons.note("omp_before", "$before")
+            Addons.note("omp_usage", "")
+            Addons.note("omp_usage_fields", "")
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn omp_context_detail(count: u64, window: u64) -> str needs { Addons } {
+    if window == 0 { return "" }
+    let fields = if count == 0 { "" } else { Addons.noted("omp_usage_fields") }
+    let suffix = if fields.is_empty() { "" } else { "\t$fields" }
+    for key in ["compactions", "before", "compacting"] {
+        let value = std.num.parse_u64(Addons.noted("omp_$key")) ?? continue
+        if value > 0 { suffix.push("\t$key=$value") }
+    }
+    if count == 0 && suffix.is_empty() { return "" }
+    "\nomp_tokens\t$count\t$window$suffix"
+}

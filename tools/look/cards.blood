@@ -8,7 +8,7 @@ namespace look
 priv struct Shown {
     pane: u64 = 0, window: u64 = 0, tab: u64 = 0, tab_name: str = "", session: str = "", shown: bool = false, focused: bool = false, running: bool = false,
     kept: str = "", cwd: str = "", title: str = "", state: str = "", said: str = "",
-    x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0,
+    x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0, tail: Vec<str> = [],
 }
 
 /// How many of a pane's last lines its card in the overview shows.
@@ -25,7 +25,7 @@ pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
     let out: Vec<Row> = []
     if kind == "agents" {
         let agent = std.sys.Env.var("CODE_AGENT_BIN") ?? "code-agent"
-        for line in std.text.split(said_by("/", agent, ["ps"], 0)?, "\n") { out.push(Row { text: plain(line) }) }
+        for line in std.text.split(said_by("/", agent, ["ps", "--all", "--plain"], 0)?, "\n") { out.push(Row { text: plain(line) }) }
         return out
     }
     if kind == "inspector" { return inspected() }
@@ -49,7 +49,10 @@ pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
             out.push(Row { text: plain(line), place: .Card { kind: kind.clone(), pane: name } })
         }
     } else {
-        let listed = try std.json.decode<Vec<Shown>>(bterm_says(["ls", "--json"])?)
+        // One question for all of them, however many panes there are.
+        let ask: Vec<str> = ["ls", "--json"]
+        if kind == "all" { ask.push("--lines"); ask.push("$CARD_LINES") }
+        let listed = try std.json.decode<Vec<Shown>>(bterm_says(ask.view_of())?)
         let .Ok(panes) = listed else { fail Failed { why: "The panes could not be read" } }
         let own = std.sys.Env.var("KEEP_NAME") ?? ""
         for p in panes {
@@ -60,12 +63,7 @@ pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
             let how = if p.state.is_empty() { "" } else { "  [${p.state}${if p.said.is_empty() { "" } else { ": ${p.said}" }}]" }
             out.push(Row { text: plain("$id  tab ${p.tab} ${p.tab_name}  ${p.cwd}$how"), tone: if p.state == "blocked" || p.state == "error" { .Bad } else { .Plain }, place: .Card { kind: kind.clone(), pane: id.clone() } })
             if kind == "all" {
-                let seen = try bterm_says(["text", id.clone()])
-                let .Ok(text) = seen else { continue }
-                let lines: Vec<str> = []
-                for l in std.text.split(text, "\n") { if !l.trim().is_empty() { lines.push(l.clone()) } }
-                let first: u64 = if lines.len() > CARD_LINES { lines.len() - CARD_LINES } else { 0u64 }
-                for i in first..lines.len() { out.push(Row { text: plain("    ${lines[i]}"), tone: .Quiet, place: .Card { kind: kind.clone(), pane: id.clone() } }) }
+                for l in p.tail { out.push(Row { text: plain("    $l"), tone: .Quiet, place: .Card { kind: kind.clone(), pane: id.clone() } }) }
             }
         }
     }

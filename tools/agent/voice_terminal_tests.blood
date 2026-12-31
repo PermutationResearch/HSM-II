@@ -1,0 +1,16 @@
+namespace agent
+
+test "terminal live peer separates the requested mute state from browser confirmation" {
+    let panel = LivePanel { menu: "Microphone", labels: ["System default", "Studio"] }
+    let muting = panel.status("voice", "peer", true)
+    assert muting.pending && !muting.muted
+    let muted = panel.status("voice", "peer-muted", true)
+    assert !muted.pending && muted.muted && muted.route == "peer"
+    assert muted.menu == "Microphone" && muted.rows.len() == 2
+    let unmuting = panel.status("voice", "peer-muted", false)
+    assert unmuting.pending && unmuting.muted
+    let live = panel.status("voice", "peer", false)
+    assert !live.pending && !live.muted
+    let local = panel.status("voice", "local", true)
+    assert local.muted && !local.pending && local.rows.is_empty()
+}

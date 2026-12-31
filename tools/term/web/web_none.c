@@ -13,7 +13,23 @@ static char *queue[MOST];
 static int first, held;
 
 /* Blood reads the desktop settings files on Linux. */
+uint32_t hsm_web_reduce_motion(void) { return 0; }
 uint32_t hsm_web_appearance(void) { return 0; }
+
+/* This platform has no native live supervisor or interactive consent UI. */
+uint32_t hsm_web_live_limits(const char *policy, uint64_t length) {
+    (void)policy;
+    return length == 0;
+}
+uint64_t hsm_web_live_limit_events(char *out, uint64_t room) {
+    (void)out;
+    (void)room;
+    return 0;
+}
+uint32_t hsm_web_confirm_limits(uint32_t ram) {
+    (void)ram;
+    return 0;
+}
 
 static void report(const char *line) {
     if (held < MOST) queue[(first + held++) % MOST] = strdup(line);
@@ -144,3 +160,6 @@ void hsm_web_place(uint64_t view, uint64_t host, uint64_t wake, double x, double
 uint32_t hsm_web_left(uint64_t view) { (void)view; return 0; }
 uint32_t hsm_drop_watch(uint64_t host, uint64_t wake) { (void)host; (void)wake; return 0; }
 uint64_t hsm_drop_take(uint64_t host, char *into, uint64_t room) { (void)host; (void)into; (void)room; return 0; }
+uint32_t hsm_drop_menu(uint64_t host, double x, double y, uint32_t presentation, const char *bytes, uint64_t len) {
+    (void)presentation; (void)host; (void)x; (void)y; (void)bytes; (void)len; return 0;
+}

@@ -26,6 +26,7 @@ use crate::generic::{
 #[derive(Clone)]
 pub struct OpenAiResponsesConfig {
     pub base_url: String,
+    pub project_prefix: Option<crate::ProjectPrefix>,
     pub api_key: Option<String>,
     pub model: String,
     pub reasoning_effort: String,
@@ -44,6 +45,7 @@ impl OpenAiResponsesConfig {
     ) -> Self {
         Self {
             base_url: base_url.into(),
+            project_prefix: None,
             api_key: None,
             model: model.into(),
             reasoning_effort: "low".into(),
@@ -96,13 +98,14 @@ impl std::fmt::Debug for OpenAiResponsesConfig {
 
 #[derive(Clone)]
 struct ResponsesCodec {
+    prefix: Option<(crate::ProjectPrefix, String)>,
     model: String,
     reasoning_effort: String,
 }
 
 impl HttpCodec for ResponsesCodec {
     fn encode(&self, attempt: &ProviderAttempt) -> Result<Vec<u8>, String> {
-        serde_json::to_vec(&json!({
+        let mut body = json!({
             "model": self.model,
             "input": attempt.messages.iter().flat_map(responses_message).collect::<Vec<_>>(),
             "tools": attempt.tools.iter().map(|tool| json!({
@@ -116,8 +119,11 @@ impl HttpCodec for ResponsesCodec {
             "prompt_cache_options": { "ttl": "30m" },
             "stream": true,
             "store": false,
-        }))
-        .map_err(|error| error.to_string())
+        });
+        if let Some((prefix, endpoint)) = &self.prefix {
+            prefix.apply(&mut body, "input", endpoint)?;
+        }
+        serde_json::to_vec(&body).map_err(|error| error.to_string())
     }
 
     fn decode(&self, response: &[u8]) -> Result<ChatResponse, String> {
@@ -382,6 +388,9 @@ impl OpenAiResponsesModel {
         Ok(Self(GenericHttpModel::new(
             transport,
             ResponsesCodec {
+                prefix: config
+                    .project_prefix
+                    .map(|prefix| (prefix, config.base_url)),
                 model: config.model,
                 reasoning_effort: config.reasoning_effort,
             },
@@ -396,6 +405,9 @@ impl OpenAiResponsesModel {
         Ok(Self(GenericHttpModel::with_journal(
             transport,
             ResponsesCodec {
+                prefix: config
+                    .project_prefix
+                    .map(|prefix| (prefix, config.base_url)),
                 model: config.model,
                 reasoning_effort: config.reasoning_effort,
             },
@@ -424,6 +436,7 @@ mod tests {
 
     fn codec() -> ResponsesCodec {
         ResponsesCodec {
+            prefix: None,
             model: "gpt-6-astra".into(),
             reasoning_effort: "high".into(),
         }

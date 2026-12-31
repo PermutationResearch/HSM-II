@@ -9,6 +9,7 @@ Usage:
   look assistant          the assistant's scheduled tasks and memory
   look changes [FOLDER]   what has changed in its Git repository: read, stage, commit
   look find [FOLDER]      open a file by its name
+  look search [FOLDER]    lines of a folder's files that hold some words
   look processes          what runs on this machine, the busiest first
   look board [FILE]       a Markdown task list as cards; TODO.md of the project
   look db FILE            an SQLite database
@@ -103,7 +104,7 @@ priv fn built(place: Place, here: Here) -> Page needs { Disk } fails { Failed } 
         .Processes => Page { place: .Processes, title: "Processes, the busiest first", rows: processes()? },
         .Board(path) => Page { place: place.clone(), title: path.clone(), rows: board(path)? },
         .Db(db) => Page { place: place.clone(), title: db.clone(), rows: tables(db)? },
-        .Table { db, name } => Page { place: place.clone(), title: "$name · first 500 rows", rows: with_rowids(db, name)?, text: true },
+        .Table { db, name } => Page { place: place.clone(), title: "$name · first ${look_prefs().db_rows} rows", rows: with_rowids(db, name)?, text: true },
         .Records(path) => Page { place: place.clone(), title: path.clone(), rows: records(path)? },
         .Picked { path, query } => Page { place: place.clone(), title: "$path · $query", rows: filtered(path, query)? },
         .Field { .. } => fail Failed { why: "w changes it, ↩ shows its record" },
@@ -169,7 +170,7 @@ priv fn record_of(s: State, place: Place) -> Option<(str, u64)> {
 /// Reads the shown page again, if it lists things that change.
 priv fn again(mut s: State, here: Here) needs { Disk } {
     let place = s.pages[s.pages.len() - 1].place.clone()
-    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Notes || place is .Cards(_) || place is .Notebook(_) || place is .Remote { .. } || place is .Settings || place is .Prefs || place is .Assistant || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
+    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Notes || place is .Cards(_) || place is .Notebook(_) || place is .Settings || place is .Prefs || place is .Assistant || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
         let got = try page_of(place, here)
         if got is .Ok(p) {
             s.pages[s.pages.len() - 1].title = p.title.clone()
@@ -339,7 +340,7 @@ priv fn typed(ms: i32) -> bool needs { std.os.Libc } {
     went is .Ok(n) && n > 0i32
 }
 
-priv fn show(move first: Page, mut here: Here, by_name: bool) needs { All } fails { std.sys.IoError } {
+priv fn show(move first: Page, mut here: Here, asks: str) needs { All } fails { std.sys.IoError } {
     let tty: std.os.Fd = std.os.from_raw(0i32)
     defer { let _ = std.os.into_raw(move tty) }
     let before = std.sys.Tty.raw_mode(tty)?
@@ -347,7 +348,7 @@ priv fn show(move first: Page, mut here: Here, by_name: bool) needs { All } fail
     let s = State { pages: [first] }
     let _ = measure(mut s, tty)
     s.move_by(0)
-    if by_name { ask(mut s, "Open by name", "name", "") }
+    if !asks.is_empty() { ask(mut s, if asks == "name" { "Open by name" } else { "Search" }, asks, "") }
     // The running kernel of a notebook, if one was asked for.
     let kernels: Vec<Kernel> = []
     let searches: Vec<Search> = []
@@ -713,14 +714,14 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         if all.len() == 3 && all[1] == "forget" { forget_plugin(all[2])?; return 0u8 }
         if all.len() != 1 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
         let here = Here {}
-        show(page_of(.Assistant, here)?, mut here, false)?
+        show(page_of(.Assistant, here)?, mut here, "")?
         return 0u8
     }
     if all.len() == 1 && all[0] == "syntaxes" {
         let dir = syntax_folder()
         std.sys.Fs.make_dir_all(dir)?
         let here = Here {}
-        show(page_of(.Folder(dir), here)?, mut here, false)?
+        show(page_of(.Folder(dir), here)?, mut here, "")?
         return 0u8
     }
     if all.len() == 2 && all[0] == "preview" { return preview(all[1])? }
@@ -748,7 +749,7 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
     if all.len() > 1 && all[0] == "remote" {
         let here = Here {}
         let first = page_of(.Remote { host: all[1].clone(), path: if all.len() > 2 { all[2].clone() } else { "." } }, here)?
-        show(first, mut here, false)?
+        show(first, mut here, "")?
         return 0u8
     }
     if all.len() > 0 && all[0] == "screen" {
@@ -770,10 +771,10 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
             Place.Notebook(if name.starts_with("/") { name.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, name) })
         }
         let here = Here {}
-        show(page_of(place, here)?, mut here, false)?
+        show(page_of(place, here)?, mut here, "")?
         return 0u8
     }
-    let mode = if all.len() > 0 && (all[0] == "changes" || all[0] == "find" || all[0] == "processes" || all[0] == "board" || all[0] == "db" || all[0] == "pick" || all[0] == "cards" || all[0] == "settings" || all[0] == "choose") { all[0].clone() } else { "" }
+    let mode = if all.len() > 0 && (all[0] == "changes" || all[0] == "find" || all[0] == "search" || all[0] == "processes" || all[0] == "board" || all[0] == "db" || all[0] == "pick" || all[0] == "cards" || all[0] == "settings" || all[0] == "choose") { all[0].clone() } else { "" }
     let rest = if mode.is_empty() { 0 } else { 1 }
     if all.len() > rest + 1 || ((mode == "db" || mode == "cards") && all.len() != 2) { std.sys.Stdio.write_out(HELP)?; return 2u8 }
     let asked = if all.len() > rest { all[rest].clone() } else { "." }
@@ -789,10 +790,10 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
     } else {
         std.sys.Fs.resolve(name)?
     }
-    let here = Here { follows: all.is_empty() && std.sys.Env.var("HSM_BTERM") is .Some(_) }
+    let here = Here { hidden: look_prefs().show_hidden, follows: all.is_empty() && std.sys.Env.var("HSM_BTERM") is .Some(_) }
     let place = match mode {
         "changes" => { here.root = root_of(path)?; Place.Changes },
-        "find" => { here.root = path.clone(); Place.Folder(path.clone()) },
+        "find" | "search" => { here.root = path.clone(); Place.Folder(path.clone()) },
         "pick" => { here.root = path.clone(); here.pick = true; Place.Folder(path.clone()) },
         "processes" => Place.Processes,
         "cards" => Place.Cards(asked.clone()),
@@ -808,7 +809,7 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         if got is .Ok(r) { here.root = r.clone() }
     }
     let first = page_of(place, here)?
-    show(first, mut here, mode == "find" || mode == "pick")?
+    show(first, mut here, if mode == "find" || mode == "pick" { "name" } else if mode == "search" { "search" } else { "" })?
     0u8
 }
 

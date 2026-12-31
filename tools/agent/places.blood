@@ -78,15 +78,15 @@ fn own_part(part: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails
 }
 
 // One snapshot per resolution. The next request sees edits to the settings.
-priv struct ModelSettings { file: std.json.Value, overlay: std.json.Value }
+pub struct ModelSettings { priv file: std.json.Value, priv overlay: std.json.Value }
 
-priv fn model_settings() -> ModelSettings needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+fn model_settings() -> ModelSettings needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let file = settings_file(std.path.join(settings_folder(), "config.json"))?
     let overlay = std.json.Value.parse(std.sys.Env.var("AGENT_OVERLAY") ?? "") ?? std.json.Value.Null
     ModelSettings { file, overlay }
 }
 
-priv fn ModelSettings.section(s: ModelSettings, part: str) -> std.json.Value {
+pub fn ModelSettings.section(s: ModelSettings, part: str) -> std.json.Value {
     let own = s.file.get(part) ?? std.json.Value.Null
     let given = s.overlay.get(part) ?? std.json.Value.Null
     if given is .Null { return own }
@@ -213,6 +213,15 @@ pub struct Choice {
     bare: bool = false
 }
 
+// A qualified OMP id is never a bare model of an unrelated gateway.
+// The fallback for an ordinary server model like team/model remains valid.
+fn omp_imported_provider(imported: std.json.Value, name: str) -> bool {
+    for p in parts_of(dig(imported, ["providers"])) {
+        if text_at(p, "id") == name { return true }
+    }
+    false
+}
+
 /// What `named` stands for: a name from `models` in the settings, or
 /// PROVIDER/MODEL, or else a model of the server at `url`. How much to think
 /// may follow, as in `fast:low`.
@@ -253,6 +262,9 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
         let name = maker_named(whose)
         if switched_off(off, name) { fail Failed { why: "the provider $name is in disabledProviders" } }
         for p in available { if maker_named(p.name) == name { c = .Some(Choice { model: word[k + 1..word.len()].clone(), place: p.clone(), think: think.clone(), more: more.clone(), room: if room > 0 { room } else { ext_room(p.name, word[k + 1..word.len()]) } }); break } }
+        if c is .None && from == url && omp_imported_provider(set.section("ompImport"), whose) {
+            fail Failed { why: "$whose requires the omp engine or a configured local provider" }
+        }
     }
     let c = match c { .Some(x) => x.clone(), .None => Choice { model: word.clone(), place: at_url(from, available), think, more, room } }
     if !model_enabled(scoped_list(set.section("enabledModels")), c.place.name, c.model) { fail Failed { why: "${c.place.name}/${c.model} is not one of enabledModels" } }
@@ -279,7 +291,7 @@ pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
     let c = choose(m.model, m.url)?
     // `auto` is settled for each question (think_auto.blood); whoever asks
     // without one gets the usual effort.
-    if c.think.is_empty() || c.think == "auto" { c.think = m.think.clone() }
+    if c.think.is_empty() || c.think == "auto" || !m.picker_model.is_empty() && m.picker_model == m.model && !m.think.is_empty() { c.think = m.think.clone() }
     if c.think == "auto" { c.think = "high" }
     c.think = sent_effort(c.think)
     c.think = lowered(c.think, [m.how.ceiling.clone()])
@@ -324,7 +336,7 @@ pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> 
     let pool = parts_of(dig(std.json.Value.parse(std.sys.Env.var("AGENT_ACCOUNT_POOL") ?? "") ?? std.json.Value.Null, [p.name.clone()]))
     if !pool.is_empty() {
         for a in pool { let k = secret_if(stored, "agent-chat", "$host#${a.as_str() ?? ""}"); if !k.is_empty() { out.push(sound_key(k)?) } }
-        if out.is_empty() { fail Failed { why: "task.agent_account_pools names no stored account of $host; see `agent key list`" } }
+        if out.is_empty() { fail Failed { why: "task.agent_account_pools names no stored account of $host; see `code-agent key list`" } }
         return out
     }
     // A run may be held to one of the stored accounts.
@@ -337,7 +349,7 @@ pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> 
     }
     if !wanted.is_empty() {
         let k = secret_if(stored, "agent-chat", "$host#$wanted")
-        if k.is_empty() { fail Failed { why: "there is no stored key for the account $wanted of $host; see `agent key list`" } }
+        if k.is_empty() { fail Failed { why: "there is no stored key for the account $wanted of $host; see `code-agent key list`" } }
         out.push(sound_key(k)?)
         return out
     }
@@ -449,7 +461,7 @@ pub fn list_models(of: str, only: str, json: bool) -> u8 needs { Machine, std.sy
         }
     }
     if json { std.sys.Stdio.write_out("[${std.text.join(found, ",")}]\n")? }
-    if !any { std.sys.Stdio.eprintln("no server answered with such a model. `agent key add NAME` stores a key") }
+    if !any { std.sys.Stdio.eprintln("no server answered with such a model. `code-agent key add NAME` stores a key") }
     if any { 0 } else { 1 }
 }
 

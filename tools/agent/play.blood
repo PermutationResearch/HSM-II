@@ -129,7 +129,7 @@ priv fn play_pieces(data: [u8], pieces: [PlayPiece], a: PlayAsked, keys: bool) n
 /// `agent play`: the named recording, else the newest.
 pub fn play_run(a: PlayAsked) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let file: str = if a.file.is_empty() { std.text.trim(std.sys.Fs.read_text(start_last_clip()) ?? "").clone() } else { a.file.clone() }
-    if file.is_empty() { fail Failed { why: "nothing is recorded yet: `agent sessions record FILE` records, or name a FILE" } }
+    if file.is_empty() { fail Failed { why: "nothing is recorded yet: `code-agent sessions record FILE` records, or name a FILE" } }
     let data = std.sys.Fs.read(file) ?? fail Failed { why: "cannot read $file" }
     let pieces: Vec<PlayPiece> = if std.sys.Fs.exists("$file.times") ?? false { play_timed(data, std.sys.Fs.read_text("$file.times") ?? "") } else { play_stamped(data) }
     if pieces.is_empty() { fail Failed { why: "$file is not a recording" } }

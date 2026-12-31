@@ -46,7 +46,9 @@ priv fn bt_event_duration(ms: u64) -> str {
 /// Per-call disclosure survives subsequent deltas. Ctrl+O resets the local
 /// choices, matching omp's transcript-wide expansion.
 priv struct BtOmpFolds {
-    all: bool = false, choices: Vec<(str, bool)> = []
+    thought_lines: u64 = 0u64, mcp_files: bool = false,
+    shell_pitch: f32 = 16.0, group_work: bool = true, fold_finished: bool = true, fold_thinking: bool = true,
+    disclosure: BtDisclosure = BtDisclosure {}, all: bool = false, choices: Vec<(str, bool)> = []
 }
 
 priv fn bt_fold_open(folds: BtOmpFolds, id: str, live: bool) -> bool {
@@ -73,22 +75,40 @@ priv fn bt_event_block(mut rows: Vec<BtOmpRow>, event: BtOmpEvent, cols: u64, fo
     else { bt_tool_block(mut rows, event, cols, folds) }
 }
 
+// Some providers send a punctuation-only assistant part between tool calls.
+// It is neither an answer to fold work under nor a Markdown paragraph. Keep
+// genuine final answers, streaming parts and the original event indices.
+priv fn bt_tool_separator(events: Vec<BtOmpEvent>, i: u64) -> bool {
+    if i == 0 || i + 1 >= events.len() || events[i + 1].kind != "tool" { return false }
+    if events[i - 1].kind != "tool" && events[i - 1].kind != "thought" { return false }
+    let part = events[i]
+    if part.kind != "reply" || part.state != "done" { return false }
+    let text = part.text.trim()
+    text.is_empty() || text == "." && part.text.contains("\n")
+}
+
 priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u64, folds: BtOmpFolds) {
     let source = 0u64
     while source < events.len() {
         let event = events[source]
-        if event.kind == "tool" && (source == 0 || events[source - 1].kind != "tool") {
+        if event.kind == "reply" && bt_tool_separator(events, source) { source += 1; continue }
+        if folds.group_work && event.kind == "tool" && (source == 0 || events[source - 1].kind != "tool") {
             let end = bt_work_span(mut rows, events, source, cols, folds)
             if end > source { source = end; continue }
         }
         source += 1
         let first = rows.len()
         if event.kind == "user" {
-            bt_omp_append(mut rows, "› ${event.text}", std.num.max(cols, 4u64))
+            // A Reader prompt is narrower than the 880 pt transcript.
+            // A 74-cell line at normal text size leaves room for its insets.
+            let width = if folds.mcp_files { std.num.min(cols, 74u64) } else { cols }
+            bt_omp_append(mut rows, "› ${event.text}", std.num.max(width, 4u64))
         } else if event.kind == "tool" || event.kind == "thought" {
             bt_event_block(mut rows, event, cols, folds)
         } else if event.kind == "reply" {
             bt_markdown_rows(mut rows, event, cols)
+        } else if event.kind == "status" && event.state == "done" && source >= 2 && events[source - 2].kind == "reply" && !events[source - 2].text.is_empty() {
+            rows.push(BtOmpRow { role: .Event, text: bt_footer_summary(event), height: 30.0, event: .Some(BtOmpEvent { kind: "answer-footer" }) })
         } else {
             let content = if event.text.is_empty() && event.kind == "error" { event.title.clone() } else { event.text.clone() }
             for line in std.text.split(content, "\n") {
@@ -96,14 +116,23 @@ priv fn bt_event_rows(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, cols: u6
             }
         }
         for i in first..rows.len() { rows[i].source = source }
+        // Reader keeps the whitespace outside each tool's hit target. Keep
+        // it on the preceding event so jumps still land on a real row.
+        if folds.mcp_files && source < events.len() && rows.len() > first {
+            let last = rows.len() - 1
+            let prose = rows[last].event is .Some(e) && e.kind == "reasoning"
+            if rows[last].mcp || prose {
+                rows.push(BtOmpRow { role: .Gap, source, text: "", height: if prose { 20.0 } else { 16.0 } })
+            }
+        }
     }
 }
 
 priv fn bt_event_disclosure(mut v: ui.View<BtMsg>, pal: ChPalette, open: bool, hot: bool, muted: ui.Color) {
-    let target = if open { 1.0 } else { 0.0 }
-    let turn = v.spring("disclosure", target, ui.motion.SWIFT)
+    let turn = bt_tool_turn(mut v, open)
+    let weight = v.spring("disclosure_hover", if hot { 1.0 } else { 0.0 }, ui.motion.LEAD)
     v.canvas("arrow", ui.Size { w: 12.0, h: 12.0 }, |mut c, _| {
-        let pen = bt_mark_pen(if hot { ch_ink(pal) } else { muted }, 1.35)
+        let pen = bt_mark_pen(if hot { ch_ink(pal) } else { muted }, 1.35 + 0.35 * weight)
         let x = std.f32.cos(turn * 1.5707963)
         let y = std.f32.sin(turn * 1.5707963)
         let tip = bt_mark_pt(6.0 + 2.0 * x, 6.0 + 2.0 * y)
@@ -115,6 +144,10 @@ priv fn bt_event_disclosure(mut v: ui.View<BtMsg>, pal: ChPalette, open: bool, h
 priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u64, caret: bool) {
     let detail = row.event ?? return
     let kind = detail.kind
+    if kind == "answer-footer" {
+        bt_footer_row(mut v, pal, row, at)
+        return
+    }
     if kind == "work" || row.compact {
         bt_work_row(mut v, pal, at, row, detail)
         return
@@ -141,15 +174,15 @@ priv fn bt_event_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u
         else { ch_ink(pal) }
     let style = v.style(ui.Style { clip_children: true,
         radii: if kind == "code" && row.last { .Some(ui.CornerRadii { bl: 10.0, br: 10.0 }) } else { .None },
-        bg: if kind == "code" { .Some(ch_tone(pal, 0x14141C, 0xF3F3F5)) } else if mono { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) } else { .None },
+        bg: if kind == "code" { .Some(ch_tone(pal, if bt_is_cosmos(pal) { 0x0F1018 } else { 0x14141C }, 0xF3F3F5)) } else if mono { .Some(ch_tone(pal, 0x1C1C25, 0xEEEFF4)) } else { .None },
     })
     let inset = if mono { 12.0 } else { 0.0 }
     v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, pad: ui.Insets { left: inset, top: if row.first { 10.0 } else { 0.0 }, right: 0.0, bottom: if row.last { 10.0 } else { 0.0 } }, align: .Center }) { mut v =>
         let face = if mono { ui.FACE_MONO } else if kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
         if kind == "code" { bt_eval_line(mut v, pal, row.text, tint) }
-        else { v.text("body", row.text.clone(), ch_text_style(mut v, tint, if mono { 12.5 } else if kind == "heading" { 16.0 } else { 14.0 }, face)) }
+        else { v.text("body", row.text.clone(), bt_omp_text(mut v, tint, if mono { 12.5 } else if kind == "heading" { 16.0 } else { 14.0 }, face)) }
         if caret && detail.state == "running" {
-            v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0xA28AFD, 0x6C49C4)) }) })
+            v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, if bt_is_cosmos(pal) { 0x977BFF } else { 0xA28AFD }, 0x6C49C4)) }) })
         }
     }
 }

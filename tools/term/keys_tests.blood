@@ -53,6 +53,20 @@ test "a new user gets Tern's keys, and keys of one's own stay" {
     }
 }
 
+test "no shortcut of the table hides another one" {
+    for i in 0u64..BT_TERN_KEYS.len() {
+        for j in 0u64..i {
+            let (a_mac, a_pc, a) = BT_TERN_KEYS[i]
+            let (b_mac, b_pc, b) = BT_TERN_KEYS[j]
+            if a == b { continue }
+            assert km_parse_chord(a_mac, .MacOs) != km_parse_chord(b_mac, .MacOs)
+            assert km_parse_chord(a_pc, .Other) != km_parse_chord(b_pc, .Other)
+        }
+    }
+    let press = km_parse_chord("shift+;", .MacOs) ?? { assert false; return }
+    assert press.key == 59i32 && km_normalize_host_key(58i32, vt.KeyMods { shift: true, alt: false, ctrl: false, super_key: false, caps_lock: false, num_lock: false, alt_side: .Either }) == .Some(59i32)
+}
+
 test "another terminal's keys stand in for ours, and the file's own win" {
     let mac = ui.terminal.HostPlatform.MacOs
     let kitty = bt_keymap_for(mac, BtConfig { key_preset: "kitty" })

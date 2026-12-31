@@ -1,0 +1,33 @@
+--- a/hold.blood
++++ b/hold.blood
+@@ -182,7 +182,9 @@
+                 .Some(f) if f.kind == ATTACH => {
+                     if guest >= 0i32 { let _ = send(guest, TAKEN, []); leave(guest) }
+                     resize(p, mut screen, size_of(f.body.view_of()))
+-                    let _ = send(who, OUTPUT, std.bytes.of_str(picture(mut screen, seen)).view_of())
++                    let restored = picture(mut screen, seen)
++                    restored.push(screen.sink.omp_reattach())
++                    let _ = send(who, OUTPUT, std.bytes.of_str(restored).view_of())
+                     box = first
+                     guest = who
+                 },
+@@ -207,7 +209,7 @@
+                 },
+                 .Some(f) if f.kind == SHOW => {
+                     // 2 asks for the screen with its colours.
+-                    let text = if f.body.len() > 0u64 && f.body[0] == 2u8 { vt.format_terminal_vt(screen, 0u64) } else { vt.format_terminal_plain(screen, if f.body.is_empty() || f.body[0] == 0u8 { 0u64 } else { history }) }
++                    let text = if f.body.len() > 0u64 && f.body[0] == 2u8 { screen.sink.omp_mobile(f.body.len() == 2 && f.body[1] == 1u8) ?? vt.format_terminal_vt(screen, 0u64) } else { vt.format_terminal_plain(screen, if f.body.is_empty() || f.body[0] == 0u8 { 0u64 } else { history }) }
+                     let _ = send(who, SCREEN, std.bytes.of_str(text).view_of())
+                     leave(who)
+                 },
+--- a/serve.blood
++++ b/serve.blood
+@@ -253,5 +253,6 @@
+         "screen" => {
+-            let styled: [u8; 1] = [2u8]
+-            let text = utf8(ask_one(q.name, SHOW, styled[0..1], SCREEN)?.view_of()) ?? ""
++            let styled: [u8; 2] = [2u8, 1u8]
++            let end = if q.data == "blood-chat/1" { 2u64 } else { 1u64 }
++            let text = utf8(ask_one(q.name, SHOW, styled[0..end], SCREEN)?.view_of()) ?? ""
+             std.text.trim_end(text).clone()
+         },

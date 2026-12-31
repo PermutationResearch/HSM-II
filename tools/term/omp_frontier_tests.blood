@@ -1,21 +1,24 @@
 namespace bterm
 
 test "Frontier row scores distinguish versions and leave unmeasured models blank" {
-    assert bt_omp_intelligence("openai/GPT-6.3-Astra") == "61"
+    assert bt_omp_intelligence("openai/GPT-6.3-Astra") == "64"
     assert bt_omp_intelligence("openrouter/deepseek/deepseek-v4.1-flash-1214") == "36"
-    assert bt_omp_intelligence("deepseek/deepseek-v4-flash-vision-exp") == "31"
+    assert bt_omp_intelligence("deepseek/deepseek-v4-flash-vision-exp") == "32"
     assert bt_omp_intelligence("refuseless/deepseek-v4.1-flash-abliterated") == ""
     assert bt_omp_intelligence("local/custom") == ""
 }
 
 test "Frontier retains increasing scores in price order and drops dominated benchmarks" {
     let panel = BtOmpPicker {}
+    for route in ["openai/gpt-6-luna", "deepseek/deepseek-flash", "refuseless/kimi-k3.1-pro", "openai/gpt-6.1-terra", "openai/gpt-6.2-sol", "openai/gpt-6.3-astra"] {
+        panel.rows.push(BtOmpChoice { label: route.clone(), detail: "" })
+    }
     let reference = bt_frontier_series(panel)
     assert reference.len() == 6
     assert reference[0].id == "gpt-6-luna" && reference[5].id == "gpt-6.3-astra"
     panel.rows.push(BtOmpChoice { label: "refuseless/deepseek-v4.1-flash-1214", detail: "" })
     assert bt_frontier_series(panel)[0].id == "gpt-6-luna"
-    assert bt_omp_intelligence("deepseek/deepseek-flash") == "31"
+    assert bt_omp_intelligence("deepseek/deepseek-flash") == "32"
     panel.rows.push(BtOmpChoice { label: "openrouter/deepseek/deepseek-v4.1-flash-1214", detail: "" })
     panel.rows.push(BtOmpChoice { label: "fireworks/deepseek-v4.1-flash", detail: "" })
     let ranked = bt_frontier_series(panel)
@@ -35,5 +38,74 @@ test "Frontier prices use a logarithmic axis and all reference points fit the ch
         let px = bt_frontier_x(b.cost, low, 310.0)
         let py = bt_frontier_y(b.score.to_f32(), 320.0)
         assert px > 36.0 && px < 292.0 && py > 55.0 && py < 259.0
+    }
+}
+
+test "Frontier leaves the axes empty without priced benchmarks and never adds unrelated routes" {
+    let panel = BtOmpPicker {}
+    assert bt_frontier_series(panel).is_empty()
+    panel.rows.push(BtOmpChoice { label: "loopback/test", detail: "Current | 128k | free" })
+    panel.rows.push(BtOmpChoice { label: "loopback/gpt-6-luna", detail: "Current | 128k | free" })
+    assert bt_frontier_series(panel).is_empty()
+    panel.rows.push(BtOmpChoice { label: "openai/gpt-6.3-astra", detail: "Available" })
+    let single = bt_frontier_series(panel)
+    assert single.len() == 1 && single[0].id == "gpt-6.3-astra"
+}
+
+test "Frontier sees known routes beyond the visible window" {
+    let p = BtOmpPicker { frontier_routes: "LDKTSA" }
+    assert bt_frontier_series(p).len() == 6
+    p.frontier_routes = "K"
+    assert bt_frontier_series(p).len() == 1
+}
+
+test "MiniMax displaces Luna on the OMP 19.9 frontier when priced lower and rated higher" {
+    let series = bt_frontier_series(BtOmpPicker { frontier_routes: "MLDKTSA" })
+    assert series.len() == 6 && series[0].family == "MiniMax"
+    assert series[0].score == 29 && series[1].score == 32
+    assert series[2].score == 47 && series[3].score == 51
+    assert series[4].score == 57 && series[5].score == 64
+    assert bt_omp_intelligence("openai-codex/gpt-6.1-sol") == "55"
+    assert bt_omp_intelligence("deepseek/deepseek-v4-pro") == "23"
+}
+
+test "19.9 picker preserves all twelve measured points but connects only six" {
+    let p = BtOmpPicker { frontier_routes: "MLUDKPTSCEBG" }
+    p.rows.push(BtOmpChoice { label: "openai-codex/gpt-6.3-astra", detail: "" })
+    p.rows.push(BtOmpChoice { label: "deepseek/deepseek-flash", name: "DeepSeek-V4.1-Flash", detail: "" })
+    let points = bt_frontier_points(p)
+    assert points.len() == 12
+    for i in 1u64..points.len() {
+        assert points[i].cost >= points[i - 1].cost
+        if points[i].cost == points[i - 1].cost { assert points[i].score < points[i - 1].score }
+    }
+    let line = bt_frontier_curve(points)
+    assert line.len() == 6
+    assert line[4].id == "gpt-6.2-sol" && line[5].id == "gpt-6.2-astra"
+    assert bt_frontier_flash_name(p) == "DeepSeek-V4.1-Flash"
+    assert bt_omp_intelligence("openai-codex/gpt-6.3-astra").is_empty()
+    assert bt_omp_intelligence("refuseless/deepseek-v4.1-flash-1214").is_empty()
+    assert bt_omp_intelligence("openai-codex/gpt-5.6-luna") == "24"
+}
+
+test "19.9 same-price alternatives rejoin the curve when the faster scorer is absent" {
+    let panel = BtOmpPicker { frontier_routes: "ECG" }
+    let line = bt_frontier_series(panel)
+    assert line.len() == 2 && line[0].score == 55 && line[1].score == 57
+    panel.frontier_routes = "EG"
+    assert bt_frontier_series(panel)[0].score == 44
+}
+
+test "Frontier guides enable Metal dashes and keep three point marks and gaps" {
+    let m = cht_model()
+    let pal = ChPalette { bg: m.theme.bg, fg: m.theme.fg, is_dark: true, focused: true }
+    for scale in [0.97f32, 1.0f32, 2.0f32] {
+        let grid = bt_frontier_grid(pal, scale)
+        assert (grid.caps & ui.CAP_DASH) != 0u32
+        assert grid.ink == ui.Color.from_rgb(0x211F28, 1.0)
+        let inactive = ChPalette { focused: false, ..pal }
+        assert bt_frontier_grid(inactive, scale).ink == ui.Color.from_rgb(0x27262F, 1.0)
+        assert grid.width == scale
+        assert grid.dash_period == 6.0 * scale && grid.dash_duty == 0.5
     }
 }

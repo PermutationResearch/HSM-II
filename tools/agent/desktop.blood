@@ -293,7 +293,7 @@ pub fn Shop.behind(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 
 /// `/computer`: how it stands, or the person's word for this chat.
 pub fn Shop.desktop_order(s: Shop, word: str) -> str needs { Machine } fails { Failed } {
-    if !s.has_desktop() { fail Failed { why: "the desktop is off; `agent config computer.enabled true` turns it on" } }
+    if !s.has_desktop() { fail Failed { why: "the desktop is off; `code-agent config computer.enabled true` turns it on" } }
     match word {
         "on" => { s.go_on(); s.give_consent("yes")? },
         "off" => s.give_consent("off")?,

@@ -86,23 +86,50 @@ test "omp model controls cycle providers and effort and reject out of range clic
     assert omp_scope_key(mut scope, "\x1b[97;2~") && scope.active == 2
     assert !omp_scope_key(mut scope, "\x1b[97;3~") && scope.active == 2
     assert omp_scope_key(mut scope, "\x1b[96;4~") && scope.effort == "high"
-    assert !omp_scope_key(mut scope, "\x1b[96;6~") && scope.effort == "high"
+    assert !omp_scope_key(mut scope, "\x1b[96;7~") && scope.effort == "high"
     assert omp_scope_key(mut scope, "\x14") && scope.effort == "xhigh"
-    assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
+    assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "max"
+    assert omp_scope_key(mut scope, "\x1b[D") && scope.effort == "xhigh"
     assert omp_scope_key(mut scope, "\x1b[D") && scope.effort == "high"
     assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
+    assert omp_scope_key(mut scope, "\x1b[96;6~") && scope.effort == "max"
     assert omp_scope_key(mut scope, "\x14") && scope.effort == "default"
 }
 
 test "imported effort names stay unchanged until the next slider adjustment" {
     let rows: Vec<OmpRow> = []
     let scope = omp_scope(rows, "max")
-    assert scope.effort == "max" && omp_effort_tick(scope.effort) == 5
-    assert omp_scope_key(mut scope, "\x1b[D") && scope.effort == "high"
+    assert scope.effort == "max" && omp_effort_tick(scope.effort) == 6
+    assert omp_scope_key(mut scope, "\x1b[D") && scope.effort == "xhigh"
     scope.effort = "persistent"
     assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "xhigh"
     for name in ["auto", "off", "none"] {
         scope.effort = name.clone()
         assert omp_scope_key(mut scope, "\x1b[C") && scope.effort == "minimal"
     }
+}
+
+test "omp picker clears role and model queries before dismissing" {
+    let line = Line.with([])
+    line.text = "@smol"
+    line.at = line.text.len()
+    assert !omp_clear_query("folder", mut line)
+    assert omp_clear_query("model", mut line)
+    assert line.text.is_empty() && line.at == 0
+    assert !omp_clear_query("model", mut line)
+}
+
+test "Frontier follows provider scope across searches and invisible rows" {
+    let rows = [
+        OmpRow { label: "openai/gpt-6-luna", provider: "openai", detail: "", value: "a" },
+        OmpRow { label: "refuseless/kimi-k3.1-pro", provider: "refuseless", detail: "", value: "b" },
+        OmpRow { label: "loopback/gpt-6.3-astra", provider: "loopback", detail: "", value: "c" },
+    ]
+    let scope = omp_scope(rows, "high")
+    assert omp_frame("model", rows, "luna", [0], 0, 0, 1, 100, scope).contains("|v1LK!")
+    assert std.text.join(scope.providers, ",") == "loopback,openai,refuseless"
+    scope.active = 2
+    assert omp_frontier_scope(rows, scope) == "|v1L!"
+    scope.active = 3
+    assert omp_frontier_scope(rows, scope) == "|v1K!"
 }

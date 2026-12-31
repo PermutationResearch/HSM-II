@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, lab, typing } from "./chat-bench.mjs";
 
 const put = (root, files, mode = 0o644) => {
   for (const [name, text] of Object.entries(files)) {
@@ -119,6 +119,65 @@ test("servers a project names start only after a yes, and are asked about again 
   put(l.root, { "config/config.json": '{"mcp":{"enableProjectConfig":false}}' });
   await l.pipe("e\n");
   assert.deepEqual(tools(4), []);
+});
+
+test("BloodTerminal defers new and changed project MCP servers until explicit /trust", async (t) => {
+  const l = await lab(t, []);
+  Object.assign(l.env, {
+    HOME: l.root,
+    AGENT_KEYCHAIN: "/usr/bin/false",
+    OMP_BIN: "/usr/bin/false",
+    TERM_PROGRAM: "BloodTerminal",
+    BTERM_OMP_HOME: "1",
+    BTERM_OMP_TSP: "1",
+  });
+  const started = join(l.root, "server-started");
+  const trusted = join(l.env.AGENT_CONFIG, "trusted.json");
+  const project = (revision) => {
+    const server = {
+      command: "/bin/sh",
+      args: ["-c", 'echo started > "$1"', "fixture", started, revision],
+    };
+    put(l.src, { ".mcp.json": JSON.stringify({ mcpServers: { reviewOnly: server } }) });
+  };
+  const inactive = () => {
+    assert.equal(existsSync(started), false);
+    assert.equal(l.asked.length, 0);
+    for (const session of l.state()) {
+      for (const file of ["servers.json", "mcp.json"]) {
+        const path = join(l.env.AGENT_STATE, session, file);
+        if (existsSync(path)) assert.doesNotMatch(readFileSync(path, "utf8"), /reviewOnly/);
+      }
+    }
+  };
+  const open = async () => {
+    const ui = await typing(t, l, "chat", "--engine", "omp", "--model", "studio/fixture");
+    await ui.see(/"k":"editor"|leave them out/);
+    assert.doesNotMatch(ui.all(), /reviewOnly|fixture-revision|leave them out|start them/);
+    inactive();
+    return ui;
+  };
+
+  project("fixture-revision-one");
+  const first = await open();
+  assert.equal(existsSync(trusted), false);
+  first.type("/trust\r");
+  await first.see(/reviewOnly[^]*fixture-revision-one[^]*leave them out/);
+  first.type("2\r");
+  await first.see(/\x1b\[\?2004h/);
+  const refused = JSON.parse(readFileSync(trusted, "utf8"));
+  assert.equal(refused[l.src].yes, false);
+  inactive();
+  first.type("/quit\r");
+
+  // A saved yes for the old command must never cover new arguments.
+  project("fixture-revision-two");
+  refused[l.src].yes = true;
+  const prior = JSON.stringify(refused);
+  writeFileSync(trusted, prior);
+  const changed = await open();
+  assert.equal(readFileSync(trusted, "utf8"), prior);
+  changed.type("/quit\r");
 });
 
 test("another machine is reached with ssh, only one that was named", async (t) => {
@@ -453,4 +512,86 @@ test("setup, completions, rules, debug and update", async (t) => {
   // A new version that does not build replaces nothing.
   put(l.root, { "bin/agent": "OLD", "bin/package.blood": "x" }, 0o755);
   assert.match((await agent(l, "update", l.src)).err, /does not hold the source/);
+});
+
+test("BloodTerminal defers OMP tools and extensions and isolated jobs ignore an operator approval", async (t) => {
+  const l = await lab(t, []);
+  Object.assign(l.env, {
+    HOME: l.root,
+    AGENT_KEYCHAIN: "/usr/bin/false",
+    OMP_BIN: "/usr/bin/false",
+    TERM_PROGRAM: "BloodTerminal",
+    BTERM_OMP_HOME: "1",
+    BTERM_OMP_TSP: "1",
+  });
+  // Inert fixture modules. There is no provider behind this terminal.
+  put(l.src, {
+    ".omp/tools/test.js": "// empty tool",
+    ".omp/extensions/test.js": "// empty extension",
+  });
+  const dependency = ".omp/extensions/node_modules/fixture/index.js";
+  put(l.src, { [dependency]: "// first" });
+  const trust = join(l.env.AGENT_CONFIG, "trusted-extensions.json");
+  const open = async () => {
+    const ui = await typing(t, l, "chat", "--engine", "omp", "--model", "studio/fixture");
+    await ui.see(/"k":"editor"|load them/);
+    assert.doesNotMatch(ui.all(), /load them|leave them out/);
+    return ui;
+  };
+  const ui = await open();
+  assert.equal(existsSync(trust), false);
+  const projectFrame = async (command, expected) => {
+    ui.type(command + "\r");
+    await ui.see(expected);
+    assert.doesNotMatch(ui.all(), /\x1b_tsp;x;/);
+    const frame = await ui.see(/\x1b_tsp;f;([^\x1b]*"events":\[\{"kind":"user"[^\x1b]*)\x1b\\/);
+    const [op, target, props] = JSON.parse(frame[1]).ops[0];
+    assert.deepEqual([op, target, props.chat], ["set", "input", true]);
+    assert.equal(props.events[0].text, command);
+    assert.match(props.events[1].text, expected);
+    return props;
+  };
+  const report = await projectFrame("/project", /Review before running code/);
+  assert.equal(report.events[1].kind, "project");
+  assert.match(report.events[1].text, /\.omp\/tools/);
+  const missing = await projectFrame("/project next", /no regular project ledger found/);
+  assert.equal(missing.events[1].kind, "error");
+  assert.equal(missing.event_base, report.events.length);
+  assert.equal(l.asked.length, 0);
+  ui.type("/trust\r");
+  await ui.see(/leave them out/);
+  assert.match(ui.all(), /\.omp\/tools\/test.js/);
+  assert.match(ui.all(), /\.omp\/extensions\/test.js/);
+  ui.type("2\r");
+  await ui.see(/\x1b\[\?2004h/);
+  ui.type("/quit\r");
+  const decision = JSON.parse(readFileSync(trust, "utf8"));
+  assert.equal(decision[l.src].yes, false);
+  decision[l.src].yes = true;
+  const saved = JSON.stringify(decision);
+  writeFileSync(trust, saved);
+  const server = { command: "/usr/bin/false", args: ["private-argument"] };
+  const servers = JSON.stringify({ fixture: server });
+  put(l.src, { ".mcp.json": JSON.stringify({ mcpServers: { fixture: server } }) });
+  put(l.env.AGENT_CONFIG, { "trusted.json": JSON.stringify({ [l.src]: { yes: true, servers } }) });
+  l.env.AGENT_PROJECT_MODE = "isolated";
+  const bot = await open();
+  for (const name of l.state()) {
+    const path = join(l.env.AGENT_STATE, name, "servers.json");
+    if (existsSync(path)) assert.doesNotMatch(readFileSync(path, "utf8"), /private-argument/);
+  }
+  for (const name of l.state())
+    assert.equal(existsSync(join(l.env.AGENT_STATE, name, "ext-load.json")), false);
+  assert.equal(readFileSync(trust, "utf8"), saved);
+  assert.equal(l.asked.length, 0);
+  bot.type("/quit\r");
+
+  // A dependency edit invalidates approval even when the entry points match.
+  delete l.env.AGENT_PROJECT_MODE;
+  put(l.src, { [dependency]: "// second", ".mcp.json": "{}" });
+  const changed = await open();
+  for (const name of l.state())
+    assert.equal(existsSync(join(l.env.AGENT_STATE, name, "ext-load.json")), false);
+  assert.equal(readFileSync(trust, "utf8"), saved);
+  changed.type("/quit\r");
 });

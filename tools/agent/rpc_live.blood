@@ -7,7 +7,7 @@ namespace agent
 // `live-events.jsonl` of the chat, which we turn into omp's frames. What the
 // voice asks to have done is run here as a prompt of the host's session.
 
-priv fn Rpc.live_events(r: Rpc) -> str needs { std.sys.Env } { std.path.join(desk_of(r.chat), "live-events.jsonl") }
+priv fn Rpc.live_events(r: Rpc) -> str needs { std.sys.Env } { std.path.join(r.session_desk(), "live-events.jsonl") }
 
 pub fn Rpc.live_command(mut r: Rpc, id: str, kind: str, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     match kind {
@@ -26,10 +26,10 @@ pub fn Rpc.live_command(mut r: Rpc, id: str, kind: str, v: std.json.Value) needs
             r.live_muted = false
             r.line("{\"type\":\"live_phase\",\"phase\":\"connecting\"}")?
             let m = if mic { "{\"id\":${r.live},\"mic\":true}" } else { "{\"id\":${r.live},\"sdpOffer\":${std.json.encode(offer)},\"voice\":${std.json.encode(r.live_voice)},\"instructions\":${std.json.encode(text_at(v, "instructions"))}}" }
-            live_start(desk_of(r.chat), r.chat.clone(), r.me.clone(), std.json.Value.parse(m) ?? std.json.Value.Null)
+            live_start(r.session_desk(), r.chat.clone(), r.me.clone(), std.json.Value.parse(m) ?? std.json.Value.Null)
         },
         "live_stop" => {
-            if r.live != 0 { live_stop(desk_of(r.chat), std.json.Value.parse("{\"id\":${r.live}}") ?? std.json.Value.Null) }
+            if r.live != 0 { live_stop(r.session_desk(), std.json.Value.parse("{\"id\":${r.live}}") ?? std.json.Value.Null) }
             r.done(id, kind, "")?
         },
         "live_mute" => {
@@ -38,7 +38,7 @@ pub fn Rpc.live_command(mut r: Rpc, id: str, kind: str, v: std.json.Value) needs
             // What this computer records is held back by the talk itself; a
             // host that carries the sound holds back its own.
             if r.live_mic {
-                let at = std.path.join(desk_of(r.chat), "live-mute")
+                let at = std.path.join(r.session_desk(), "live-mute")
                 if r.live_muted { std.sys.Fs.write_atomic(at, "")? } else { let _ = try std.sys.Fs.remove(at) }
             }
             r.line("{\"type\":\"live_phase\",\"phase\":\"${if r.live_muted { "muted" } else { "listening" }}\"}")?
@@ -82,7 +82,7 @@ pub fn Rpc.live_look(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sy
         }
     }
     if r.busy || !r.later.is_empty() { return }
-    let desk = desk_of(r.chat)
+    let desk = r.session_desk()
     for e in std.sys.Fs.list(desk) ?? [] {
         if !e.name.starts_with("mail-") { continue }
         let at = std.path.join(desk, e.name)

@@ -4,9 +4,77 @@ namespace bterm
 
 priv struct BtCompletion {
     pane: u64 = 0,
+    mux_id: u64 = 0,
+    scope: str = "",
     prefix: str = "",
     items: Vec<str> = [],
     selected: u64 = 0,
+}
+
+/// Completion ranking receives only candidates, never a command line.
+/// The window owns a bounded FIFO of digests with no file or session writer.
+priv struct BtCompletionChoice { key: str }
+priv const BT_COMPLETION_LIMIT: u64 = 64
+
+priv fn bt_completion_shell(p: BtPaneEntry) -> bool {
+    p.running && !p.block && !p.state.term.is_alt_screen() && !bt_agent_prompt(p.state.term)
+}
+
+/// Use the pane's local working directory, never a path claimed by the menu.
+priv fn bt_completion_scope(p: BtPaneEntry) -> str {
+    if p.is_remote || !bt_completion_shell(p) { return "" }
+    if !p.cwd.starts_with("/") || p.cwd == "/" || p.cwd.len() > 4096 { return "" }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(p.cwd)))
+}
+
+/// Limit learning to short lowercase command-like words. Reject paths,
+/// assignments, quoting, mixed-case or numeric tokens and credential labels.
+/// The shell can still offer these words, but cannot make them rank higher.
+priv fn bt_completion_key(scope: str, prefix: str, word: str) -> Option<str> {
+    if scope.is_empty() || prefix.is_empty() || word.len() <= prefix.len() || !word.starts_with(prefix) { return .None }
+    if word.len() > 24 || word.len() < 2 { return .None }
+    let letters = 0u64
+    for b in std.bytes.of_str(word) {
+        if b >= 'a' && b <= 'z' { letters += 1 }
+        else if b != '-' && b != '_' { return .None }
+    }
+    if letters < 2 { return .None }
+    for part in ["pass", "credential", "secret", "token", "bearer", "key", "auth", "session", "private", "cookie", "access", "pwd", "api", "ssh"] {
+        if word.contains(part) { return .None }
+    }
+    .Some(std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$scope:$word"))))
+}
+
+/// Match the agent threshold. Require two explicit acceptances and at least
+/// two thirds of the votes for currently offered candidates in this project.
+/// Promote only the winner. Preserve the order of all other shell matches.
+priv fn bt_completion_rank(mut menu: BtCompletion, memory: [BtCompletionChoice]) {
+    if menu.scope.is_empty() || memory.len() < 2 || menu.items.len() < 2 { return }
+    let best = 0u64
+    let total = 0u64
+    let at = 0u64
+    for i in 0u64..menu.items.len() {
+        let key = bt_completion_key(menu.scope, menu.prefix, menu.items[i]) ?? continue
+        let score = 0u64
+        for accepted in memory { if accepted.key == key { score += 1 } }
+        total += score
+        if score > best { best = score; at = i }
+    }
+    if at == 0 || best < 2 || best * 3 < total * 2 { return }
+    let winner = menu.items[at].clone()
+    while at > 0 {
+        menu.items[at] = menu.items[at - 1].clone()
+        at -= 1
+    }
+    menu.items[0] = winner
+}
+
+/// Count a successful handoff to a running pane, never requests or navigation.
+priv fn bt_completion_accepted(mut memory: Vec<BtCompletionChoice>, menu: BtCompletion, inserted: bool) {
+    if !inserted || menu.selected >= menu.items.len() { return }
+    let key = bt_completion_key(menu.scope, menu.prefix, menu.items[menu.selected]) ?? return
+    if memory.len() >= BT_COMPLETION_LIMIT { let _ = memory.try_remove(0) }
+    memory.push(BtCompletionChoice { key })
 }
 
 priv fn bt_completion_list(pane: u64, words: [str]) -> BtCompletion {
@@ -30,7 +98,17 @@ priv fn bt_offer_completions(mut m: BtWinModel, pane: PaneId, words: [str]) -> R
     if ly_active_pane(m.ws) != .Some(pane) || m.desk_focused || !(m.overlay is .None) {
         return bt_refuse("the shell does not have the keyboard")
     }
-    m.completion = bt_completion_list(ly_pane_raw(pane), words)
+    let pi = bt_find_pane_idx(m.panes.view_of(), pane) ?? return bt_refuse("the shell pane is gone")
+    if !bt_completion_shell(m.panes[pi]) {
+        return bt_refuse("the shell does not have the keyboard")
+    }
+    let menu = bt_completion_list(ly_pane_raw(pane), words)
+    menu.mux_id = m.panes[pi].mux_id
+    if m.cfg.native_completion {
+        menu.scope = bt_completion_scope(m.panes[pi])
+        bt_completion_rank(mut menu, m.completion_memory.view_of())
+    }
+    m.completion = move menu
     m.dirty = true
     bt_done("")
 }
@@ -59,6 +137,13 @@ priv fn bt_completion_suffix(menu: BtCompletion) -> str {
     suffix.clone()
 }
 
+/// Do not deliver a stale choice to a restarted shell or a composer.
+priv fn bt_completion_current(menu: BtCompletion, p: BtPaneEntry, enabled: bool) -> bool {
+    if menu.pane != ly_pane_raw(p.id) || menu.mux_id != p.mux_id || !bt_completion_shell(p) { return false }
+    if menu.selected >= menu.items.len() { return false }
+    menu.scope.is_empty() || (enabled && menu.scope == bt_completion_scope(p))
+}
+
 priv fn bt_completion_event(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
     if ev.kind != ui.engine.EV_KEY && ev.kind != ui.engine.EV_TEXT && ev.kind != ui.engine.EV_COMMIT && ev.kind != ui.engine.EV_DOWN { return false }
     let menu = std.mem.replace(mut app.wins[wi].model.completion, BtCompletion {})
@@ -69,12 +154,17 @@ priv fn bt_completion_event(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent, mu
     if chord.alt || chord.ctrl || chord.super_key { return false }
     if chord.key == ui.engine.HOST_KEY_ESCAPE { return true }
     if chord.key == ui.engine.HOST_KEY_ENTER {
-        let _ = bt_type_into(mut app, wi, pid, bt_completion_suffix(menu), mux)
+        if (ev.mods & ui.engine.MOD_REPEAT) != 0u32 { return true }
+        let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) ?? return true
+        if !bt_completion_current(menu, app.wins[wi].model.panes[pi], app.wins[wi].model.cfg.native_completion) { return true }
+        let inserted = bt_type_into(mut app, wi, pid, bt_completion_suffix(menu), mux)
+        bt_completion_accepted(mut app.wins[wi].model.completion_memory, menu, inserted)
         return true
     }
     let tab = chord.key == ui.engine.HOST_KEY_TAB
     if !tab && chord.key != ui.engine.HOST_KEY_UP && chord.key != ui.engine.HOST_KEY_DOWN { return false }
     let n = menu.items.len()
+    if n == 0 { return false }
     let step = if chord.key == ui.engine.HOST_KEY_UP || (tab && chord.shift) { n - 1u64 } else { 1u64 }
     menu.selected = (menu.selected + step) % n
     app.wins[wi].model.completion = move menu

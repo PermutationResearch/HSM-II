@@ -3,7 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 app="$PWD/build/BloodTerminal.app"
 mkdir -p "$app"
-plutil -lint Info.plist
+plutil -lint Info.plist PrivacyInfo.xcprivacy
+cp PrivacyInfo.xcprivacy "$app/"
 plutil -convert binary1 -o "$app/Info.plist" Info.plist
 xcrun --sdk iphoneos swiftc -swift-version 6 -parse-as-library \
     -target arm64-apple-ios17.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \

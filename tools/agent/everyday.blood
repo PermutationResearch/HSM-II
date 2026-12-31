@@ -159,9 +159,9 @@ pub fn setup(component: str, check: bool, json: bool) -> u8 needs { Machine, std
     for e in ["codex", "omp"] { let at = on_path(e); if !at.is_empty() { std.sys.Stdio.write_out("✓ ${padded(e, 12)}$at\n")? } }
     let keys: Vec<str> = []
     for p in places()? { if !on_this_mac(p.url) && (try p.keys()) is .Ok(_) { keys.push(p.name.clone()) } }
-    std.sys.Stdio.write_out("${if keys.is_empty() { "– no key for a server; `agent key add NAME` keeps one" } else { "✓ keys for ${std.text.join(keys, ", ")}" }}\n")?
+    std.sys.Stdio.write_out("${if keys.is_empty() { "– no key for a server; `code-agent key add NAME` keeps one" } else { "✓ keys for ${std.text.join(keys, ", ")}" }}\n")?
     let set = settings(std.sys.Fs.resolve(".")?, "")?
-    std.sys.Stdio.write_out("\na chat uses ${set.word("", "chat", "engine", "local")} ${set.word("", "chat", "model", "deepseek-flash")}; `agent config chat.model NAME` changes it, and `agent models` lists them\n")?
+    std.sys.Stdio.write_out("\na chat uses ${set.word("", "chat", "engine", "local")} ${set.word("", "chat", "model", "deepseek-flash")}; `code-agent config chat.model NAME` changes it, and `code-agent models` lists them\n")?
     if bad { 1 } else { 0 }
 }
 
@@ -206,11 +206,11 @@ priv fn setup_speech(check: bool, json: bool) -> u8 needs { Machine, std.sys.Std
 /// `agent update`: the newest source, built, in place of this program.
 pub fn update(from: str, check: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let source = if from.is_empty() { std.path.parent(std.sys.Fs.resolve(me)?) ?? "." } else { std.sys.Fs.resolve(from)? }
-    if !(std.sys.Fs.exists(std.path.join(source, "package.blood"))?) { fail Failed { why: "$source does not hold the source; give the folder with it: agent update FOLDER" } }
+    if !(std.sys.Fs.exists(std.path.join(source, "package.blood"))?) { fail Failed { why: "$source does not hold the source; give the folder with it: code-agent update FOLDER" } }
     let release = start_release(source)?
     if check {
         if release is .Some(tag) {
-            std.sys.Stdio.write_out("the newest of your channel is ${plain(tag)}; `agent update` builds it\n")?
+            std.sys.Stdio.write_out("the newest of your channel is ${plain(tag)}; `code-agent update` builds it\n")?
             return 0
         }
         return start_behind(source)?

@@ -34,7 +34,7 @@ priv fn bt_bar_read(text: str) -> BtBar {
             "provider" => bar.provider = said,
             "model" => bar.model = said,
             "effort" => effort = said,
-            "omp_chat" | "omp_label" | "omp_context" => {},
+            "omp_chat" | "omp_label" | "omp_tokens" | "omp_context" | "omp_effort" | "omp_pace" => {},
             _ => bar.chips.push(said),
         }
     }
@@ -97,35 +97,121 @@ priv enum BtOmpSurface {
 }
 
 priv fn bt_omp_surface(m: BtWinModel, pi: u64, w: f32, h: f32) -> Option<BtOmpSurface> {
-    if bt_head_h(m, h) != 0.0 || bt_tmux_line_h(m, m.panes[pi].id, h) != 0.0 { return .None }
-    if bt_omp_picker(m.panes[pi].state.term, w, h) is .Some(panel) { return .Some(.Picker(panel)) }
-    if bt_waits(m, m.panes[pi].id) { return .None }
-    if bt_omp_prompt(m.panes[pi].state.term, m.panes[pi].reports.bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
-        return .Some(.Home { home: home, layout: layout })
+    if bt_tmux_line_h(m, m.panes[pi].id, h) != 0.0 { return .None }
+    if bt_omp_picker(m.panes[pi].state.term, w, h) is .Some(panel) {
+        // The pane owns the workspace gutter. Spend it only once when
+        // placing a wide home preview close to the window edge.
+        if panel.home_bottom > 0.0 && w >= 980.0 {
+            panel.preview_margin = std.f32.max(1.0, 8.0 - bt_gap(m.cfg))
+        }
+        if m.preferred_motion is .Full {
+            panel.frontier_ms = m.panes[pi].omp_frontier.ms
+            panel.animate_effort = bt_effort_focused(m, pi)
+        }
+        // Re-check geometry and identity after a PTY repaint or a change
+        // in selection. An index alone may now name a different result.
+        if m.overlay is .None && m.picker_pointer.pane == .Some(m.panes[pi].id) && m.picker_pointer.target is .Some(hit) {
+            if bt_picker_target(panel, w, h, hit.x, hit.y) is .Some(current) && bt_picker_same(hit, current) {
+                panel.hover = .Some(hit.clone())
+            }
+        }
+        return .Some(.Picker(panel))
     }
-    if bt_omp_chat(m.panes[pi].state.term, m.panes[pi].reports.bar, w, h, .Some(m.panes[pi].omp_folds.clone()), m.panes[pi].omp_scroll) is .Some(chat) {
+    if bt_waits(m, m.panes[pi].id) { return .None }
+    let focused = m.is_focused && !m.desk_focused && m.overlay is .None && m.panes[pi].omp_review.pages.is_empty() && ly_active_pane(m.ws) == .Some(m.panes[pi].id)
+    if bt_omp_prompt(m.panes[pi].state.term, m.panes[pi].reports.bar) is .Some(home) && bt_omp_layout(home, w, h) is .Some(layout) {
+        let shown = home
+        bt_home_present(mut shown, m, pi)
+        if m.preferred_motion is .Reduced { shown.pace = 0 }
+        shown.context_open = m.panes[pi].omp_context_open && m.cfg.context_line
+        if !m.cfg.context_line { shown.context_pct = .None; shown.context = "" }
+        layout.collapsed = !focused && !m.cfg.keep_composer_open && layout.count == 0 && layout.rise == 0.0
+        shown.focused = focused
+        shown.caret_on = m.panes[pi].state.editor_caret()
+        return .Some(.Home { home: shown, layout: layout })
+    }
+    let folds = bt_omp_folds_for(m, pi)
+    let scroll = m.panes[pi].omp_scroll.clone()
+    if scroll is .None { scroll = folds.disclosure.anchor.clone() }
+    if bt_omp_chat(m.panes[pi].state.term, m.panes[pi].reports.bar, w, h, .Some(folds), scroll, m.cfg.chat_style, m.preferred_motion is .Reduced) is .Some(chat) {
         let shown = chat
+        shown.editor.context_open = m.panes[pi].omp_context_open && m.cfg.context_line
+        if !m.cfg.context_line { shown.editor.context_pct = .None; shown.editor.context = "" }
+        shown.editor.focused = focused && !shown.busy
+        shown.editor.caret_on = m.panes[pi].state.editor_caret()
         bt_media_bind(mut shown, m.omp_media)
         return .Some(.Chat(shown))
     }
     .None
 }
 
+priv fn bt_omp_folds_for(m: BtWinModel, pi: u64) -> BtOmpFolds {
+    let folds = m.panes[pi].omp_folds.clone()
+    folds.shell_pitch = bt_shell_pitch(m.panes[pi].state.metrics.scale_factor)
+    folds.group_work = m.cfg.fold_work
+    folds.fold_finished = m.cfg.fold_finished_work
+    folds.fold_thinking = m.cfg.fold_thinking
+    folds.thought_lines = m.cfg.thought_lines
+    folds
+}
+
+/// The context dialog owns text and paste as well as key events. Dismissing
+/// with Enter must never submit the underlying draft.
+priv fn bt_context_key(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent) -> bool {
+    if !bt_context_input(ev.kind) { return false }
+    let pi = bt_active_index(app, wi) ?? return false
+    if !app.wins[wi].model.panes[pi].omp_context_open { return false }
+    if ev.kind == ui.engine.EV_KEY && (ev.a == ui.engine.HOST_KEY_ESCAPE || ev.a == ui.engine.HOST_KEY_ENTER) {
+        app.wins[wi].model.panes[pi].omp_context_open = false
+        app.wins[wi].model.dirty = true
+    }
+    true
+}
+
+priv fn bt_context_input(kind: u32) -> bool {
+    kind == ui.engine.EV_KEY || kind == ui.engine.EV_KEY_UP || kind == ui.engine.EV_TEXT || kind == ui.engine.EV_COMMIT || kind == ui.engine.EV_PREEDIT
+}
+
 /// Only unmatched shortcuts on a live structured transcript belong here.
-priv fn bt_omp_key(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+priv fn bt_omp_key(mut app: BtApp, wi: u64, ev: ui.engine.HostEvent, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
     let chord = bt_chord_of(ev, app.platform) ?? return false
+    if chord.super_key && !chord.alt && !chord.ctrl && !chord.shift && chord.key == 120i32 {
+        return bt_copy_draft_selection(mut app, wi, true, mux, now_ns)
+    }
+    if chord.shift && !chord.alt && !chord.super_key && !chord.ctrl && (chord.key == ui.engine.HOST_KEY_LEFT || chord.key == ui.engine.HOST_KEY_RIGHT) && bt_draft_active(app.wins[wi].model) {
+        bt_draft_send(mut app, wi, if chord.key == ui.engine.HOST_KEY_LEFT { "\x1b[1;2D" } else { "\x1b[1;2C" }, mux)
+        return true
+    }
+    if bt_draft_paste_key(chord) && bt_draft_active(app.wins[wi].model) {
+        // With an image-only clipboard Ctrl+V still belongs to Agent.
+        let clip = bt_clip_read(app, wi) ?? return false
+        if clip.is_empty() { return false }
+        let win_id = app.wins[wi].model.win_id
+        bt_send_focused_input(mut app, win_id, ui.terminal.PaneInput.Paste(clip), mux, now_ns)
+        return true
+    }
     if bt_omp_model_key(chord) { return bt_omp_model_shortcut(mut app, wi, mux) }
-    let action = bt_nav_key(chord)
+    let sends = chord.key == ui.engine.HOST_KEY_ENTER && !chord.shift && !chord.alt && !chord.ctrl && !chord.super_key
+    let action = if sends { "latest" } else { bt_nav_key(chord) }
     if action.is_empty() { return false }
     let pid = ly_active_pane(app.wins[wi].model.ws) ?? return false
     let pi = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) ?? return false
     let rect = bt_pane_rect_for(app.wins[wi].model, pid)
     let .Some(.Chat(chat)) = bt_omp_surface(app.wins[wi].model, pi, rect.w, rect.h) else { return false }
     if chat.editor.events.is_empty() || chat.box.count > 0 { return false }
+    if sends {
+        // The draft still goes to the program. Show its answer as it comes.
+        if bt_omp_can_submit(chat.editor) {
+            bt_nav_go(mut app.wins[wi].model.panes[pi], chat, .None)
+            app.wins[wi].model.dirty = true
+        }
+        return false
+    }
     if action == "fold" {
         let all = !app.wins[wi].model.panes[pi].omp_folds.all
         app.wins[wi].model.panes[pi].omp_folds = BtOmpFolds { all }
     } else {
+        bt_disclosure_release(mut app.wins[wi].model.panes[pi].omp_folds.disclosure)
         bt_nav_jump(mut app.wins[wi].model.panes[pi], chat, action)
     }
     // Ctrl+O and page keys produce no text. A subsequent paste is a new input.
@@ -156,6 +242,7 @@ priv fn bt_omp_wheel(mut app: BtApp, win_id: u64, at: LyPaneRect, ev: ui.engine.
     }
     if surface is .Chat(chat) {
         let n = if delta > 0 { delta.to_u64() } else { (-delta).to_u64() }
+        bt_disclosure_release(mut app.wins[wi].model.panes[pi].omp_folds.disclosure)
         app.wins[wi].model.panes[pi].omp_scroll = bt_nav_anchor(chat, bt_omp_scroll(chat, delta > 0, n))
         app.wins[wi].model.dirty = true
         return true
@@ -169,12 +256,154 @@ priv fn bt_omp_wheel(mut app: BtApp, win_id: u64, at: LyPaneRect, ev: ui.engine.
     false
 }
 
-priv fn bt_omp_point(m: BtWinModel, x: f32, y: f32) -> bool {
+priv fn bt_picker_target(panel: BtOmpPicker, w: f32, h: f32, x: f32, y: f32) -> Option<BtPickerHover> {
+    let box = bt_picker_box(panel, w, h)
+    bt_models_hit(panel, box, x, y, w - box.right - bt_picker_rail(panel, w))
+}
+
+priv fn bt_picker_same(a: BtPickerHover, b: BtPickerHover) -> bool {
+    a.kind == b.kind && a.index == b.index && a.label == b.label && a.route == b.route
+}
+
+priv fn bt_picker_reset(mut m: BtWinModel) {
+    if m.picker_pointer.target is .Some(_) { m.dirty = true }
+    m.picker_pointer = BtPickerPointer {}
+}
+
+/// Tern dismisses on a key, press, scroll or blur. Keep the dismissed
+/// host silent until a real move reaches another host or the gutter.
+priv fn bt_picker_clear(mut m: BtWinModel) {
+    if m.picker_pointer.pane is .None { return }
+    m.picker_pointer.warm_until_ns = 0
+    if m.picker_pointer.target is .Some(hit) {
+        if hit.leaving { bt_picker_reset(mut m); return }
+        m.picker_pointer.silenced = .Some(hit.clone())
+        m.picker_pointer.target = .None
+        m.picker_pointer.due_ns = 0
+        m.dirty = true
+    }
+}
+
+/// As in HoverWatch, warmth starts when the pointer leaves the last
+/// visible host. The inert closing layer does not extend that deadline.
+priv fn bt_picker_leave(mut m: BtWinModel, now: u64) {
+    let .Some(target) = m.picker_pointer.target else {
+        m.picker_pointer.silenced = .None
+        return
+    }
+    if target.leaving { return }
+    if target.ms < BT_PICKER_DELAY_MS { bt_picker_reset(mut m); return }
+    m.picker_pointer.warm_until_ns = now + BT_PICKER_WARM_MS * 1_000_000u64
+    if m.preferred_motion is .Full {
+        let hit = target.clone()
+        hit.leaving = true
+        m.picker_pointer.target = .Some(hit)
+        m.picker_pointer.entered_ns = now
+        m.picker_pointer.due_ns = now + BT_OMP_FRAME_NS
+    } else {
+        m.picker_pointer.target = .None
+        m.picker_pointer.due_ns = 0
+    }
+    m.dirty = true
+}
+
+priv fn bt_picker_cancel(kind: u32) -> bool {
+    bt_context_input(kind) || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_RESIZE
+        || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_SCROLL
+}
+
+/// The macOS shell also sends EV_RESIZE at the current size when a
+/// provider icon becomes ready. Such a repaint must preserve the hover
+/// and its original deadline. Check before the resize updates the model.
+priv fn bt_picker_event(mut m: BtWinModel, ev: ui.engine.HostEvent) {
+    if ev.kind == ui.engine.EV_RESIZE {
+        if ev.a.to_f32() / 16.0 != m.win_w || ev.b.to_f32() / 16.0 != m.win_h {
+            bt_picker_reset(mut m)
+        }
+        return
+    }
+    bt_picker_clear(mut m)
+}
+
+/// Only a move arms a hint. Restart the cold rest even within one row,
+/// then hold a visible hint at the exact pointer position where it opened.
+priv fn bt_picker_track(mut m: BtWinModel, pane: PaneId, hit: BtPickerHover, now: u64) {
+    let pointer = BtPickerPointer {
+        pane: .Some(pane), entered_ns: now,
+        due_ns: now + BT_PICKER_DELAY_MS * 1_000_000u64
+    }
+    let next = hit.clone()
+    next.reduced = !(m.preferred_motion is .Full)
+    if m.picker_pointer.pane == .Some(pane) {
+        let warm = now < m.picker_pointer.warm_until_ns
+        if m.picker_pointer.target is .Some(old) && !old.leaving {
+            // Repeating the same coordinates is not movement. Re-arming
+            // here on every sample can starve a stationary tooltip.
+            let open = old.ms >= BT_PICKER_DELAY_MS
+            if bt_picker_same(old, hit) && (open || (old.x == hit.x && old.y == hit.y)) { return }
+            if open { warm = true }
+        }
+        if m.picker_pointer.silenced is .Some(quiet) && bt_picker_same(quiet, hit) {
+            pointer.silenced = .Some(quiet.clone())
+            pointer.due_ns = 0
+        } else if warm {
+            // Warm tooltips have neither an entry delay nor an animation.
+            next.ms = BT_PICKER_DELAY_MS + BT_PICKER_FADE_MS
+            pointer.due_ns = 0
+        }
+    }
+    pointer.target = .Some(next)
+    m.picker_pointer = pointer
+    m.dirty = true
+}
+
+/// Sleep until the hint is due and stop scheduling frames after its fade.
+priv fn bt_picker_tick(mut m: BtWinModel, now: u64) {
+    if m.picker_pointer.due_ns == 0 || now < m.picker_pointer.due_ns { return }
+    let .Some(target) = m.picker_pointer.target else { return }
+    let hit = target.clone()
+    let end = BT_PICKER_DELAY_MS + BT_PICKER_FADE_MS
+    hit.reduced = !(m.preferred_motion is .Full)
+    let elapsed = now.saturating_sub(m.picker_pointer.entered_ns) / 1_000_000u64
+    if hit.leaving {
+        if hit.reduced || elapsed >= BT_PICKER_EXIT_MS {
+            m.picker_pointer.target = .None
+            m.picker_pointer.due_ns = 0
+            m.dirty = true
+            return
+        }
+        hit.exit_ms = elapsed
+        m.picker_pointer.due_ns = std.num.min(now + BT_OMP_FRAME_NS, m.picker_pointer.entered_ns + BT_PICKER_EXIT_MS * 1_000_000u64)
+    } else {
+        hit.ms = if hit.reduced { end } else { std.num.min(end, elapsed) }
+        m.picker_pointer.due_ns = if hit.ms < end { now + BT_OMP_FRAME_NS } else { 0u64 }
+    }
+    m.picker_pointer.target = .Some(hit)
+    m.dirty = true
+}
+
+priv fn bt_omp_point(mut m: BtWinModel, x: f32, y: f32, now: u64) -> bool {
+    // The platform sends an off-window move on pointer exit.
+    if x < 0.0 || y < 0.0 || x >= m.win_w || y >= m.win_h {
+        bt_picker_reset(mut m)
+        return false
+    }
     let bounds = bt_ws_bounds(m)
     let res = ly_compute_rects(m.ws, bounds, bt_gap(m.cfg))
-    let pr = bt_hit_pane(res.panes.view_of(), x, y) ?? return false
-    let pi = bt_find_pane_idx(m.panes.view_of(), pr.pane) ?? return false
-    bt_omp_surface(m, pi, pr.rect.w, pr.rect.h) is .Some(_)
+    if bt_hit_pane(res.panes.view_of(), x, y) is .Some(pr) && bt_find_pane_idx(m.panes.view_of(), pr.pane) is .Some(pi) {
+        let surface = bt_omp_surface(m, pi, pr.rect.w, pr.rect.h)
+        if m.overlay is .None && surface is .Some(.Picker(panel)) {
+            if bt_picker_target(panel, pr.rect.w, pr.rect.h, x - pr.rect.x, y - pr.rect.y) is .Some(hit) {
+                if panel.hover is .None && m.picker_pointer.target is .Some(_) { bt_picker_reset(mut m) }
+                bt_picker_track(mut m, pr.pane, hit, now)
+                return true
+            }
+        }
+        bt_picker_leave(mut m, now)
+        return surface is .Some(_)
+    }
+    bt_picker_leave(mut m, now)
+    false
 }
 
 priv fn bt_effort_move(mut app: BtApp, wi: u64, x: f32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
@@ -213,35 +442,78 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
             app.wins[wi].model.dirty = true
             return true
         }
+        if bt_voice_press(mut app, wi, pi, surface, dx, dy, at.rect.w, mux) { return true }
+        if bt_context_press(surface, dx, dy, mut app.wins[wi].model.panes[pi].omp_context_open, at.rect.w, at.rect.h) {
+            app.wins[wi].model.dirty = true
+            return true
+        }
         if surface is .Chat(chat) {
-            if !chat.editor.events.is_empty() && chat.tail > 0 && chat.box.count == 0 && dx >= at.rect.w - 22.0 && dy >= 12.0 && dy < chat.box.top - 48.0 {
-                let track = bt_nav_track(chat)
-                let grab = if dy >= track.y && dy < track.y + track.height { dy - track.y } else { track.height * 0.5 }
-                app.wins[wi].omp_drag = .Some((at.pane, grab))
-                app.wins[wi].model.panes[pi].omp_scroll = bt_nav_anchor(chat, bt_track_seek(chat, dy - grab))
+            if bt_track_mark_at(chat, dx, dy, at.rect.w) is .Some(row) {
+                bt_nav_go(mut app.wins[wi].model.panes[pi], chat, .Some(row))
                 app.wins[wi].model.dirty = true
                 return true
             }
             let jump = bt_nav_at(chat, dx, dy)
             if !chat.editor.events.is_empty() && !jump.is_empty() {
+                bt_disclosure_release(mut app.wins[wi].model.panes[pi].omp_folds.disclosure)
                 bt_nav_jump(mut app.wins[wi].model.panes[pi], chat, jump)
+                app.wins[wi].model.dirty = true
+                return true
+            }
+            // The Console header extends into the scroll track. Prefer Copy over blank track.
+            if bt_footer_copy_at(chat, dx, dy, at.rect.w) is .Some(text) {
+                if !app.is_headless {
+                    let ok = bt_clip_write(mut app, wi, text)
+                    bt_set_toast(mut app, win_id, if ok { "Answer copied" } else { "Couldn’t copy answer" }, now_ns)
+                }
+                return true
+            }
+            if bt_tool_copy_at(chat, dx, dy, at.rect.w) is .Some(text) {
+                if !app.is_headless {
+                    let ok = bt_clip_write(mut app, wi, text)
+                    bt_set_toast(mut app, win_id, if ok { "Tool text copied" } else { "Couldn’t copy tool text" }, now_ns)
+                }
+                return true
+            }
+            if !chat.editor.events.is_empty() && chat.tail > 0 && chat.box.count == 0 && dx >= at.rect.w - 22.0 && dy >= 12.0 && dy < chat.box.top - 48.0 {
+                let track = bt_nav_track(chat)
+                let grab = if dy >= track.y && dy < track.y + track.height { dy - track.y } else { track.height * 0.5 }
+                app.wins[wi].omp_drag = .Some((at.pane, grab))
+                bt_disclosure_release(mut app.wins[wi].model.panes[pi].omp_folds.disclosure)
+                app.wins[wi].model.panes[pi].omp_scroll = bt_nav_anchor(chat, bt_track_seek(chat, dy - grab))
                 app.wins[wi].model.dirty = true
                 return true
             }
             if bt_code_at(chat, dx, dy, at.rect.w) is .Some(code) {
                 if !app.is_headless {
-                    let ok = app.wins[wi].sh.clipboard_write(code)
+                    let ok = bt_clip_write(mut app, wi, code)
                     bt_set_toast(mut app, win_id, if ok { "Code copied" } else { "Couldn’t copy code" }, now_ns)
                 }
                 return true
             }
-            if bt_markdown_link_at(chat, dx, dy, at.rect.w) is .Some(uri) {
+            if bt_markdown_window_link_at(app.wins[wi].sh, chat, dx, dy, at.rect.w) is .Some(uri) {
                 dm_open_link(.Url(uri.clone()), false)
                 return true
             }
+            if !app.wins[wi].model.panes[pi].is_remote && bt_markdown_window_link_at(app.wins[wi].sh, chat, dx, dy, at.rect.w, true) is .Some(file) {
+                let dir = chat.editor.root
+                let path = if file.starts_with("/") { file.clone() } else { std.path.join(dir, file) }
+                if bt_review_contains(dir, path) && (try std.sys.Fs.resolve(path)) is .Ok(real) && bt_review_contains(dir, real) &&
+                    (try std.sys.Fs.lstat(real)) is .Ok(info) && info.kind is .File {
+                    let review = bt_review_open(dir, 2u64, at.rect.w)
+                    bt_review_push(mut review, .File(real))
+                    app.wins[wi].model.panes[pi].omp_review = review.clone()
+                    app.wins[wi].model.dirty = true
+                    return true
+                }
+            }
             if bt_tool_hit(chat, dx, dy, at.rect.w) is .Some(hit) {
-                let left = (at.rect.w - bt_omp_chat_width(at.rect.w)) * 0.5
-                let link = dx >= left + 30.0 && dx < std.f32.min(at.rect.w - left - 56.0, left + 44.0 + bt_bar_text_w(hit.title))
+                let edge = (at.rect.w - bt_omp_chat_width(at.rect.w, chat.style)) * 0.5
+                let left = edge + if chat.style == "spine" { 19.0 } else { 0.0 }
+                let caption = if chat.style == "reader" && chat.editor.dock && hit.state == "done" && bt_tool_file(hit) is .Some(file) {
+                    "${bt_mcp_name(hit.title)}  path=${std.json.encode(file)}"
+                } else { hit.title.clone() }
+                let link = dx >= left + 22.0 && dx < std.f32.min(at.rect.w - edge - 56.0, left + 36.0 + bt_bar_text_w(caption))
                 if link && bt_tool_file(hit) is .Some(relative) && !app.wins[wi].model.panes[pi].is_remote {
                     let review = bt_review_open(chat.editor.root, 2u64, at.rect.w)
                     if review.dir.starts_with("/") {
@@ -257,11 +529,30 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
                 for i in chat.start..chat.end {
                     if chat.rows[i].event is .Some(event) && event.id == id {
                         let open = !chat.rows[i].open
+                        let previous = app.wins[wi].model.panes[pi].omp_folds.disclosure.clone()
+                        app.wins[wi].model.panes[pi].omp_folds.disclosure = BtDisclosure {}
                         bt_fold_set(mut app.wins[wi].model.panes[pi].omp_folds, id, open)
                         // Opening a long result must leave its header in reach.
-                        app.wins[wi].model.panes[pi].omp_scroll = bt_nav_anchor(chat, .Some(chat.start))
+                        let tool = event.kind == "tool" || event.kind == "tool-footer"
+                        let before = if tool { bt_disclosure_top(chat) } else { 0.0 }
+                        let after = before
+                        let anchor = bt_nav_anchor(chat, .Some(chat.start))
+                        if open && before > 0.0 && anchor is .Some(a) {
+                            anchor = .Some(BtOmpAnchor { top: before, ..a })
+                        }
+                        app.wins[wi].model.panes[pi].omp_scroll = anchor.clone()
                         if bt_omp_surface(app.wins[wi].model, pi, at.rect.w, at.rect.h) is .Some(.Chat(next)) && next.end == next.rows.len() {
                             app.wins[wi].model.panes[pi].omp_scroll = .None
+                            next.thread_top = 0.0
+                            after = bt_disclosure_top(next)
+                        }
+                        // Resolve the anchor against the final geometry before the first frame.
+                        if tool && app.wins[wi].model.preferred_motion is .Full {
+                            let disclosure = bt_disclosure_start(previous, id, open)
+                            if !open { disclosure.anchor = anchor }
+                            disclosure.from_top = before
+                            disclosure.to_top = after
+                            app.wins[wi].model.panes[pi].omp_folds.disclosure = disclosure
                         }
                         break
                     }
@@ -272,8 +563,23 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
         }
         let key = match surface {
             .Picker(panel) => bt_omp_picker_press(panel, dx, dy, at.rect.w, at.rect.h),
-            .Home { home: home, layout: layout } => bt_omp_press(home, layout, dx, dy),
-            .Chat(chat) => bt_omp_chat_press(chat, dx, dy, at.rect.w, at.rect.h),
+            .Home { home: home, layout: layout } => bt_omp_press(home, bt_omp_pointer_layout(app.wins[wi].sh, home, layout), dx, dy),
+            .Chat(chat) => {
+                let hit = chat
+                hit.box = bt_omp_pointer_layout(app.wins[wi].sh, hit.editor, hit.box)
+                bt_omp_chat_press(hit, dx, dy, at.rect.w, at.rect.h)
+            },
+        }
+        // A disabled send affordance must also ignore pointer activation.
+        // Picker Enter still accepts the selected result, even without a query.
+        if key == "\r" {
+            let enabled = match surface {
+                .Home { home, .. } => bt_omp_can_submit(home),
+                .Chat(chat) => bt_omp_can_submit(chat.editor),
+                .Picker(_) => true,
+            }
+            if !enabled { return true }
+            if surface is .Chat(chat) { bt_nav_go(mut app.wins[wi].model.panes[pi], chat, .None) }
         }
         if key == "review-git" || key == "review-files" {
             bt_omp_show_review(mut app, wi, pi, surface, key == "review-git", at.rect.w)
@@ -285,6 +591,11 @@ priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32
                 .Chat(chat) => if chat.busy { "" } else { bt_draft_click(app.wins[wi].sh, chat.editor, chat.box, dx, dy) },
                 _ => "",
             }
+        }
+        if key.starts_with("\x1b[94;") {
+            app.wins[wi].model.panes[pi].draft_selection = BtDraftSelection { dragging: true, last: key.clone() }
+            app.wins[wi].model.panes[pi].state.editor_pressed(now_ns)
+            app.wins[wi].model.dirty = true
         }
         if key.starts_with("\x1b[96;") {
             let index = std.num.parse_u64(key[5..key.len() - 1].clone()) ?? 0
@@ -329,7 +640,7 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
         match surface {
             .Picker(panel) => {
                 if panel.mode == "folder" || bt_picker_box(panel, w, h).floating {
-                    bt_draw_picker_overlay(mut v, pal, panel, m.panes[pi].state.term, m.panes[pi].reports.bar, w, h)
+                    bt_draw_picker_overlay(mut v, pal, panel, m, pi, w, h)
                 } else { bt_draw_omp_picker(mut v, pal, panel, w, h) }
             },
             .Home { home: home, layout: layout } => bt_draw_omp(mut v, pal, home, layout, w, h),

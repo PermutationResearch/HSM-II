@@ -251,7 +251,7 @@ priv fn cannot_listen() -> str needs { Machine } {
     } else {
         "macOS has not given the Input Monitoring permission to ${mac_terminal()}: turn it on in System Settings > Privacy & Security > Input Monitoring, then quit ${mac_terminal()} and open it again"
     }
-    "PermissionDenied: no input is sent, because your own mouse and keyboard cannot be listened to. $need. To send input without this protection (Escape and your own keys will not stop it): agent config computer.unwatched_input true"
+    "PermissionDenied: no input is sent, because your own mouse and keyboard cannot be listened to. $need. To send input without this protection (Escape and your own keys will not stop it): code-agent config computer.unwatched_input true"
 }
 
 /// Sends real input once the person has left things alone, and stops sending

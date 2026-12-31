@@ -77,7 +77,8 @@ priv struct Pair { name: str, value: str }
 
 /// `words`, run with all of the kit.
 pub fn Kit.words(k: Kit, words: Vec<str>) -> Vec<str> needs { Own } fails { Refused } {
-    let out: Vec<str> = ["env"]
+    // A watched repo may have been approved in the operator's own chat.
+    let out: Vec<str> = ["env", "AGENT_PROJECT_MODE=isolated"]
     let pairs = std.json.object()
     let names = [n.clone() for n in k.shop.keys()]
     std.Vec.sort_by(mut names) { a, b => a.cmp(b) }
@@ -150,8 +151,9 @@ pub fn reclaim_all(s: Settings) -> u64 needs { Own } fails { Refused } {
         let v = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(home(), "threads/$name.json")) ?? "") ?? continue
         let run = text_at(v, ["run"])
         for r in s.repos {
-            if !name.starts_with("${flat(r.name)}-") { continue }
-            let number = name[flat(r.name).len() + 1..name.len()].clone()
+            if !name.starts_with("${flat(r.name)}__") { continue }
+            let number = name[flat(r.name).len() + 2..name.len()].clone()
+            if (std.num.parse_u64(number) ?? 0) == 0 { continue }
             if !one_of(busy, "${std.text.lower(r.name)}#$number") && reclaim(r, run)? { n += 1 }
         }
     }

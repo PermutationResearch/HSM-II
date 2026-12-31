@@ -971,7 +971,7 @@ test("a run the second model does not accept fails, also when it gives no verdic
   assert.equal(no.code, 1);
   assert.match(
     no.err,
-    /The check passed, but local:m did not agree:\n\nP1 [^]*apply|apply[^]*did not agree/,
+    /Review incomplete\. No approval recorded\.[^]*The check passed, but local:m did not agree:\n\nP1 /,
   );
   assert.equal(
     no.asked.filter((x) => role(x.body) === "judge").length,

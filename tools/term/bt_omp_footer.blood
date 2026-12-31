@@ -1,0 +1,67 @@
+namespace bterm
+
+const BT_FOOTER_COPY: f32 = 26.0
+
+priv fn bt_footer_tokens(n: u64) -> str {
+    if n < 1000 { return "$n tok" }
+    "${std.text.fmt_f64_fixed(n.to_f64() / 1000.0, 1)}k tok"
+}
+
+/// Structured OMP usage and legacy local usage both describe a single turn.
+/// Local cached input is already part of the input count.
+priv fn bt_footer_summary(event: BtOmpEvent) -> str {
+    let parts: Vec<str> = []
+    if event.ms > 0 || event.tokens > 0 || event.title.starts_with("$$") {
+        if event.ms > 0 { parts.push(bt_event_duration(event.ms)) }
+        if event.tokens > 0 { parts.push(bt_footer_tokens(event.tokens)) }
+        if event.title.starts_with("$$") { parts.push(event.title.clone()) }
+    } else {
+        for field in std.text.split(std.text.replace(event.text, ", $$", " · $$"), " · ") {
+            if field.is_empty() { continue }
+            let words = std.text.split(field, " ")
+            if words.len() == 7 && words[1] == "tokens" && words[2] == "in" && words[6] == "out" {
+                let input = std.num.parse_u64(words[0]) ?? return event.text.clone()
+                let output = std.num.parse_u64(words[5]) ?? return event.text.clone()
+                if input > 18446744073709551615u64 - output { return event.text.clone() }
+                parts.push(bt_footer_tokens(input + output))
+            } else { parts.push(field.clone()) }
+        }
+    }
+    if parts.is_empty() { return "" }
+    "${std.text.join(parts, " · ")} this turn"
+}
+
+priv fn bt_footer_copy_at(chat: BtOmpChat, x: f32, y: f32, w: f32) -> Option<str> {
+    let left = (w - bt_omp_chat_width(w, chat.style)) * 0.5 + if chat.style == "spine" { 19.0 } else { 0.0 }
+    if x < left || x >= left + BT_FOOTER_COPY || y >= chat.box.top - 40.0 { return .None }
+    if chat.box.count > 0 && y >= chat.box.top - chat.box.count.to_f32() * 32.0 - 18.0 { return .None }
+    let (logo, space) = bt_thread_origin(chat)
+    let top = if logo { 56.0 + 2.0 * space } else { space }
+    for i in chat.start..chat.end {
+        let row = chat.rows[i]
+        if y >= top && y < top + row.height {
+            let detail = row.event ?? return .None
+            if detail.kind != "answer-footer" || row.source < 2 || row.source > chat.editor.events.len() { return .None }
+            let reply = chat.editor.events[row.source - 2]
+            if reply.kind == "reply" && !reply.text.is_empty() { return .Some(reply.text.clone()) }
+            return .None
+        }
+        top += row.height
+    }
+    .None
+}
+
+priv fn bt_footer_row(mut v: ui.View<BtMsg>, pal: ChPalette, row: BtOmpRow, at: u64) {
+    let muted = ch_tone(pal, 0x9999AC, 0x60616E)
+    v.row_ix(at, ui.Box { w: .Fill, h: .Fixed { pt: row.height }, align: .Center, gap: 5.0 }) { mut v =>
+        let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(ch_tone(pal, 0x30323C, 0xDADCE5)), transition: .Curve(ui.motion.LEAD.enter) })
+        v.row("copy_answer", ui.Box { w: .Fixed { pt: BT_FOOTER_COPY }, h: .Fill, style, align: .Center, justify: .Center }) { mut v =>
+            bt_omp_button(mut v, .Content)
+            v.describe(ch_selection(false), "Copy answer")
+            let ink = if v.hover_within(v.scope_id()) { ch_ink(pal) } else { muted }
+            if std.os.target() is .MacOs { ch_symbol(mut v, "doc.on.doc", 14.0, 12.0, ink, false) }
+            else { v.text("copy", "⧉", ch_text_style(mut v, ink, 14.0, ui.FACE_REGULAR)) }
+        }
+        v.text_box("turn_usage", row.text.clone(), .Fill, .Hug, bt_omp_text(mut v, muted, 12.0, ui.FACE_REGULAR))
+    }
+}

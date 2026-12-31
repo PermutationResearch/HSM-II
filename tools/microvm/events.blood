@@ -202,26 +202,86 @@ priv fn note_killed(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     expire_retired()
 }
 
+priv fn shared_events_file() -> str needs { std.sys.Env } { std.path.join(home(), "events-shared.jsonl") }
+
 /// Events, oldest first; `machine` empty for all.
 pub fn events_of(machine: str) -> Vec<Event> needs { Stay } {
+    [e.clone() for e in events_with(machine) if machine.is_empty() || e.sandboxId == machine]
+}
+
+/// The event of this ID, for a webhook.
+pub fn event_of(id: str) -> Option<Event> needs { Stay } {
+    let found: Option<Event> = .None
+    for e in events_with(id) { if e.id == id { found = .Some(e.clone()) } }
+    found
+}
+
+/// Events, oldest first, in whose line this stands as a whole value; empty for
+/// all. The file is kept for good, so only such lines are decoded. The word can
+/// stand in another field, so whoever asks looks at the field they mean.
+priv fn events_with(word: str) -> Vec<Event> needs { Stay } {
+    let quoted = std.json.encode(word)
     let out: Vec<Event> = []
     for l in lines_in(events_file()) {
+        if !word.is_empty() && !l.contains(quoted) { continue }
         let made = try std.json.decode<Event>(l)
-        if made is .Ok(e) && (machine.is_empty() || e.sandboxId == machine) { out.push(e.clone()) }
+        if made is .Ok(e) { out.push(e.clone()) }
     }
     // What other servers of a cluster told of. A member may write one twice.
-    let theirs = lines_in(std.path.join(home(), "events-shared.jsonl"))
+    let theirs = lines_in(shared_events_file())
     if theirs.is_empty() { return out }
     let have: std.Map<str, bool> = std.Map.new()
     for e in out { have.insert(e.id.clone(), true) }
     for l in theirs {
+        if !word.is_empty() && !l.contains(quoted) { continue }
         let made = try std.json.decode<Event>(l)
-        if made is .Ok(e) && (machine.is_empty() || e.sandboxId == machine) && have.get_cloned(e.id) is .None {
+        if made is .Ok(e) && have.get_cloned(e.id) is .None {
             have.insert(e.id.clone(), true)
             out.push(e.clone())
         }
     }
     out.sort_by { a, b => std.Ord.cmp(a.timestamp, b.timestamp) }
+    out
+}
+
+/// Which events a page of them is to show.
+pub struct EventPage { pub machine: str = "", pub types: Vec<str> = [], pub oldest: bool = false, pub since_ms: i64 = 0i64, pub skip: u64 = 0, pub most: u64 = 10 }
+
+priv fn EventPage.wants(p: EventPage, e: Event) -> bool {
+    (p.machine.is_empty() || e.sandboxId == p.machine) && (p.types.is_empty() || p.types.contains(e.r#type)) && epoch_ms(e.timestamp) >= p.since_ms
+}
+
+/// One page of events. The latest are at the end of the file, so that is read
+/// backwards, and no further than the page needs.
+pub fn event_page(p: EventPage) -> Vec<Event> needs { Stay } {
+    let out: Vec<Event> = []
+    let skip = p.skip
+    if p.oldest || there(shared_events_file()) {
+        let all = events_of(p.machine)
+        if !p.oldest { all.reverse() }
+        for e in all {
+            if out.len() >= p.most { break }
+            if !p.wants(e) { continue }
+            if skip > 0u64 { skip -= 1u64; continue }
+            out.push(e.clone())
+        }
+        return out
+    }
+    let quoted = std.json.encode(p.machine)
+    let read: Option<str> = try std.sys.Fs.read_text(events_file())
+    let text = read ?? ""
+    let to = text.len()
+    while to > 0u64 && out.len() < p.most {
+        let from = match (try std.text.rfind(text[0..to], "\n")) { .Ok(at) => at + 1u64, .Err(_) => 0u64 }
+        let l = text[from..to]
+        to = if from == 0u64 { 0u64 } else { from - 1u64 }
+        if l.is_empty() || !p.machine.is_empty() && !l.contains(quoted) { continue }
+        let made = try std.json.decode<Event>(l)
+        let .Ok(e) = made else { continue }
+        if !p.wants(e) { continue }
+        if skip > 0u64 { skip -= 1u64; continue }
+        out.push(e.clone())
+    }
     out
 }
 

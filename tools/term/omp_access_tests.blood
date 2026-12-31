@@ -53,8 +53,95 @@ test "omp accessibility prevents a covered control from opening a different shee
 
 test "omp model shortcut leaves normal typing and carriage return alone" {
     let chord = BtChord { key: 109i32, ctrl: true, alt: false, shift: true, super_key: false }
+    let option_p = BtChord { key: 112i32, ctrl: false, alt: true, shift: false, super_key: false }
+    assert bt_omp_model_key(option_p)
+    assert !bt_omp_model_key(BtChord { alt: false, ..option_p })
+    assert !bt_omp_model_key(BtChord { super_key: true, ..option_p })
+    assert !bt_omp_model_key(BtChord { shift: true, ..option_p })
     assert bt_omp_model_key(chord)
     assert !bt_omp_model_key(BtChord { shift: false, ..chord })
     assert !bt_omp_model_key(BtChord { ctrl: false, ..chord })
     assert !bt_omp_model_key(BtChord { super_key: true, ..chord })
+}
+
+test "only plain Ctrl V is an extra composer paste shortcut" {
+    let v = BtChord { key: 118i32, ctrl: true, alt: false, shift: false, super_key: false }
+    assert bt_draft_paste_key(v)
+    assert !bt_draft_paste_key(BtChord { ctrl: false, ..v })
+    assert !bt_draft_paste_key(BtChord { shift: true, ..v })
+    assert !bt_draft_paste_key(BtChord { alt: true, ..v })
+    assert !bt_draft_paste_key(BtChord { super_key: true, ..v })
+    assert !bt_draft_paste_key(BtChord { key: 99i32, ..v })
+    let m = cht_model()
+    let .Some(pane) = ly_active_pane(m.ws) else { assert false; return }
+    m.panes.push(cht_pane(pane))
+    assert !bt_draft_active(m)
+}
+
+test "a blank composer has a real insertion target and an editor menu" {
+    let home = BtOmp { model: "studio/small", lines: [""], dock: true, focused: true }
+    let .Some(box) = bt_omp_layout(home, 860.0, 556.0) else { assert false; return }
+    let shell = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        assert bt_draft_click(shell, home, box, 430.0, box.top + 38.0) == "\x1b[94;0;0~"
+        assert bt_draft_click(shell, home, box, 430.0, box.top + 97.0).is_empty()
+    }
+    let empty = bt_context_options("", false, false)
+    assert empty.contains("Paste") && !empty.contains("Copy Draft")
+    assert bt_context_options("hello", true, false).contains("Copy Draft")
+    let busy = bt_context_options("", true, true)
+    assert busy.contains("Jump to Latest") && !busy.contains("Choose Model…")
+}
+
+test "closing an inactive tab from the top strip does not select or drag it" {
+    let m = cht_model()
+    let .Some(first) = ly_active_pane(m.ws) else { assert false; return }
+    let .Some(second) = ly_new_tab(mut m.ws) else { assert false; return }
+    m.panes.push(cht_pane(first))
+    m.panes.push(cht_pane(second))
+    assert ly_select_tab(mut m.ws, 0)
+    let scene = ui.Scene.open<BtMsg>(512, m.win_w, m.win_h)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_draw_window)
+    let tab = ui.key("bt_root").child("bt_main").child("bt_bar_wrap").child("bt_bar").child("bt_tabs").index(1)
+    let .Some(rect) = scene.rect_of(tab) else { assert false; return }
+    scene.input_with(mut m, .Move { x: rect.x + 15.0, y: rect.y + 12.0 }, bt_draw_window, bt_on_msg)
+    let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_draw_window)
+    let .Some(hit) = scene.rect_of(tab.child("tab_row").child("tab_close")) else { assert false; return }
+    assert hit.w >= 20.0 && hit.h >= 20.0
+    let x = hit.x + hit.w * 0.5
+    let y = hit.y + hit.h * 0.5
+    scene.input_with(mut m, .Down { x, y }, bt_draw_window, bt_on_msg)
+    scene.input_with(mut m, .Up { x, y }, bt_draw_window, bt_on_msg)
+    assert m.pending_msgs.len() == 1
+    assert m.pending_msgs[0] is .CloseTab(idx) && idx == 1
+}
+
+test "context dialog owns typing and IME but leaves pointer handling to its controls" {
+    assert bt_context_input(ui.engine.EV_KEY)
+    assert bt_context_input(ui.engine.EV_KEY_UP)
+    assert bt_context_input(ui.engine.EV_TEXT)
+    assert bt_context_input(ui.engine.EV_PREEDIT)
+    assert bt_context_input(ui.engine.EV_COMMIT)
+    assert !bt_context_input(ui.engine.EV_DOWN)
+    assert !bt_context_input(ui.engine.EV_MOVE)
+}
+
+test "composer disabled send permits selected suggestions and nonempty drafts" {
+    let home = BtOmp { lines: [""] }
+    assert !bt_omp_can_submit(home)
+    home.items.push(BtOmpItem { name: "help", summary: "", state: "", selected: true })
+    assert bt_omp_can_submit(home)
+    assert bt_omp_can_submit(BtOmp { before: "text" })
+    assert bt_omp_can_submit(BtOmp { after: "text" })
+    assert bt_omp_can_submit(BtOmp { lines: ["one", ""] })
+}
+
+test "chat motion honors reduce motion while terminal cells remain immediate" {
+    assert bt_motion_pref(true, false) is .Full
+    assert bt_motion_pref(true, true) is .Reduced
+    assert bt_motion_pref(false, false) is .Instant
+    assert bt_motion_pref(false, true) is .Instant
 }

@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -191,6 +192,26 @@ test("waiting cards include the focused pane of another window and skip themselv
   w.see("job-2");
   assert.doesNotMatch(w.screen(), /myself/);
   w.type("q");
+});
+
+test("mission control asks the terminal once, however many panes there are", () => {
+  const panes = [1, 2, 3].map((pane) => ({
+    window: 1,
+    pane,
+    kept: `p${pane}`,
+    cwd: "/w",
+    tail: [`last line ${pane}`],
+  }));
+  const bterm = path.join(base, "all-bterm");
+  const asked = path.join(base, "all-asked");
+  writeFileSync(bterm, `#!/bin/sh\necho "$*" >>'${asked}'\necho '${JSON.stringify(panes)}'\n`, {
+    mode: 0o755,
+  });
+  const w = openWith("all-owner", { HSM_BTERM: bterm }, "cards", "all");
+  for (const k of [1, 2, 3]) w.see(`last line ${k}`);
+  w.type("q");
+  const calls = [...new Set(readFileSync(asked, "utf8").trim().split("\n"))];
+  assert.deepEqual(calls, ["ctl ls --json --lines 4"]);
 });
 
 test("narrows a folder's list to the names typed", () => {
@@ -971,6 +992,98 @@ test("replaces with what the pattern caught", () => {
   w.see("Replaced");
   assert.equal(readFileSync(path.join(dir, "n.txt"), "utf8"), "value:key $$\n");
   w.type("q");
+});
+
+test("replaces letters whole, and only what the search matched", () => {
+  const dir = repo("letters");
+  const at = (f) => path.join(dir, f);
+  writeFileSync(at("c.txt"), "un café noir\r\nlast café");
+  writeFileSync(at("d.txt"), "an apple <a href>\n");
+  writeFileSync(at("e.txt"), "a -foo b\n");
+  let n = 0;
+  const replace = (pattern, seen, text) => {
+    // Started without a language, as from the Finder.
+    const w = openWith(`letters${n++}`, { LC_ALL: "", LANG: "" }, dir);
+    w.see("c.txt");
+    w.type("F");
+    w.type(pattern);
+    w.press("enter");
+    w.see(seen);
+    w.type("R");
+    w.type(text);
+    w.press("enter");
+    w.see("Replaced");
+    return w;
+  };
+  let w = replace("(ca)f.", "c.txt:2", "$1ke");
+  assert.equal(readFileSync(at("c.txt"), "utf8"), "un cake noir\r\nlast cake");
+  w.type("u");
+  w.see("Taken back");
+  assert.equal(readFileSync(at("c.txt"), "utf8"), "un café noir\r\nlast café");
+  w.type("q");
+  w = replace("\\<ap", "d.txt:1", "gr");
+  assert.equal(readFileSync(at("d.txt"), "utf8"), "an grple <a href>\n");
+  w.type("q");
+  w = replace("-foo", "e.txt:1", "x");
+  assert.equal(readFileSync(at("e.txt"), "utf8"), "a x b\n");
+  w.type("q");
+});
+
+test("runs no program that the Git settings of a folder name", () => {
+  const dir = repo("hostile");
+  const ran = path.join(base, "ran");
+  mkdirSync(ran);
+  const trap = (name, rest = "cat") => {
+    const file = path.join(ran, `${name}.sh`);
+    writeFileSync(file, `#!/bin/sh\n: > '${ran}/${name}.ran'\n${rest}\n`);
+    chmodSync(file, 0o755);
+    return file;
+  };
+  const inner = repo("hostile-inner");
+  git(dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner, "inner");
+  writeFileSync(
+    path.join(dir, ".gitattributes"),
+    "*.txt filter=a=b diff=t\nsub/*.txt filter=long\n",
+  );
+  git(dir, "add", ".gitattributes");
+  git(dir, "commit", "-qm", "Second words");
+  writeFileSync(path.join(dir, "inner/.gitattributes"), "*.txt filter=in\n");
+  const set = (where, ...pairs) => pairs.forEach(([k, v]) => git(where, "config", k, v));
+  set(
+    dir,
+    ["core.fsmonitor", trap("fsmonitor", "exit 1")],
+    ["filter.a=b.clean", trap("clean")],
+    ["filter.a=b.required", "true"],
+    ["filter.long.process", trap("process", "exit 1")],
+    ["diff.external", trap("external")],
+    ["diff.t.textconv", trap("textconv", 'cat "$1"')],
+    ["log.showSignature", "true"],
+    ["gpg.program", trap("gpg")],
+  );
+  set(
+    path.join(dir, "inner"),
+    ["core.fsmonitor", trap("inner-fsmonitor", "exit 1")],
+    ["filter.in.clean", trap("inner-clean")],
+  );
+  writeFileSync(path.join(dir, "a.txt"), "one\nTWO\n");
+  writeFileSync(path.join(dir, "sub/b.txt"), "DEEP\n");
+  writeFileSync(path.join(dir, "inner/a.txt"), "ONE\ntwo\n");
+  const seen = () => readdirSync(ran).filter((f) => f.endsWith(".ran"));
+  // The traps do work: plain Git springs them.
+  spawnSync("git", ["-C", dir, "status"], { env });
+  assert.ok(seen().includes("fsmonitor.ran") && seen().includes("clean.ran"), `${seen()}`);
+  for (const f of seen()) rmSync(path.join(ran, f));
+
+  const files = open("hostile", dir);
+  files.see("a.txt");
+  files.type("q");
+  const w = open("hostile-changes", "changes", dir);
+  w.see("a.txt");
+  w.press("enter");
+  w.see("TWO");
+  w.press("left");
+  w.type("q");
+  assert.deepEqual(seen(), []);
 });
 
 test("reviews a pull request's diff and sends several comments together", () => {
@@ -1860,6 +1973,34 @@ END`,
   w.see("30.0%  render");
   w.press("enter");
   w.see("100.0%  start");
+});
+
+test("the jobs of all projects are on their card, once and without waiting", () => {
+  // As the agent does it: here nothing goes on, and a terminal gets a live view.
+  const agent = standIn(
+    "jobs-agent",
+    `case "$*" in "ps --all --plain") echo "j1 watch running";; ps*) echo "nothing goes on by itself here";; esac`,
+  );
+  openWith("jobs", { CODE_AGENT_BIN: agent }, "cards", "agents").see("j1 watch running");
+});
+
+test("a folder on another machine is asked for once, and a profile leaves only its stacks", () => {
+  const asked = path.join(base, "remote-asked");
+  const bterm = standIn(
+    "remote-bterm",
+    `case "$*" in "ctl remote files"*) echo x >> ${asked}; echo far.txt;; esac`,
+  );
+  const w = openWith("far", { HSM_BTERM: bterm }, "remote", "box", "/srv");
+  w.see("far.txt");
+  execFileSync("sleep", ["5"]);
+  w.see("far.txt");
+  assert.equal(readFileSync(asked, "utf8"), "x\n");
+  const tmp = path.join(base, "profile-tmp");
+  mkdirSync(tmp);
+  const env = { ...process.env, TMPDIR: tmp, LOOK_SAMPLER: standIn("no-sample", "echo nothing") };
+  const none = spawnSync(LOOK, ["profile", "7", "1"], { env, encoding: "utf8" });
+  assert.match(none.stderr, /No stack of process 7/);
+  assert.deepEqual(readdirSync(tmp), []);
 });
 
 function fakeScreen(name) {

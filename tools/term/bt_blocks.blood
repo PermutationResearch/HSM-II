@@ -126,8 +126,8 @@ priv fn bt_copy_of(mut app: BtApp, win_id: u64, output: bool, now_ns: u64) needs
         return
     }
     let text: str = if output { bt_output_text(mut app.wins[wi].model.panes[pi].state.term, c) } else { bt_command_text(mut app.wins[wi].model.panes[pi].state.term, c) }
-    let _ = app.wins[wi].sh.clipboard_write(text)
-    bt_set_toast(mut app, win_id, if output { "Output copied" } else { "Command copied" }, now_ns)
+    let copied = bt_clip_write(mut app, wi, text)
+    bt_set_toast(mut app, win_id, if !copied { "Couldn’t copy to clipboard" } else if output { "Output copied" } else { "Command copied" }, now_ns)
 }
 
 /// Scrolls the pane as the wheel would with Shift held, so a program that takes
@@ -151,6 +151,7 @@ priv fn bt_edit_scrollback(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns:
 priv fn bt_exec_pane_action(mut app: BtApp, win_id: u64, action: BtAction, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
     let .Some(pi) = bt_active_index(app, wi) else { return }
+    if bt_nav_command(mut app, win_id, action) { return }
     let page: i64 = std.num.max(app.wins[wi].model.panes[pi].state.term.size().rows.to_i64() - 1i64, 1i64)
     match action {
         .CopyCommand => bt_copy_of(mut app, win_id, false, now_ns),

@@ -1,0 +1,90 @@
+namespace bterm
+
+/// Tern grows the tool body for 300 ms independently of its header turn.
+/// Keep the interpolated height in the layout used by hit testing and scroll.
+priv struct BtDisclosure {
+    // A collapse may fit the tail only at its final size. Let an explicit
+    // scroll override this temporary anchor during the closing frames.
+    anchor: Option<BtOmpAnchor> = .None,
+    from_top: f32 = 0.0, to_top: f32 = 0.0,
+    id: str = "", elapsed: u64 = 0, origin: f32 = 0.0, amount: f32 = 0.0, opening: bool = false
+}
+
+priv fn bt_disclosure_top(chat: BtOmpChat) -> f32 {
+    if chat.start != 0 || chat.rows.is_empty() || !(chat.rows[0].role is .User) || bt_thread_call_space(chat) > 0.0 { return 0.0 }
+    let (logo, pad) = bt_thread_origin(chat)
+    if logo { 56.0 + 2.0 * pad } else { pad }
+}
+
+/// Scrolling during a turn releases the viewport without ending the turn.
+priv fn bt_disclosure_release(mut motion: BtDisclosure) {
+    motion.anchor = .None
+    motion.from_top = 0.0
+    motion.to_top = 0.0
+}
+
+/// Preserve the first prompt's y coordinate while new rows grow below it.
+/// A normal scroll anchor drops the extra inset, so jumping to latest can
+/// spend the entire viewport on the transcript. The composer never moves.
+priv fn bt_disclosure_page(mut chat: BtOmpChat, scroll: Option<BtOmpAnchor>, motion: BtDisclosure) {
+    if chat.start != 0 || chat.rows.is_empty() || !(chat.rows[0].role is .User) || bt_thread_call_space(chat) > 0.0 { return }
+    let top: f32 = 0.0
+    if scroll is .Some(anchor) { top = anchor.top }
+    if motion.from_top > 0.0 && motion.to_top > 0.0 {
+        top = motion.from_top + (motion.to_top - motion.from_top) * bt_rail_out(motion.elapsed, 300)
+    }
+    if top <= 0.0 { return }
+    // A resize must leave room for the prompt and the tool's controls.
+    let room = chat.box.top - 44.0 - top
+    if room < chat.rows[0].height + 96.0 { return }
+    chat.thread_top = top
+    for i in 0u64..chat.end {
+        room -= chat.rows[i].height
+        if room < 0.0 {
+            chat.end = i
+            // Even when the transcript fits without the logo, the last
+            // lines may now be offscreen. Offer the same Jump action.
+            chat.tail = std.num.max(1u64, chat.tail)
+            break
+        }
+    }
+}
+
+priv fn bt_disclosure_start(previous: BtDisclosure, id: str, opening: bool) -> BtDisclosure {
+    let origin = if previous.id == id { previous.amount } else if opening { 0.0 } else { 1.0 }
+    BtDisclosure { id: id.clone(), origin, amount: origin, opening }
+}
+
+priv fn bt_disclosure_step(mut d: BtDisclosure, ms: u64, full: bool) -> bool {
+    if d.id.is_empty() { return false }
+    if !full || ms >= 300u64 - d.elapsed {
+        d = BtDisclosure {}
+    } else {
+        d.elapsed += ms
+        let end = if d.opening { 1.0 } else { 0.0 }
+        d.amount = d.origin + (end - d.origin) * bt_rail_out(d.elapsed, 300)
+    }
+    true
+}
+
+/// Output rows have already wrapped. Clip from the top for shell tails
+/// or from the bottom for file previews. Never clip the pinned command.
+priv fn bt_disclosure_clip(mut rows: Vec<BtOmpRow>, first: u64, end: u64, tail: bool, amount: f32) {
+    if first >= end || amount >= 1.0 { return }
+    let height: f32 = 0.0
+    for i in first..end { height += rows[i].height }
+    let remaining = height * amount
+    let keep = first
+    for offset in 0u64..(end - first) {
+        if remaining <= 0.0 { break }
+        let i = if tail { end - 1 - offset } else { first + offset }
+        rows[i].height = std.f32.min(remaining, rows[i].height)
+        remaining -= rows[i].height
+        keep += 1
+    }
+    if keep == end { return }
+    let from = if tail { first } else { keep }
+    let skip = end - keep
+    for i in from..(rows.len() - skip) { rows[i] = rows[i + skip].clone() }
+    for _ in 0u64..skip { let _ = try rows.pop() }
+}

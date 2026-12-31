@@ -104,6 +104,11 @@ test("suites that need local programs are scenarios and leave the full profile a
       "tools/term/browser.mac.test.mjs": pass,
       "tools/term/ctl.test.mjs": pass,
       "tools/other/cli.test.mjs": pass,
+      "tools/ci/regressions.test.mjs": pass,
+      "tools/knowledge/context.test.mjs": pass,
+      "tools/knowledge/future.test.mjs": pass,
+      "tools/knowledge/omp/composer.test.mjs": pass,
+      "tools/term/limits_scope.test.mjs": pass,
       "bench/agent-loops/test_run.py": "import unittest\n",
       "bench/binary-triage/lua/test_build.py": "import unittest\n",
       "bench/binary-triage/test_triage.py": "import unittest\n",
@@ -111,13 +116,22 @@ test("suites that need local programs are scenarios and leave the full profile a
     }).root,
   );
   assert.deepEqual(profiles, {
-    full: ["node:scripts", "node:tools/other", "python:bench/binary-triage:unittest"],
+    full: [
+      "node:scripts",
+      "node:tools/ci",
+      "node:tools/knowledge",
+      "node:tools/knowledge/omp",
+      "node:tools/other",
+      "node:tools/term:limits",
+      "python:bench/binary-triage:unittest",
+    ],
     scenario: [
       "node:scripts:agent-stack",
       "node:tools/abhost",
       "node:tools/checkout",
       "node:tools/durable-js",
       "node:tools/issues",
+      "node:tools/knowledge:native",
       "node:tools/look",
       "node:tools/term",
       "python:bench/agent-loops:unittest",
@@ -126,6 +140,9 @@ test("suites that need local programs are scenarios and leave the full profile a
     ],
   });
   assert.deepEqual(suites.find(({ id }) => id === "node:scripts").inputs, ["scripts/a.test.mjs"]);
+  const native = suites.find(({ id }) => id === "node:tools/knowledge:native");
+  assert.equal(native.runner, "bash");
+  assert.deepEqual(native.args, ["tools/ci/native.sh", "tools/knowledge/context.test.mjs"]);
   const checkout = suites.find(({ id }) => id === "node:tools/checkout");
   assert.match(checkout.requirements.notes.at(-1), /Blood compiler/);
   const term = suites.find(({ id }) => id === "node:tools/term");

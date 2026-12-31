@@ -63,10 +63,17 @@ pub fn Talk.answer(t: Talk, m: std.json.Value, v: View) -> str needs { Machine, 
     let out: Vec<str> = []
     match text_at(m, "get") {
         "state" => {
+            let shortcuts = (input_ways(t.set) ?? InputWays { continues: [".", "c"] }).continues
+            let (window, boundaries) = rpc_compaction(t.mind)
+            let rpc_loop = if t.rounds == 0 || t.every > 0 { "null" } else {
+                let phase = if t.broke { "paused" } else if t.again_ask.is_empty() { "waiting" } else { "running" }
+                let condition = if t.loop_check.is_empty() { "" } else { ",\"condition\":{\"command\":${std.json.encode(t.loop_check)},\"until\":${t.loop_until}}" }
+                "{\"state\":\"$phase\",\"limit\":{\"kind\":\"iterations\",\"initial\":${t.rounds + t.looped},\"remaining\":${t.rounds}}$condition}"
+            }
             let loops = if t.again_ask.is_empty() || t.rounds == 0 && t.every == 0 { "null" } else { "{\"ask\":${std.json.encode(t.again_ask)},\"left\":${t.rounds},\"every\":${t.every}}" }
             let engine = match t.kept.engine { .Claude => "claude", .Codex => "codex", .Omp => "omp", .Local => "local", .Acp => "acp" }
             let network = match t.kept.network { .None => "none", .Local => "local", .All => "all" }
-            return "{\"chat\":${std.json.encode(t.name)},\"title\":${std.json.encode(title_of(t.name))},\"dir\":${std.json.encode(t.kept.root)},\"engine\":\"$engine\",\"model\":${std.json.encode(t.kept.model)},\"think\":${std.json.encode(t.kept.think)},\"network\":\"$network\",\"plan\":${t.shop.looking},\"turns\":${exchanges(t.name).len()},\"used\":${t.mind.used()},\"room\":${t.mind.room},\"cost\":${std.text.fmt_f64_fixed(t.paid(), 4)},\"budget\":${std.text.fmt_f64_fixed(t.budget, 4)},\"goal\":${std.json.encode(t.goal)},\"goalPaused\":${t.goal_paused},\"goalBudget\":${t.goal_limit},\"goalUsed\":${t.goal_used()},\"goalRefusal\":${std.json.encode(t.goal_refusal())},\"goalComes\":${t.goal_moved && !t.goal_paused && t.goal_goes("rpc")},\"loop\":$loops,\"jobs\":${std.json.encode(t.shop.jobs())}}"
+            return "{\"chat\":${std.json.encode(t.name)},\"title\":${std.json.encode(title_of(t.name))},\"dir\":${std.json.encode(t.kept.root)},\"engine\":\"$engine\",\"model\":${std.json.encode(t.kept.model)},\"think\":${std.json.encode(t.kept.think)},\"network\":\"$network\",\"plan\":${t.shop.looking},\"turns\":${exchanges(t.name).len()},\"used\":${t.mind.used()},\"room\":${t.mind.room},\"cost\":${std.text.fmt_f64_fixed(t.paid(), 4)},\"budget\":${std.text.fmt_f64_fixed(t.budget, 4)},\"goal\":${std.json.encode(t.goal)},\"goalPaused\":${t.goal_paused},\"goalBudget\":${t.goal_limit},\"goalUsed\":${t.goal_used()},\"goalRefusal\":${std.json.encode(t.goal_refusal())},\"goalComes\":${t.goal_moved && !t.goal_paused && t.goal_goes("rpc")},\"loop\":$loops,\"rpcLoop\":$rpc_loop,\"modelPresets\":${rpc_model_presets(t.set)},\"contextWindow\":$window,\"compactionEnabled\":${t.mind.how.room.on},\"compactionBoundaries\":$boundaries,\"continueShortcuts\":${std.json.encode(shortcuts)},\"jobs\":${std.json.encode(t.shop.jobs())}}"
         },
         "found" => return t.found_json()?,
         "talk" => for x in exchanges(t.name) { out.push("{\"asked\":${std.json.encode(x.asked)},\"said\":${std.json.encode(x.said)}}") },

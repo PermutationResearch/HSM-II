@@ -1,0 +1,108 @@
+namespace bterm
+
+priv const BT_FRONTIER_END: u64 = 680
+
+/// Mounted per pane. A live query, selection or provider change can redraw
+/// the model list without restarting the adjacent preview.
+priv struct BtFrontierClock {
+    mounted: bool = false, active: bool = false, effort_due_ns: u64 = 0,
+    origin_ns: u64 = 0, frame_ns: u64 = 0, ms: u64 = BT_FRONTIER_END
+}
+
+priv fn bt_frontier_tick(mut clock: BtFrontierClock, open: bool, now_ns: u64, full: bool) -> bool {
+    if !open {
+        let changed = clock.mounted
+        if changed { clock = BtFrontierClock {} }
+        return changed
+    }
+    let first = !clock.mounted
+    if first {
+        clock.mounted = true
+        clock.active = true
+        clock.origin_ns = now_ns
+    }
+    if !clock.active { return false }
+    let last = clock.ms
+    clock.ms = if full { std.num.min(BT_FRONTIER_END, now_ns.saturating_sub(clock.origin_ns) / 1_000_000u64) } else { BT_FRONTIER_END }
+    clock.active = clock.ms < BT_FRONTIER_END
+    if first || !clock.active || now_ns.saturating_sub(clock.frame_ns) >= 16_000_000u64 { clock.frame_ns = now_ns }
+    first || last != clock.ms
+}
+
+priv fn bt_frontier_open(term: vt.Terminal) -> bool {
+    term.modes.screen is .Alternate && term.size().rows >= 2 && term.row_text(0).starts_with("omp · Blood | model | ") && !term.row_text(1).starts_with("Search: @")
+}
+
+priv fn bt_frontier_step(mut m: BtWinModel, now_ns: u64) {
+    for i in 0u64..m.panes.len() {
+        let open = bt_frontier_open(m.panes[i].state.term)
+        if bt_frontier_tick(mut m.panes[i].omp_frontier, open, now_ns, m.preferred_motion is .Full) { m.dirty = true }
+        // The opening animation already supplies frames until the chart
+        // settles. Only an active, visible reasoning fill needs more.
+        if !open || m.panes[i].omp_frontier.active { continue }
+        if !bt_effort_focused(m, i) {
+            m.panes[i].omp_frontier.effort_due_ns = 0
+            continue
+        }
+        if now_ns >= m.panes[i].omp_frontier.effort_due_ns {
+            if bt_effort_running(m, i) {
+                m.panes[i].omp_frontier.effort_due_ns = (now_ns / BT_EFFORT_FRAME_NS + 1u64) * BT_EFFORT_FRAME_NS
+                m.dirty = true
+            } else { m.panes[i].omp_frontier.effort_due_ns = 0 }
+        }
+    }
+}
+
+priv struct BtFrontierFrame {
+    scale: f32, dy: f32, opacity: f32, fill: f32
+}
+
+/// The chart follows the list after a 40 ms delay, on the same clock.
+priv fn bt_frontier_frame(ms: u64, drop: bool, height: f32) -> BtFrontierFrame {
+    bt_picker_frame(ms.saturating_sub(40), drop, height)
+}
+
+/// Tern 1.0.7 pk-rise / sf-pop. Drop keeps text visible as the surface
+/// develops. Rise fades the whole card about its bottom-left corner.
+priv fn bt_picker_frame(ms: u64, drop: bool, height: f32) -> BtFrontierFrame {
+    let progress = bt_rail_out(ms, 220)
+    let scale = 0.97 + 0.03 * progress
+    let shift = 3.0 * (1.0 - progress) * scale
+    BtFrontierFrame {
+        scale, dy: if drop { -shift } else { height * (1.0 - scale) + shift },
+        opacity: if drop { 1.0 } else { progress },
+        fill: if drop { progress } else { 1.0 }
+    }
+}
+
+/// In a conversation the list is interactive on the first presented frame.
+/// Preserve the anchored reveal for the empty composer below the title.
+priv fn bt_list_frame(ms: u64, drop: bool, height: f32) -> BtFrontierFrame {
+    bt_picker_frame(if drop { ms } else { BT_FRONTIER_END }, drop, height)
+}
+
+/// The native picker clock starts before presentation. Account for
+/// the measured delay to the first plotted frame in the installed app.
+/// Keep the static reduced-motion frame exactly at the endpoint.
+priv fn bt_frontier_plot_time(ms: u64) -> u64 {
+    std.num.min(ms, BT_FRONTIER_END - 22) + 22
+}
+
+/// Higher scores appear first, before the moving path reaches the dots.
+priv fn bt_frontier_dot(ms: u64, score: u64) -> f32 {
+    let delay = 35u64 + 2u64 * (62u64.saturating_sub(score))
+    bt_rail_out(ms.saturating_sub(delay), 340)
+}
+
+/// The Metal renderer blends in linear light. Approximate the measured
+/// display brightness ramp before passing opacity to the compositor.
+priv fn bt_frontier_trace(ms: u64) -> f32 {
+    let brightness = bt_rail_out(ms.saturating_sub(285), 320)
+    brightness * brightness
+}
+
+/// In the Tern 1.0.7 capture the stroke starts between 183 and 201 ms.
+/// It covers 39% of the *length* at 250 ms and 68% at 333 ms.
+priv fn bt_frontier_path(ms: u64) -> f32 {
+    bt_rail_curve(ms.saturating_sub(184), BT_FRONTIER_END - 184, 0.14, 0.50, 0.35)
+}

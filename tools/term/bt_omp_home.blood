@@ -5,8 +5,14 @@ namespace bterm
 /// never goes into a status report or the terminal's stored session metadata.
 priv struct BtOmpItem { name: str, summary: str, state: str, selected: bool }
 priv struct BtOmp {
+    intro_ms: u64 = BT_INTRO_END_MS, sky_ms: u64 = 0, animate_sky: bool = false, dot_matrix: bool = false,
+    voice: BtLiveCard = BtLiveCard {},
+    context_detail: BtOmpContext = BtOmpContext {}, context_open: bool = false,
+    row_starts: Vec<u64> = [], selection_from: u64 = 0, selection_to: u64 = 0, selection_text: str = "",
     pace: u64 = 80, root: str = "", events: Vec<BtOmpEvent> = [],
+    focused: bool = false, caret_on: bool = true,
     dock: bool = false, streaming: bool = false, expanded: bool = false,
+    provider: str = "", effort: str = "", compact_effort: bool = true, cycle_effort: bool = false, rate: str = "",
     context_pct: Option<u64> = .None, cost: str = "",
     model: str = "", label: str = "", context: str = "", path: str = "", branch: str = "", before: str = "", after: str = "",
     lines: Vec<str> = [], caret: u64 = 0, ghost: str = "", hints: Vec<str> = [],
@@ -60,7 +66,7 @@ priv fn bt_omp_prompt(term: vt.Terminal, bar: str) -> Option<BtOmp> {
 
 priv fn bt_omp_editor(term: vt.Terminal, bar: str, title: str) -> Option<BtOmp> {
     if term.is_alt_screen() { return .None }
-    if term.sink.tsp_editor("omp.editor", "input") is .Some(_) { return bt_dock_editor(term, bar, title == "Chat") }
+    if term.sink.tsp_has_editor("omp.editor", "input") { return bt_dock_editor(term, bar, title == "Chat") }
     if bar.is_empty() || term.viewport_offset() != 0 || term.selection() is .Some(_) { return .None }
     let cursor = term.cursor()
     let row = cursor.row
@@ -114,10 +120,22 @@ priv fn bt_omp_editor(term: vt.Terminal, bar: str, title: str) -> Option<BtOmp> 
 
 priv fn bt_omp_metadata(mut home: BtOmp, bar: str) {
     for part in std.text.lines(bar) {
+        // The generic terminal bar appends effort to its model label. The
+        // native composer displays these as independent controls instead.
+        if part.starts_with("model\t") { home.model = part[6..part.len()].clone() }
+        if part.starts_with("provider\t") { home.provider = part[9..part.len()].clone() }
+        if part.starts_with("stream\t") { home.rate = part[7..part.len()].clone() }
+        if part.starts_with("effort\t") { home.effort = part[7..part.len()].clone() }
+        if part == "omp_effort\tfull" || part == "omp_effort\tcompact" {
+            home.compact_effort = part == "omp_effort\tcompact"
+            home.cycle_effort = true
+            if home.effort.is_empty() { home.effort = "default" }
+        }
         if part.starts_with("omp_pace\t") {
             home.pace = std.num.min(60_000u64, std.num.parse_u64(part["omp_pace\t".len()..part.len()]) ?? 80u64)
         }
-        if part.starts_with("omp_label\t") { home.label = part["omp_label\t".len()..part.len()].clone() }
+        if part.starts_with("omp_label\t") { home.label = std.text.trim(part["omp_label\t".len()..part.len()]).clone() }
+        if part.starts_with("omp_tokens\t") { home.context_detail = bt_context_tokens(part) }
         if part.starts_with("omp_context\t") { home.context = part["omp_context\t".len()..part.len()].clone() }
         if part.starts_with("cost\t") { home.cost = part[5..part.len()].clone() }
         if part.starts_with("context_pct\t") {
@@ -139,6 +157,9 @@ priv fn bt_omp_metadata(mut home: BtOmp, bar: str) {
     if home.label.is_empty() {
         home.label = if home.model == "No model connected" { "no-model" } else { bt_models_title(BtOmpChoice { label: home.model.clone(), detail: "" }) }
     }
+    // OMP's modelLabel removes the family prefix in name mode only.
+    // Keep the full routed id for selection, tooltips and session restore.
+    if home.label.starts_with("Claude ") && home.label.len() > 7 { home.label = home.label[7..home.label.len()].clone() }
 }
 
 priv fn bt_omp_context_label(home: BtOmp) -> str {
@@ -146,42 +167,101 @@ priv fn bt_omp_context_label(home: BtOmp) -> str {
     std.text.upper(home.context)
 }
 
-priv struct BtOmpLayout { left: f32, top: f32, width: f32, pill: f32, rise: f32, count: u64, start: u64 }
+priv struct BtOmpLayout { fits_model: bool = false, collapsed: bool = false, left: f32, top: f32, width: f32, pill: f32, rise: f32, count: u64, start: u64 }
+
+priv const BT_MODEL_SIZE: f32 = 13.0
+priv const BT_CARD_LEFT: f32 = 11.0
+priv const BT_CARD_RIGHT: f32 = 10.0
+priv const BT_SEND_SIZE: f32 = 32.0
+
+priv fn bt_send_hit(box: BtOmpLayout, dx: f32) -> bool {
+    let edge = box.width - BT_CARD_RIGHT
+    dx >= edge - BT_SEND_SIZE && dx < edge
+}
+
+priv fn bt_omp_model_name(home: BtOmp) -> str {
+    if home.label.is_empty() { home.model.clone() } else { home.label.clone() }
+}
+
+priv fn bt_omp_pill_limit(home: BtOmp, width: f32) -> f32 {
+    // Keep both project buttons clickable at minimum width.
+    if !home.path.is_empty() && !home.branch.is_empty() {
+        std.f32.min(width * 0.55, std.f32.max(156.0, width - 230.0))
+    } else { width * 0.55 }
+}
+
+/// Both the native view and pointer router report advances in logical points.
+/// A single icon, horizontal insets, chevron, gaps and rounding use 56 pt.
+priv fn bt_omp_fit_model(home: BtOmp, layout: BtOmpLayout, advance: f32) -> BtOmpLayout {
+    let box = layout.clone()
+    if advance <= 0.0 || home.model == "No model connected" { return box }
+    let limit = bt_omp_pill_limit(home, box.width)
+    let natural = advance + 56.0
+    box.pill = std.f32.min(limit, natural)
+    if !home.effort.is_empty() && bt_effort_slot(home, box) == 0.0 {
+        natural += if home.provider.is_empty() { 6.0 } else { 26.0 }
+        box.pill = std.f32.min(limit, natural)
+    }
+    box.fits_model = natural <= limit
+    box
+}
+
+priv fn bt_omp_pointer_layout(sh: ui.Window, home: BtOmp, box: BtOmpLayout) -> BtOmpLayout needs { ui.WindowHost } {
+    let font = bt_omp_font(BT_MODEL_SIZE, ui.FACE_MEDIUM)
+    let advance = sh.measure_text(bt_omp_model_name(home), font.size_pt, font.face, "")
+    bt_omp_fit_model(home, box, advance)
+}
 
 /// Shared geometry for the growing editor and its controls.
 priv fn bt_omp_layout(home: BtOmp, w: f32, h: f32) -> Option<BtOmpLayout> {
-    let width = std.f32.min(736.0, w - 48.0)
-    if width < 320.0 || h < 340.0 { return .None }
+    // Spend the outer gutters before dropping the native composer in a split.
+    // At 296 pt the model, two icon-only project buttons and Send still fit.
+    let width = std.f32.min(736.0, std.f32.max(w - 48.0, std.f32.min(320.0, w - 16.0)))
+    if width < 296.0 || h < 222.0 { return .None }
     let extra = home.lines.len().saturating_sub(1u64) + if home.hints.is_empty() { 0u64 } else { 1u64 }
-    let rise = std.num.min(extra, ((h - 240.0) / 20.0).to_u64()).to_f32() * 20.0
+    // Completion hints consume a line. Always keep a second one for the caret.
+    let rise = std.num.min(extra, (std.f32.max(BT_DRAFT_LINE, h - 240.0) / BT_DRAFT_LINE).to_u64()).to_f32() * BT_DRAFT_LINE
     let top = h * 0.5 - 70.0 - std.f32.max(0.0, rise - 40.0) * 0.5
-    let label = if home.label.is_empty() { home.model.clone() } else { home.label.clone() }
-    // Reserve space for two short names before letting a long model
-    // consume the row. At minimum width, retain both icon targets.
-    let limit = if !home.path.is_empty() && !home.branch.is_empty() {
-        std.f32.min(width * 0.55, std.f32.max(156.0, width - 230.0))
-    } else { width * 0.55 }
-    let pill = std.f32.min(limit, if home.model == "No model connected" { 114.0 } else { std.text.str_width(label).to_f32() * 7.8 + 60.0 })
-    let count = std.num.min(home.items.len(), ((h - top - rise - 58.0) / 32.0).to_u64())
+    // The initial projection has no native font metrics until the first draw.
+    let label = bt_omp_model_name(home)
+    let limit = bt_omp_pill_limit(home, width)
+    let extra_icon = if !home.effort.is_empty() && !home.provider.is_empty() { 24.0 } else { 0.0 }
+    let pill = std.f32.min(limit, if home.model == "No model connected" { 114.0 } else { std.text.str_width(label).to_f32() * 7.8 + 60.0 + extra_icon })
+    let menu_room = std.f32.min(h - top - rise - 58.0, h - rise - 126.0)
+    let count = std.num.min(home.items.len(), (menu_room / 32.0).to_u64())
     let start = home.selected.saturating_sub(count.saturating_sub(1u64))
     .Some(BtOmpLayout { left: (w - width) / 2.0, top, width, pill, rise, count, start })
 }
 
+/// Reserve the icon, padding and chevron even when a long name is clipped.
+/// The effort ring and provider can both be present in the same pill.
+priv fn bt_omp_model_caption(home: BtOmp, box: BtOmpLayout) -> str {
+    let label = bt_omp_model_name(home)
+    if box.fits_model { return label }
+    let ring = !home.effort.is_empty() && bt_effort_slot(home, box) == 0.0
+    let extra = if !ring { 0.0 } else if home.provider.is_empty() { 6.0 } else { 26.0 }
+    let room = (std.f32.max(0.0, box.pill - 53.0 - extra) / 7.8).to_u64()
+    if std.text.str_width(label) <= room { return label }
+    let (prefix, _) = bt_omp_split(label, room.saturating_sub(1u64))
+    "${std.text.trim_end(prefix)}…"
+}
+
 priv fn bt_omp_press(home: BtOmp, box: BtOmpLayout, x: f32, y: f32) -> str {
     let dx = x - box.left
-    let dy = y - box.top - std.f32.max(0.0, box.rise - 40.0)
+    let dy = y - box.top - std.f32.max(0.0, box.rise - 40.0) + if box.collapsed { 40.0 } else { 0.0 }
     if box.count > 0 && dx >= 18.0 && dx < box.width - 36.0 && dy >= 48.0 && dy < 48.0 + box.count.to_f32() * 32.0 {
         return "\u{1b}[99;${box.start + ((dy - 48.0) / 32.0).to_u64()}~"
     }
     if dy < 94.0 || dy >= 126.0 { return "" }
-    if dx >= box.width - 44.0 && dx < box.width - 12.0 { return "\r" }
+    if bt_send_hit(box, dx) { return "\r" }
     bt_omp_control_press(home, box, dx)
 }
 
 /// Reserve the card padding, model, two gaps and Send before sharing the
 /// remaining space between the directory and the Git review button.
 priv fn bt_omp_chips(home: BtOmp, box: BtOmpLayout) -> (f32, f32) {
-    let room = box.width - box.pill - 78.0
+    let effort = bt_effort_slot(home, box)
+    let room = box.width - box.pill - BT_CARD_LEFT - BT_CARD_RIGHT - BT_SEND_SIZE - 20.0 - if effort > 0.0 { effort + 10.0 } else { 0.0 }
     let folder = if home.path.is_empty() { 0.0 } else { bt_bar_text_w(home.path) + 32.0 }
     let git = if home.branch.is_empty() { 0.0 } else { bt_bar_text_w(home.branch) + 32.0 }
     let gap: f32 = if folder > 0.0 && git > 0.0 { 6.0 } else { 0.0 }
@@ -193,6 +273,21 @@ priv fn bt_omp_chips(home: BtOmp, box: BtOmpLayout) -> (f32, f32) {
     (std.f32.min(folder, room - gap - right), right)
 }
 
+/// Count the actual location gap, optional effort gap and each metric's
+/// separator. Keep the cost anchored next to Send as the live rate changes.
+priv fn bt_omp_metric_widths(home: BtOmp, box: BtOmpLayout, folder: f32, git: f32) -> (f32, f32) {
+    let effort = bt_effort_slot(home, box)
+    let spare = box.width - box.pill - BT_CARD_LEFT - BT_CARD_RIGHT - BT_SEND_SIZE - 20.0 - folder - git
+    if folder > 0.0 && git > 0.0 { spare -= 6.0 }
+    if effort > 0.0 { spare -= effort + 10.0 }
+    let cost = if home.cost.is_empty() { 0.0 } else { bt_bar_text_w(home.cost) }
+    if cost + 10.0 > spare { cost = 0.0 }
+    if cost > 0.0 { spare -= cost + 10.0 }
+    let rate = if home.rate.is_empty() { 0.0 } else { bt_bar_text_w(home.rate) }
+    if rate + 10.0 > spare { rate = 0.0 }
+    (rate, cost)
+}
+
 priv fn bt_omp_chip_caption(text: str, width: f32) -> str {
     if width < 56.0 { return "" }
     ch_truncate_utf8(text, ((width - 31.0) / 7.0).to_u64())
@@ -200,9 +295,15 @@ priv fn bt_omp_chip_caption(text: str, width: f32) -> str {
 
 priv fn bt_omp_control_press(home: BtOmp, box: BtOmpLayout, dx: f32) -> str {
     if !home.items.is_empty() { return "" }
-    if dx >= 13.0 && dx < 13.0 + box.pill { return "\x1bp" }
+    let effort = bt_effort_slot(home, box)
+    let start_effort = if effort > 0.0 { BT_CARD_LEFT + 10.0 + box.pill } else { BT_CARD_LEFT + 9.0 }
+    if !home.effort.is_empty() && dx >= start_effort && dx < start_effort + std.f32.max(effort, 22.0) {
+        if home.streaming { return "" }
+        return if home.cycle_effort { "\x1b[Z" } else { "\x1bp" }
+    }
+    if dx >= BT_CARD_LEFT && dx < BT_CARD_LEFT + box.pill { return "\x1bp" }
     let (folder, git) = bt_omp_chips(home, box)
-    let x = dx - 23.0 - box.pill
+    let x = dx - BT_CARD_LEFT - 10.0 - box.pill - if effort > 0.0 { effort + 10.0 } else { 0.0 }
     if x >= 0.0 && x < folder { return "review-files" }
     let start = if folder > 0.0 { folder + 6.0 } else { 0.0 }
     if x >= start && x < start + git { return "review-git" }
@@ -237,28 +338,365 @@ priv fn bt_omp_icon(mut v: ui.View<BtMsg>, name: str, glyph: str, ink: ui.Color)
     else { v.text_box("glyph", glyph, .Fixed { pt: 16.0 }, .Hug, ch_text_style(mut v, ink, 13.0, ui.FACE_REGULAR)) }
 }
 
-/// Short dashes and scattered dots form a low horizon behind the editor.
-/// A row is one text run rather than a node per dot.
-priv fn bt_omp_sky(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, top: f32) {
-    let columns = std.num.min(320u64, (w / 8.0).to_u64() + 2u64)
-    let style = v.style(ui.Style { color: .Some(ch_tone(pal, 0x414152, 0xB5B5BF)), font: ui.Font.sized(13.0, ui.FACE_MONO), text_trim: .Cap })
-    v.col("sky", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: std.f32.max(0.0, top - 157.0), left: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        for r in 0u64..13u64 {
-            let band: str = ""
-            for i in 0u64..columns {
-                let x = i * 100 / columns
-                let crest = std.num.min(12u64, std.num.min((std.num.max(x, 16u64) - std.num.min(x, 16u64)) / 3 + 3, (std.num.max(x, 71u64) - std.num.min(x, 71u64)) / 3))
-                let shade = (i * 53 + r * 47 + i * r * 13 + (i * i) / 23) % 19
-                band.push(if r < crest || shade < 6 || r < 6 && x > 38 && x < 60 { " " } else if r > 6 && shade > 16 { "─" } else { "·" })
-            }
-            v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: 17.5 }, align: .Center }) { mut v =>
-                v.text_box("dots", band.clone(), .Fill, .Hug, style)
+/// Port of Tern 1.0.7 lib/effects/src/gpu/intro.wgsl (MIT).
+/// A fresh Reader opens from the composer's midpoint. The fast wave and
+/// the ten-Hz ambient band have separate clocks, so a paused pane can hold
+/// its last cells without losing their phase when focus returns.
+priv struct BtSky {
+    time: f32, drift: f32, radius: f32, head: f32, burst: f32, band: f32,
+    mark_x: f32, mark_y: f32, size: f32, mark_alpha: f32,
+}
+
+priv fn bt_sky_unit(x: f32) -> f32 { std.f32.min(1.0, std.f32.max(0.0, x)) }
+
+priv fn bt_sky_ease(x: f32) -> f32 {
+    let t = bt_sky_unit(x)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn bt_sky_frame(ms: u64, sky_ms: u64, top: f32) -> BtSky {
+    // The first 800ms run at 1.9x, then the wave coasts until 1030ms.
+    let time = std.num.min(800u64, ms).to_f32() * 0.0019 + std.num.min(230u64, ms.saturating_sub(800u64)).to_f32() * 0.001
+    let p = bt_sky_unit((time - 0.85) / 0.45)
+    let q = 1.0 - p
+    let travel = if p < 0.5 { 4.0 * p * p * p } else { 1.0 - 4.0 * q * q * q }
+    let height = std.f32.max(30.0, top)
+    let scale = std.f32.min(8.0, height * 0.7 / 30.0)
+    let remaining = 1.0 - bt_sky_unit((time - 1.15) / 0.30)
+    BtSky {
+        time, drift: (sky_ms / 100u64).to_f32() * 0.1,
+        head: top + 100.0 - 1900.0 * time,
+        radius: 900.0 * std.f32.pow(time, 1.2),
+        burst: bt_sky_unit((1050.0 - ms.to_f32()) / 150.0),
+        band: bt_rail_out(ms.saturating_sub(680u64), 600u64),
+        mark_x: -47.0 * travel,
+        mark_y: (70.0 + 0.45 * height) * (1.0 - travel) + 186.0 * travel,
+        size: scale * std.f32.pow(52.0 / (44.0 * scale), travel),
+        mark_alpha: remaining * remaining * remaining,
+    }
+}
+
+// Stable lattice values keep each character in place as the two layers
+// pass one another. Nothing depends on the number of frames presented.
+priv fn bt_sky_seed(x: f32, y: f32) -> f32 {
+    let value = std.f32.sin(x * 127.1 + y * 311.7) * 43758.5453
+    value - std.f32.floor(value)
+}
+
+priv fn bt_sky_noise(x: f32, y: f32) -> f32 {
+    let i = std.f32.floor(x)
+    let j = std.f32.floor(y)
+    let u = bt_sky_ease(x - i)
+    let v = bt_sky_ease(y - j)
+    let a = bt_sky_seed(i, j) * (1.0 - u) + bt_sky_seed(i + 1.0, j) * u
+    let b = bt_sky_seed(i, j + 1.0) * (1.0 - u) + bt_sky_seed(i + 1.0, j + 1.0) * u
+    a * (1.0 - v) + b * v
+}
+
+priv fn bt_sky_cloud(x: f32, y: f32, t: f32) -> f32 {
+    let broad = bt_sky_noise(x / 120.0 - t * 0.35, y / 55.0)
+    let fine = bt_sky_noise(x / 55.0 + t * 0.60, y / 26.0 + 5.0)
+    bt_sky_ease((broad * 0.65 + fine * 0.35 - 0.30) / 0.48)
+}
+
+priv fn bt_sky_ramp(value: f32) -> u64 { std.num.min(7u64, (bt_sky_unit(value) * 8.0).to_u64()) }
+
+priv fn bt_sky_band(x: f32, y: f32, drift: f32) -> f32 {
+    if y < 0.0 || y >= 300.0 { return 0.0 }
+    let edge = (x * x / 490000.0 + y * y / 90000.0).sqrt()
+    if edge >= 1.0 { return 0.0 }
+    (1.0 - edge) * bt_sky_cloud(x, y, drift) * 0.85
+}
+
+/// Three bars of the pi symbol, centered in a 36 x 30 coordinate space.
+priv fn bt_sky_mark(sky: BtSky, x: f32, y: f32, pad: f32) -> bool {
+    if sky.mark_alpha <= 0.0 { return false }
+    let dx = (x - sky.mark_x) / sky.size
+    let dy = (sky.mark_y - y) / sky.size
+    let margin = pad / sky.size
+    if dy < -15.0 - margin || dy > 15.0 + margin { return false }
+    if dy < -9.0 + margin { return dx.abs() <= 18.0 + margin }
+    (dx - 6.0).abs() <= 3.0 + margin || (dy <= 9.0 + margin && (dx + 6.0).abs() <= 3.0 + margin)
+}
+
+
+priv struct BtSkyPalette {
+    bg: ui.Color, ink: ui.Color, pink: ui.Color, violet: ui.Color, cyan: ui.Color, blue: ui.Color,
+}
+
+priv fn bt_sky_palette(pal: ChPalette) -> BtSkyPalette {
+    // Cosmos data-3, data-7 and data-4 use the ANSI hues at L=.68, C=.14.
+    BtSkyPalette {
+        bg: ch_tone(pal, 0x08080E, 0xF8F8F8), ink: ch_tone(pal, 0xDCD8F0, 0x282039),
+        pink: ch_tone(pal, 0xC876C1, 0xA43E95), violet: ch_tone(pal, 0xAC80DE, 0x7341AB),
+        cyan: ch_tone(pal, 0x00AFC5, 0x007589), blue: ch_tone(pal, 0x7AA4FF, 0x3266BE),
+    }
+}
+
+priv fn bt_sky_color(p: BtSkyPalette, t: f32) -> ui.Color {
+    let turn = (t - std.f32.floor(t)) * 4.0
+    if turn < 1.0 { return p.pink.mix_srgb(p.violet, turn) }
+    if turn < 2.0 { return p.violet.mix_srgb(p.cyan, turn - 1.0) }
+    if turn < 3.0 { return p.cyan.mix_srgb(p.blue, turn - 2.0) }
+    p.blue.mix_srgb(p.pink, turn - 3.0)
+}
+
+// Integrate the mark over a 9 x 18 cell so the strokes keep moving
+// continuously even as the stems shrink below a character's width.
+priv fn bt_sky_overlap(dx: f32, dy: f32, w: f32, h: f32) -> f32 {
+    let x = std.f32.min(std.f32.min(9.0, 2.0 * w), 4.5 + w - dx.abs())
+    let y = std.f32.min(std.f32.min(18.0, 2.0 * h), 9.0 + h - dy.abs())
+    std.f32.max(0.0, x) * std.f32.max(0.0, y) / 162.0
+}
+
+priv fn bt_sky_distance(dx: f32, dy: f32, w: f32, h: f32) -> f32 {
+    let a = std.f32.max(0.0, dx.abs() - w)
+    let b = std.f32.max(0.0, dy.abs() - h)
+    (a * a + b * b).sqrt()
+}
+
+// Character strokes use the native 9 x 18 grid. Flat paint marks do
+// not enter the text shaper, selection system or accessibility tree.
+priv fn bt_sky_bar(mut v: ui.View<BtMsg>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(x - w * 0.5, y - h * 0.5, w, h), fill: ink, radius: 0.55,
+    })
+}
+
+priv fn bt_sky_glyph(mut v: ui.View<BtMsg>, id: u64, x: f32, y: f32, ink: ui.Color) {
+    if id == 0 { return }
+    if id <= 2 {
+        bt_sky_dot(mut v, x, y + 4.68, 0.99, ink)
+        if id == 2 { bt_sky_dot(mut v, x, y - 1.44, 0.99, ink) }
+    } else if id == 3 || id == 5 {
+        bt_sky_bar(mut v, x, y + 1.26, 6.5, 1.1, ink)
+        if id == 5 { bt_sky_bar(mut v, x, y + 1.26, 1.1, 6.86, ink) }
+    } else if id == 4 {
+        bt_sky_bar(mut v, x, y - 0.36, 6.5, 1.1, ink)
+        bt_sky_bar(mut v, x, y + 2.88, 6.5, 1.1, ink)
+    } else if id == 6 {
+        bt_sky_bar(mut v, x, y - 0.72, 1.1, 7.22, ink)
+        for side in [-1.0f32, 1.0f32] {
+            bt_sky_bar(mut v, x + side * 1.25, y, 2.55, 1.1, ink)
+            bt_sky_bar(mut v, x + side * 1.25, y - 1.44, 2.55, 1.1, ink)
+            bt_sky_bar(mut v, x + side * 2.52, y + 0.74, 1.45, 1.1, ink)
+            bt_sky_bar(mut v, x + side * 2.52, y - 2.18, 1.45, 1.1, ink)
+        }
+    } else {
+        bt_sky_bar(mut v, x - 1.30, y + 0.9, 1.1, 10.1, ink)
+        bt_sky_bar(mut v, x + 1.40, y + 0.9, 1.1, 10.1, ink)
+        bt_sky_bar(mut v, x, y - 0.72, 7.58, 1.1, ink)
+        bt_sky_bar(mut v, x, y + 2.52, 7.58, 1.1, ink)
+    }
+}
+
+priv fn bt_sky_wave(mut v: ui.View<BtMsg>, sky: BtSky, p: BtSkyPalette, x: f32, y: f32, px: f32, py: f32, seed: f32) {
+    let d = (x * x * 0.3025 + y * y).sqrt()
+    let delta = sky.radius - d
+    let s = sky.size
+    let dx = x - sky.mark_x
+    let dy = sky.mark_y - y
+    let nearby = dx.abs() <= 18.0 * s + 48.0 && dy.abs() <= 15.0 * s + 48.0
+    if delta < -48.0 && !nearby { return }
+    let life = bt_sky_unit((1.50 - std.f32.min(0.62, d * 0.001) + seed * 0.12 - sky.time) / 0.22)
+    if life <= 0.0 && sky.mark_alpha == 0.0 { return }
+    let crest = (-delta * delta / 576.0).exp() * (1.0 - bt_sky_ease((sky.time - 0.5) / 0.35))
+    let inside = bt_sky_ease((delta + 10.0) / 60.0)
+    let cloud = inside * bt_sky_cloud(x, y, sky.time) * (0.30 + 0.70 * (-y.abs() / 240.0).exp()) + crest
+    let cover: f32 = 0.0
+    let light: f32 = 0.0
+    if nearby {
+        let edge = std.f32.min(bt_sky_distance(dx, dy + 12.0 * s, 18.0 * s, 3.0 * s),
+            std.f32.min(bt_sky_distance(dx - 6.0 * s, dy - 3.0 * s, 3.0 * s, 12.0 * s), bt_sky_distance(dx + 6.0 * s, dy, 3.0 * s, 9.0 * s)))
+        cloud = std.f32.max(cloud, 0.75 * inside * (-edge / 16.0).exp())
+        if edge < 10.063 && sky.mark_alpha > 0.0 {
+            let visible = sky.mark_alpha * bt_sky_unit(0.5 + (sky.radius - 0.6 * (dx * dx + dy * dy).sqrt()) / 12.075)
+            let solid = bt_sky_overlap(dx, dy + 12.0 * s, 18.0 * s, 3.0 * s)
+                + bt_sky_overlap(dx - 6.0 * s, dy - 3.0 * s, 3.0 * s, 12.0 * s)
+                + bt_sky_overlap(dx + 6.0 * s, dy + 3.0 * s, 3.0 * s, 6.0 * s)
+            let dim = bt_sky_overlap(dx + 6.0 * s, dy - 6.0 * s, 3.0 * s, 3.0 * s)
+            cover = bt_sky_unit(solid + dim) * visible
+            light = bt_sky_unit(solid + dim * 0.5) * visible
+        }
+    }
+    let density = cloud * life
+    let id = bt_sky_ramp(density + (seed - 0.5) * 0.1)
+    let base = p.bg
+    if id != 0 && cover < 1.0 {
+        let lit = bt_sky_unit(1.4 * crest + 0.8 * (-y.abs() / 70.0).exp() * inside * life)
+        let hue = bt_sky_color(p, x / 1500.0 + 0.08 * sky.time + 0.55)
+        let alpha = (0.30 + 0.32 * bt_sky_unit(density)) * sky.burst * (1.0 - cover)
+        base = p.bg.mix_srgb(p.ink.mix_srgb(hue, lit), alpha)
+        bt_sky_glyph(mut v, id, px, py, base)
+    }
+    if light > 0.0 {
+        let phase = std.f32.floor(sky.time * 26.0)
+        let pick = bt_sky_seed(std.f32.floor(x / 9.0) + phase, std.f32.floor(y / 18.0) + phase)
+        let code = if sky.time < 0.30 + 0.30 * seed { 1u64 + (pick * 6.99).to_u64() } else { 7u64 }
+        let tint = bt_sky_color(p, 0.5 * bt_sky_unit(0.5 + (dx / 36.0 + dy / 30.0) * 0.5 / s))
+        bt_sky_glyph(mut v, code, px, py, base.mix_srgb(tint, light))
+    }
+}
+
+priv fn bt_omp_sky(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, top: f32, home: BtOmp) {
+    let sky = bt_sky_frame(home.intro_ms, home.sky_ms, top)
+    if home.dot_matrix { bt_sky_matrix(mut v, pal, w, top, sky); return }
+    let horizon = top + 70.0
+    let p = bt_sky_palette(pal)
+    let wave = sky.time < 1.62
+    let width = std.f32.min(w / 2.0, if wave { 1600.0 } else { 700.0 })
+    let half = (width / 9.0).to_u64() + 1u64
+    let above = std.num.min(if wave { 89u64 } else { 17u64 }, (horizon / 18.0).to_u64() + 1u64)
+    let rows = if wave { above * 2u64 } else { above }
+    v.stack("sky", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        for r in 0u64..rows {
+            let cy = above.to_f32() - r.to_f32() - 1.0
+            let y = (cy + 0.5) * 18.0
+            for i in 0u64..(2u64 * half) {
+                let cx = i.to_f32() - half.to_f32()
+                let x = (cx + 0.5) * 9.0
+                let seed = bt_sky_seed(cx + 3.1, cy + 3.1)
+                if sky.band > 0.0 && y >= 0.0 {
+                    let id = bt_sky_ramp(bt_sky_band(x, y, sky.drift) + (seed - 0.5) * 0.1)
+                    if id != 0 {
+                        let glow = 0.8 * (-y / 60.0 - x * x / 160000.0).exp()
+                        let color = p.bg.mix_srgb(p.ink.mix_srgb(p.violet, glow), 0.30 * sky.band)
+                        bt_sky_glyph(mut v, id, w * 0.5 + x, horizon - y, color)
+                    }
+                }
+                if wave { bt_sky_wave(mut v, sky, p, x, y, w * 0.5 + x, horizon - y, seed) }
             }
         }
-        v.row("horizon", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut v =>
-            for i in 0u64..16u64 {
-                let tint = if i < 8 { ui.Color.srgb(185u8, 133u8, 255u8, 0.12 + i.to_f32() * 0.12) } else { ui.Color.srgb(76u8, 164u8, 250u8, 0.12 + (15u64 - i).to_f32() * 0.12) }
-                v.row_ix(i, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(tint) }) }) { mut v => v.decorative() }
+    }
+}
+
+priv fn bt_sky_ridge(x: f32, seed: f32) -> f32 {
+    let i = std.f32.floor(x)
+    let a = bt_sky_seed(i, seed)
+    a + (bt_sky_seed(i + 1.0, seed) - a) * bt_sky_ease(x - i)
+}
+
+/// Project all three depths once per column, not once per dot. The near
+/// ridge travels four times as fast through its smaller set of peaks.
+priv fn bt_sky_hills(x: f32, t: f32) -> [f32; 3] {
+    let levels: [f32; 3] = [20.0, 95.0, 190.0]
+    let speed: f32 = t * 4.0
+    for k in 0u64..3u64 {
+        let z = k.to_f32()
+        let u = x / (160.0 + 60.0 * z)
+        let n = bt_sky_ridge(u - speed * 0.06, 25.0 - 11.0 * z)
+        let peak = 1.0 - (n * 2.0 - 1.0).abs()
+        let relief = bt_sky_ridge(u * 4.0 - speed * 0.2, 29.0 - 11.0 * z)
+        levels[k] += (110.0 + z * 40.0) * (0.85 * peak * peak + 0.15 * relief)
+        speed *= 0.5
+    }
+    levels
+}
+
+priv fn bt_sky_density(hills: [f32; 3], height: f32, scale: f32) -> f32 {
+    for k in 0u64..3u64 {
+        let depth = hills[k] - height * scale
+        if depth <= 0.0 { continue }
+        if depth < 5.76 * scale { return 1.0 }
+        let density: f32 = if k == 0 { 0.62 } else if k == 1 { 0.36 } else { 0.18 }
+        return density * (1.0 - 0.55 * bt_sky_unit(depth / 60.0))
+    }
+    0.0
+}
+
+priv fn bt_sky_ellipse(x: f32, y: f32) -> f32 {
+    if y < 0.0 || y >= 300.0 { return 0.0 }
+    bt_sky_unit(1.0 - (x * x / 490000.0 + y * y / 90000.0).sqrt())
+}
+
+// Ordered dithering keeps the sparse dots stationary as the hill moves.
+priv fn bt_sky_threshold(column: u64, row: u64) -> f32 {
+    let bayer: [u64; 64] = [
+        0, 48, 12, 60, 3, 51, 15, 63, 32, 16, 44, 28, 35, 19, 47, 31,
+        8, 56, 4, 52, 11, 59, 7, 55, 40, 24, 36, 20, 43, 27, 39, 23,
+        2, 50, 14, 62, 1, 49, 13, 61, 34, 18, 46, 30, 33, 17, 45, 29,
+        10, 58, 6, 54, 9, 57, 5, 53, 42, 26, 38, 22, 41, 25, 37, 21,
+    ]
+    let index = row % 8u64 * 8u64 + column % 8u64
+    (bayer[index].to_f32() + 0.5) / 64.0
+}
+
+priv fn bt_sky_life(time: f32, seed: f32) -> f32 { bt_sky_unit((0.92 + 0.42 * seed - time) / 0.12) }
+
+priv fn bt_sky_dot(mut v: ui.View<BtMsg>, x: f32, y: f32, radius: f32, ink: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(x - radius, y - radius, radius * 2.0, radius * 2.0),
+        fill: ink, radius,
+    })
+}
+
+/// Each 8 by 16 point cell has two columns and four rows of round dots.
+/// Keep the lattice anchored to the center even when the window resizes.
+priv fn bt_sky_matrix(mut v: ui.View<BtMsg>, pal: ChPalette, w: f32, top: f32, sky: BtSky) {
+    let horizon = top + 70.0
+    let opening = sky.time < 1.45
+    let extent = if opening { 1600.0 } else { 700.0 }
+    let columns = std.f32.min(extent, w * 0.5).to_u64() / 8u64 + 1u64
+    let rows = std.f32.min(horizon, if opening { 380.0 } else { 160.0 }).to_u64() / 16u64 + 1u64
+    let p = bt_sky_palette(pal)
+    v.stack("sky", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        for column in 0u64..(columns * 4u64) {
+            let x = (column / 2u64).to_f32() * 8.0 - columns.to_f32() * 8.0 + if column % 2 == 0 { 2.4 } else { 5.6 }
+            if x.abs() > w * 0.5 { continue }
+            let hills = bt_sky_hills(x, sky.drift)
+            let reveal = if opening { bt_sky_hills(x, sky.time) } else { hills }
+            let u = column + 8u64 - columns * 2u64 % 8u64
+            let crest = p.ink.mix_srgb(bt_sky_color(p, x / 1400.0 + 0.6), 0.55)
+            let screen_x = w * 0.5 + x
+            for row in 0u64..(rows * 4u64) {
+                let y = (row / 4u64).to_f32() * 16.0 + (row % 4u64).to_f32() * 3.52 + 2.72
+                if y >= horizon { break }
+                let threshold = bt_sky_threshold(u, row)
+                if sky.band > 0.0 && y < 160.0 {
+                    let density = bt_sky_density(hills, y, 2.4)
+                    let alpha = bt_sky_ellipse(x, y) * sky.band
+                    if density >= threshold && alpha > 0.0 {
+                        let color = if density == 1.0 { p.bg.mix_srgb(p.ink.mix_srgb(p.violet, 0.5), alpha * 0.6) }
+                            else { p.bg.mix_srgb(p.ink, alpha * 0.4) }
+                        bt_sky_dot(mut v, screen_x, horizon - y, 1.0, color)
+                    }
+                }
+                if !opening || y < sky.head { continue }
+                if bt_sky_mark(sky, x, y, 0.0) {
+                    let tint = bt_sky_color(p, 0.5 * bt_sky_unit(0.5 + ((x - sky.mark_x) / 36.0 + (sky.mark_y - y) / 30.0) * 0.5 / sky.size))
+                    let dim: f32 = if y < sky.mark_y - sky.size * 3.0 && x < sky.mark_x { 0.5 } else { 1.0 }
+                    bt_sky_dot(mut v, screen_x, horizon - y, 1.2, p.bg.mix_srgb(tint, sky.mark_alpha * dim))
+                }
+                let density = bt_sky_density(reveal, y, 1.0)
+                if density == 0.0 { continue }
+                let lat = (column.to_f32() - columns.to_f32() * 2.0) * 0.73 + 1.7
+                let color = if density == 1.0 { crest } else { p.ink }
+                if density >= threshold && !bt_sky_mark(sky, x, y, 7.0) {
+                    let life = bt_sky_life(sky.time, bt_sky_seed(lat, row.to_f32() * 0.73 + 1.7))
+                    let alpha = if density == 1.0 { 0.8f32 } else { 0.55f32 }
+                    if life > 0.0 { bt_sky_dot(mut v, screen_x, horizon - y, 1.2 * life, p.bg.mix_srgb(color, alpha * life)) }
+                }
+                if -y < sky.head { continue }
+                let seed = bt_sky_seed(lat, -(row.to_f32() + 1.0) * 0.73 + 1.7)
+                let reflected = if density == 1.0 { seed >= 0.5 } else { density * 0.4 >= bt_sky_threshold(u, 7u64 - row % 8u64) }
+                if reflected {
+                    let life = bt_sky_life(sky.time, seed)
+                    let alpha = if density == 1.0 { 0.4f32 } else { 0.3f32 }
+                    if life > 0.0 { bt_sky_dot(mut v, screen_x, horizon + y, 1.2 * life, p.bg.mix_srgb(color, alpha * life)) }
+                }
+            }
+        }
+        if opening && sky.time < 0.52 && sky.head.abs() < horizon {
+            let pulse = bt_sky_unit((0.52 - sky.time) / 0.1)
+            for r in 0u64..17u64 {
+                let dy = r.to_f32() - 12.0
+                let alpha = 0.9 * (-dy * dy / 4.84).exp() + if dy < 0.0 { 0.08 } else { 0.0 }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(0.0, horizon - sky.head + dy, w, 1.0),
+                    fill: p.bg.mix_srgb(bt_sky_color(p, sky.time), alpha * pulse),
+                })
             }
         }
     }
@@ -284,14 +722,14 @@ priv fn bt_omp_logo(mut v: ui.View<BtMsg>, pal: ChPalette) {
             }
         }
         v.col("name", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
-            v.text("omp", "omp", ch_text_style(mut v, ch_ink(pal), 38.0, ui.FACE_SEMIBOLD))
-            v.text("version", "Blood 0.0.23", ch_text_style(mut v, ch_tone(pal, 0x919BAD, 0x515D72), 12.0, ui.FACE_REGULAR))
+            v.text("omp", "omp", bt_omp_text(mut v, ch_tone(pal, 0xE8ECF4, 0x3B3B3B), 40.0, ui.FACE_SEMIBOLD))
+            v.text("version", "Blood 0.0.26", bt_omp_text(mut v, ch_tone(pal, 0x8D94A3, 0x6D6D6D), 12.0, ui.FACE_REGULAR))
         }
     }
 }
 
 priv fn bt_omp_card(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout) {
-    bt_omp_card_at(mut v, pal, home, box, 138.0 - std.f32.min(40.0, box.rise))
+    bt_omp_card_at(mut v, pal, home, box, if box.collapsed { 98.0 } else { 138.0 - std.f32.min(40.0, box.rise) })
 }
 
 /// Use the top inset for the meter so context updates never move the caret.
@@ -302,39 +740,56 @@ priv fn bt_omp_meter(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: Bt
         return
     }
     let width = box.width - 56.0
-    let used = width * std.num.min(pct, 100u64).to_f32() / 100.0
+    let target = std.num.min(pct, 100u64).to_f32() / 100.0
+    let used = width * std.f32.min(1.0, std.f32.max(0.0, v.spring("context_used", target, ui.motion.SETTLE)))
     v.row("context", ui.Box { w: .Fill, h: .Fixed { pt: 12.0 }, justify: .Center, pad: ui.Insets { left: 14.0, right: 14.0, top: 1.5, bottom: 0.0 } }) { mut v =>
-        v.row("track", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 1.5 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0x454451, 0xCDCBD6)) }) }) { mut v =>
+        v.row("track", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 0.8 }, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0x383741, 0xCDCBD6)) }) }) { mut v =>
             if used > 0.0 {
-                v.rect("usage", ui.Box { w: .Fixed { pt: used }, h: .Fill, style: v.style(ui.Style { bg: .Some(ch_tone(pal, 0xEC767F, 0xAE394B)) }) })
+                v.rect("usage", ui.Box { w: .Fixed { pt: used }, h: .Fill, style: v.style(ui.Style { bg: .Some(bt_context_ink(pal, home)) }) })
             }
         }
     }
 }
 
-priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout, height: f32) {
-    let fg = ch_ink(pal)
-    let muted = ch_tone(pal, 0xA4A3B2, 0x5F6069)
-    let empty = home.before.is_empty() && home.after.is_empty() && home.lines.len() <= 1
+priv fn bt_omp_empty(home: BtOmp) -> bool {
+    home.before.is_empty() && home.after.is_empty() && home.lines.len() <= 1
+}
+
+priv fn bt_omp_can_submit(home: BtOmp) -> bool {
+    !bt_omp_empty(home) || !home.items.is_empty()
+}
+
+priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, layout: BtOmpLayout, height: f32) {
+    let advance = v.measure_text(bt_omp_model_name(home), bt_omp_font(BT_MODEL_SIZE, ui.FACE_MEDIUM))
+    let box = bt_omp_fit_model(home, layout, advance)
+    let fg = ch_tone(pal, if bt_is_cosmos(pal) { 0xDCD8F0 } else { 0xDDDBEE }, 0x3B3B3B)
+    let muted = ch_tone(pal, if bt_is_cosmos(pal) { 0xA8A4BF } else { 0x9997AA }, 0x676767)
+    let empty = bt_omp_empty(home)
+    let reveal = bt_home_reveal(home.intro_ms)
     let card = v.style(ui.Style {
-        bg: .Some(ch_tone(pal, 0x1E1E26, 0xF4F4F4)),
-        border: .Some(ch_tone(pal, 0x0D0D11, 0xDADADD)), border_w: 0.75, radius: 24.0,
-        shadow_blur: 12.0, shadow_alpha: 0.24, shadow_dy: 4.0, clip_children: true,
+        bg: .Some(ch_tone(pal, if bt_is_cosmos(pal) { 0x14141D } else { 0x1D1D26 }, 0xF4F4F4)),
+        border: .Some(if home.focused { ch_tone(pal, 0x464351, 0x968BBF) } else { ch_tone(pal, 0x0D0D11, 0xDADADD) }),
+        border_w: 0.65, radius: 24.0, transition: if home.intro_ms < BT_INTRO_END_MS { .Snap } else { .Curve(ui.motion.LEAD.enter) },
+        shadow_blur: 11.0 + 15.0 * reveal.glow, shadow_alpha: 0.45, shadow_dy: 5.0, clip_children: true,
     })
-    let inset = ui.Insets { left: 13.0, right: 13.0, top: 0.0, bottom: if height == 88.0 { 10.0 } else { 12.0 } }
+    let inset = ui.Insets { left: BT_CARD_LEFT, right: BT_CARD_RIGHT, top: 0.0, bottom: if height == 88.0 { 10.0 } else { 12.0 } }
     v.col("editor", ui.Box { style: card, w: .Fill, h: .Fixed { pt: height + box.rise }, pad: inset }) { mut v =>
         bt_omp_meter(mut v, pal, home, box)
-        bt_omp_draft_view(mut v, home, box, fg, muted, ch_tone(pal, 0xCDC3F9, 0x635097), empty)
+        bt_omp_draft_view(mut v, home, box, fg, muted, pal, empty)
         v.spacer("room", .Fill, .Fill)
         v.row("controls", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }) { mut v =>
-            let pill = v.style(ui.Style { bg: .Some(ch_tone(pal, 0x25252F, 0xF9F9FB)), border: .Some(ch_tone(pal, 0x41404D, 0xD5D5D8)), border_w: 0.75, radius: 14.0, hover_border: .Some(ch_tone(pal, 0x626177, 0xB2B2BD)), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x363640, 0xDADADD)), clip_children: true })
+            let effort = bt_effort_slot(home, box)
+            let pill = v.style(ui.Style { bg: .Some(ch_tone(pal, if bt_is_cosmos(pal) { 0x171720 } else { 0x202028 }, 0xF9F9FB)), border: .Some(ch_tone(pal, 0x383745, 0xD5D5D8)), border_w: 0.75, radius: 14.0, hover_border: .Some(ch_tone(pal, 0x626177, 0xB2B2BD)), transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x363640, 0xDADADD)), clip_children: true })
             v.row("model", ui.Box { style: pill, w: .Fixed { pt: box.pill }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
                 if !home.streaming { bt_omp_button(mut v, .Content) }
-                v.describe(ch_selection(false), home.model.clone())
-                if home.model.contains("/") { bt_omp_provider_mark(mut v, pal, home.model) }
-                else { bt_omp_icon(mut v, "sparkle", "✧", muted) }
-                let model = if home.label.is_empty() { home.model.clone() } else { home.label.clone() }
-                v.text_box("label", model, .Fill, .Hug, ch_text_style(mut v, fg, 13.0, ui.FACE_MEDIUM))
+                let title = if home.label.is_empty() || home.label == home.model { home.model.clone() } else { "${home.label} · ${home.model}" }
+                v.describe(bt_omp_expansion(home.expanded), "Choose model · $title")
+                let ring = !home.effort.is_empty() && effort == 0.0
+                if ring { bt_effort_chip(mut v, pal, home, 22.0) }
+                if !home.provider.is_empty() { bt_omp_provider_mark(mut v, pal, home.provider) }
+                else if !ring { bt_omp_icon(mut v, "sparkle", "✧", muted) }
+                let model = bt_omp_model_caption(home, box)
+                v.text_box("label", model, .Fill, .Hug, bt_omp_text(mut v, fg, BT_MODEL_SIZE, ui.FACE_MEDIUM))
                 let hot = v.hover_within(v.scope_id())
                 let arrow = v.spring("direction", if home.expanded { -1.0 } else if hot { 1.25 } else { 1.0 }, ui.motion.SWIFT)
                 v.canvas("chevron", ui.Size { w: 11.0, h: 14.0 }, |mut c, _| {
@@ -344,6 +799,7 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                     ui.canvas.Ctx.line(mut c, tip, bt_mark_pt(8.4, 7.0 - 1.55 * arrow), pen)
                 })
             }
+            if effort > 0.0 { bt_effort_chip(mut v, pal, home, effort) }
             let (folder, git) = bt_omp_chips(home, box)
             let chip = v.style(ui.Style { radius: 7.0, transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(ch_tone(pal, 0x363640, 0xDADADD)), clip_children: true })
             v.row("location", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0 }) { mut v =>
@@ -353,7 +809,7 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                         v.describe(ch_selection(false), "Browse files · ${home.path}")
                         bt_omp_icon(mut v, "folder", "▱", muted)
                         let label = bt_omp_chip_caption(home.path, folder)
-                        if !label.is_empty() { v.text_box("dir", label, .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR)) }
+                        if !label.is_empty() { v.text_box("dir", label, .Fill, .Hug, bt_omp_text(mut v, muted, 12.0, ui.FACE_REGULAR)) }
                     }
                 }
                 if git > 0.0 {
@@ -363,29 +819,34 @@ priv fn bt_omp_card_at(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: 
                         bt_omp_icon(mut v, "arrow.triangle.branch", "⑂", muted)
                         let parts = std.text.split(home.branch, " ")
                         let label = bt_omp_chip_caption(parts[0], git)
-                        if !label.is_empty() { v.text_box("branch", label, .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR)) }
+                        if !label.is_empty() { v.text_box("branch", label, .Fill, .Hug, bt_omp_text(mut v, muted, 12.0, ui.FACE_REGULAR)) }
                         if git >= bt_bar_text_w(home.branch) + 32.0 {
                             for part in parts {
-                                if part.starts_with("*") { v.text("modified", part.clone(), ch_text_style(mut v, ch_tone(pal, 0xF4B562, 0x865110), 12.0, ui.FACE_MEDIUM)) }
-                                if part.starts_with("?") { v.text("untracked", part.clone(), ch_text_style(mut v, ch_tone(pal, 0x5ACD9E, 0x166A4D), 12.0, ui.FACE_MEDIUM)) }
+                                if part.starts_with("*") { v.text("modified", part.clone(), bt_omp_text(mut v, ch_tone(pal, 0xF4B562, 0x865110), 12.0, ui.FACE_MEDIUM)) }
+                                if part.starts_with("?") { v.text("untracked", part.clone(), bt_omp_text(mut v, ch_tone(pal, 0x5ACD9E, 0x166A4D), 12.0, ui.FACE_MEDIUM)) }
                             }
                         }
                     }
                 }
             }
-            if !home.cost.is_empty() && box.width - box.pill - folder - git >= 180.0 {
-                v.text_box("cost", home.cost.clone(), .Fixed { pt: 60.0 }, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR))
+            let (rate, cost) = bt_omp_metric_widths(home, box, folder, git)
+            if rate > 0.0 {
+                v.text_box("rate", home.rate.clone(), .Fixed { pt: rate }, .Hug, bt_omp_text(mut v, muted, 12.0, ui.FACE_REGULAR))
+            }
+            if cost > 0.0 {
+                v.text_box("cost", home.cost.clone(), .Fixed { pt: cost }, .Hug, bt_omp_text(mut v, muted, 12.0, ui.FACE_REGULAR))
             }
             if home.streaming {
-                v.spacer("stop_space", .Fixed { pt: 32.0 }, .Fill)
+                v.spacer("stop_space", .Fixed { pt: BT_SEND_SIZE }, .Fill)
             } else {
                 let ready = !empty && home.items.is_empty()
-                let fill = if ready { ch_tone(pal, 0xDBD9EF, 0x373344) } else { ch_tone(pal, 0x34343F, 0xE1E1E2) }
+                let fill = if ready { ch_tone(pal, 0xDBD9EF, 0x373344) } else { ch_tone(pal, 0x30303C, 0xE1E1E2) }
                 let hover = if ready { ch_tone(pal, 0xF5F3FF, 0x534978) } else { ch_tone(pal, 0x454454, 0xD8D8DC) }
                 let button = v.style(ui.Style { bg: .Some(fill), corners: .Circle, transition: .Curve(ui.motion.LEAD.enter), hover_bg: .Some(hover) })
-                v.row("send", ui.Box { style: button, w: .Fixed { pt: 32.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    bt_omp_button(mut v, .Content)
-                    v.describe(ch_selection(false), if home.items.is_empty() { "Send message" } else { "Accept suggestion" })
+                v.row("send", ui.Box { style: button, w: .Fixed { pt: BT_SEND_SIZE }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    let active = bt_omp_can_submit(home)
+                    if active { bt_omp_button(mut v, .Content) }
+                    v.describe(if active { 0u8 } else { ui.DISABLED }, if home.items.is_empty() { "Send message" } else { "Accept suggestion" })
                     bt_omp_icon(mut v, "return", "↵", if ready { ch_tone(pal, 0x08080B, 0xFFFFFF) } else { muted })
                 }
             }
@@ -415,35 +876,55 @@ priv fn bt_omp_menu(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtO
                 bt_omp_icon(mut v, symbol, glyph, muted)
                 bt_omp_button(mut v, .Content)
                 v.describe(ch_selection(i == home.selected), if item.name == "@" { item.summary.clone() } else { item.name.clone() })
-                if item.name != "@" { v.text("name", item.name.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM)) }
-                v.text_box("summary", item.summary.clone(), .Fill, .Hug, ch_text_style(mut v, if item.name == "@" { ink } else { muted }, 13.0, ui.FACE_REGULAR))
-                if box.width > 550.0 && !item.state.is_empty() { v.text("state", item.state.clone(), ch_text_style(mut v, muted, 12.0, ui.FACE_REGULAR)) }
+                if item.name != "@" { v.text("name", item.name.clone(), bt_omp_text(mut v, ink, 13.0, ui.FACE_MEDIUM)) }
+                v.text_box("summary", item.summary.clone(), .Fill, .Hug, bt_omp_text(mut v, if item.name == "@" { ink } else { muted }, 13.0, ui.FACE_REGULAR))
+                if box.width > 550.0 && !item.state.is_empty() { v.text("state", item.state.clone(), bt_omp_text(mut v, muted, 12.0, ui.FACE_REGULAR)) }
             }
         }
     }
 }
 
+// Keep the PTY behind the native surface fully covered, even during
+// streaming and picker transitions. Only the backdrop changes with depth.
+priv fn bt_omp_backdrop(dark: bool, cosmos: bool, light: ui.Color) -> ui.Style {
+    if !dark { return ui.Style { bg: .Some(light), clip_children: true } }
+    let base = ui.Color.from_rgb(if cosmos { 0x07070D } else { 0x07070C }, 1.0)
+    return ui.Style {
+        bg: .Some(base), clip_children: true,
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.from_rgb(if cosmos { 0x090910 } else { 0x101019 }, 1.0), to: base,
+            vertical: true, rim_alpha: 0.0,
+        }),
+    }
+}
+
 priv fn bt_draw_omp(mut v: ui.View<BtMsg>, pal: ChPalette, home: BtOmp, box: BtOmpLayout, w: f32, h: f32) {
-    let back = if pal.is_dark { ui.Color.srgb(17u8, 17u8, 24u8, 1.0) } else { ch_bg(pal, 1.0) }
-    v.stack("omp_home", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(back), clip_children: true }) }) { mut v =>
-        bt_omp_sky(mut v, pal, w, box.top)
-        let gap = std.f32.max(0.0, std.f32.min(68.0, box.top - 68.0))
-        v.col("center", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left, right: box.left, top: std.f32.max(0.0, box.top - 56.0 - gap), bottom: 0.0 } }) { mut v =>
-            if box.top >= 56.0 { bt_omp_logo(mut v, pal) } else { v.spacer("logo_space", .Fill, .Fixed { pt: box.top }) }
+    v.stack("omp_home", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: v.style(bt_omp_backdrop(pal.is_dark, bt_is_cosmos(pal), ch_bg(pal, 1.0))) }) { mut v =>
+        let frame = bt_home_reveal(home.intro_ms)
+        // Reader fades the entire fresh scene together. Leave the terminal
+        // mask opaque and keep the editor mounted throughout the prelude.
+        let scene = v.style(ui.Style { transition: .Snap, opacity: frame.opacity })
+        if frame.opacity > 0.0 {
+            v.stack("effects", ui.Box { w: .Fill, h: .Fill, style: scene }) { mut v =>
+                bt_omp_sky(mut v, pal, w, box.top, home)
+                bt_home_horizon(mut v, pal, w, box.top + 70.0, frame)
+            }
+        }
+        let gap = std.f32.max(0.0, std.f32.min(88.0, box.top - 56.0))
+        v.col("center", ui.Box { w: .Fill, h: .Fill, style: scene, pad: ui.Insets { left: box.left, right: box.left, top: std.f32.max(0.0, box.top - 56.0 - gap), bottom: 0.0 } }) { mut v =>
+            if box.top >= 56.0 { bt_home_lockup(mut v, pal, home, frame) } else { v.spacer("logo_space", .Fill, .Fixed { pt: box.top }) }
             v.spacer("space", .Fill, .Fixed { pt: gap })
             bt_omp_card(mut v, pal, home, box)
             if home.model == "No model connected" && box.count == 0 {
                 v.spacer("warn_gap", .Fill, .Fixed { pt: std.f32.min(80.0, std.f32.max(0.0, (h - box.top - box.rise - 180.0) / 2.0)) })
                 v.row("warning", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(20.0, 0.0), align: .Center }) { mut v =>
                     bt_omp_icon(mut v, "exclamationmark.triangle", "!", ui.Color.srgb(244u8, 170u8, 46u8, 1.0))
-                    v.text_box("hint", "No model selected. Use /login to connect an account or /model to choose a local model.", .Fill, .Hug, ch_text_style(mut v, ch_fg(pal, 0.75), 13.0, ui.FACE_REGULAR))
+                    v.text_box("hint", "No model selected. Use /login to connect an account or /model to choose a local model.", .Fill, .Hug, bt_omp_text(mut v, ch_fg(pal, 0.75), 13.0, ui.FACE_REGULAR))
                 }
             }
         }
-        if !bt_omp_context_label(home).is_empty() {
-            v.col("context", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left + box.width - 55.0, top: box.top - 15.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.text("window", bt_omp_context_label(home), ch_text_style(mut v, ch_tone(pal, 0xA8A5BD, 0x676673), 11.0, ui.FACE_REGULAR))
-            }
+        v.stack("overlay", ui.Box { w: .Fill, h: .Fill, style: scene }) { mut v =>
+            bt_context_overlay(mut v, pal, home, box, w, h)
         }
         if box.count > 0 {
             v.col("choices", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: box.left + 18.0, top: box.top + 42.0 + std.f32.max(0.0, box.rise - 40.0), right: 0.0, bottom: 0.0 } }) { mut v =>

@@ -68,8 +68,8 @@ priv fn Places.launch(p: Places, limit: u64) -> Status needs { Disk } fails { Re
             fail error
         },
     }
-    for _ in 0..200 {
-        std.sys.Clock.sleep(std.time.millis(50))
+    for attempt in 0..210 {
+        std.sys.Clock.sleep(std.time.millis(if attempt < 10 { 3 } else { 50 }))
         if p.status() is .Some(s) { return s.clone() }
     }
     fail Refused { why: "the server did not start; see $log", exit: 1 }
@@ -210,15 +210,25 @@ pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str need
     p.attach(what, dir, proto)?
 }
 
-priv fn Places.attach(p: Places, what: str, dir: str, proto: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+/// A new checkout has an empty, newly created mount point. The
+/// regular attach still verifies its location and checks the mount table.
+pub fn Places.attach_new(p: Places, r: Record) needs { Disk } fails { Refused } {
+    try { let _ = p.attach(r.name, r.path, "", true)? } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot mount ${r.name}: ${kind.message()}" },
+        e => fail e,
+    }
+}
+
+priv fn Places.attach(p: Places, what: str, dir: str, proto: str, fresh: bool = false) -> str needs { Disk } fails { Refused, std.sys.IoError } {
     if !proto.is_empty() && !is_proto(proto) { fail Refused { why: "--proto is nfs, fuse, smb or winfsp, not $proto" } }
     let how: str = if proto.is_empty() { p.chosen_proto()? } else { proto.clone() }
     // NFS where the system can mount it for us, else FUSE where there is one.
     let by_fuse = how == "fuse" || (how.is_empty() && kind_of("/sbin/mount_nfs") is .None && kind_of("/dev/fuse") is .Some(_))
     let snapshot = what.starts_with("snap:")
     if what == ALL && !proto.is_empty() && proto != "nfs" { fail Refused { why: "$ALL is one NFSv4 mount; --proto $proto cannot show it" } }
-    // Says now what is wrong with it, not the server.
-    if what != ALL { let _ = p.export(what)? }
+    // A new lazy mount was validated as its record was written.
+    // The server builds and checks the full tree when redeeming its ticket.
+    if what != ALL && !fresh { let _ = p.export(what)? }
     folder(dir)?
     let _ = p.start()?
     let at = std.sys.Fs.resolve(dir)?
@@ -280,7 +290,7 @@ priv fn Places.mount_within(p: Places, move cmd: std.sys.Command) -> str needs {
         let state = try child.try_wait()
         match state {
             .Ok(.Some(exit)) => { ended = .Some(match exit { .Code { code } => code.to_i32(), .Signal { number } => 128 + number.to_i32(), .Unknown => 255 }) }
-            .Ok(.None) => { std.sys.Clock.sleep(std.time.millis(20)) }
+            .Ok(.None) => { std.sys.Clock.sleep(std.time.millis(3)) }
             .Err(_) => { ended = .Some(255) }
         }
     }

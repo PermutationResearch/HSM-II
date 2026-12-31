@@ -74,3 +74,20 @@ test "Send Selection recognizes an empty omp dock before any terminal text" {
     term.feed_str("legacy prompt")
     assert !bt_agent_prompt(term) && bt_agent_ready(term)
 }
+
+test "Blood Chat opens an agent tab without changing ordinary terminal tabs" {
+    let agent = "/Applications/Blood Chat/bin/blood-agent"
+    assert bt_chat_tab_command(true, agent) == "exec ${desk.quoted(agent)}"
+    assert bt_chat_tab_command(false, agent).is_empty()
+    assert bt_chat_tab_command(true, "").is_empty()
+    assert bt_chat_tab_command(true, "./agent").is_empty()
+}
+
+test "Blood Chat window fallback preserves explicit programs and live keepers" {
+    let agent = "/tmp/Blood Chat/bin/blood-agent"
+    let shell = "exec /bin/sh -lc 'echo hello'"
+    assert bt_chat_tab_command(true, agent, shell, false) == shell
+    assert bt_chat_tab_command(true, agent, "", true).is_empty()
+    assert bt_chat_tab_command(true, agent, "", false) == "exec ${desk.quoted(agent)}"
+    assert bt_chat_tab_command(false, agent, "", false).is_empty()
+}

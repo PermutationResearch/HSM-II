@@ -44,6 +44,15 @@ These answer in words, and with `--json` in full.
 The score is half priority, four tenths how much waits for the issue (full
 marks at ten), and a tenth age (full marks at ninety days).
 
+## Who else writes here
+
+    code-agent run --issue ID  claims, works in a checkout, comments the outcome
+    /flywheel ID               the same start from inside a chat
+    issues                     with `ledger` in a repository's entry: enters,
+                               claims, comments and closes what it works on
+
+All of them call this program, so the same rules hold for them.
+
 ## Looking back
 
     flywheel diff 7d           what became of the issues since a commit, date or age

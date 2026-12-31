@@ -1,0 +1,42 @@
+namespace bterm
+
+test "Look settings preserve prior defaults and existing shortcut choices across a save" {
+    let .Ok(prefs) = try std.json.decode<LookPrefs>(r#"{"editor_keys":["custom"],"wrap_text":true}"#) else { assert false; return }
+    assert prefs.editor_lsp && prefs.git_ff && !prefs.git_prune && prefs.git_commits == 200
+    assert prefs.git_sha && prefs.git_author && prefs.git_date
+    assert !prefs.db_wrap && prefs.notebook_format == "png"
+    assert bt_workspace_look(mut prefs, "git_commits", "123") is .Ok(_)
+    assert bt_workspace_look(mut prefs, "git_commits", "0") is .Err(_)
+    assert bt_workspace_look(mut prefs, "git_commits", "10001") is .Err(_)
+    assert bt_workspace_look(mut prefs, "notebook_format", "retina") is .Ok(_)
+    assert bt_workspace_look(mut prefs, "notebook_format", "other") is .Err(_)
+    assert bt_workspace_look(mut prefs, "db_wrap", "true") is .Ok(_)
+    assert bt_workspace_look(mut prefs, "editor_lsp", "false") is .Ok(_)
+    let .Ok(saved) = try std.json.decode<LookPrefs>(std.json.encode(prefs)) else { assert false; return }
+    assert saved.editor_keys == ["custom"] && saved.wrap_text
+    assert saved.git_commits == 123 && saved.notebook_format == "retina" && saved.db_wrap && !saved.editor_lsp
+}
+
+test "Git history and Binary Ninja controls use real editable keys" {
+    let m = cht_model()
+    bt_settings_visit(mut m, .Git)
+    assert bt_tool_page(.Git)
+    m.tool_prefs.look.git_commits = 80
+    bt_settings_edit(mut m, "git_commits")
+    assert m.settings_value == "80"
+    let .Ok(values) = bt_dsm_read(r#"{"binja":{"python":"test","installDir":"/fixture"}}"#) else { assert false; return }
+    m.tool_prefs.agent = values
+    bt_settings_edit(mut m, "binja.python")
+    assert m.settings_value == "test"
+    assert bt_dsm_value(m.tool_prefs, "binja.installDir") == "/fixture"
+    assert !bt_dsm_key("binja.allow")
+}
+
+test "Cargo builds and tests are independent and both honor the old combined setting" {
+    assert bt_cargo_lens_keys("du,cargo,example") == "du,cargo.build,cargo.test,example"
+    assert bt_lens_disabled("cargo", "cargo test", ["cargo"])
+    assert bt_lens_disabled("cargo", "cargo check", ["cargo"])
+    assert bt_lens_disabled("cargo", "time cargo test --lib", ["cargo.test"])
+    assert !bt_lens_disabled("cargo", "cargo build -p test", ["cargo.test"])
+    assert !bt_lens_disabled("cargo", "cargo test", ["cargo.build"])
+}

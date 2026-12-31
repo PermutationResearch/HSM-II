@@ -69,13 +69,28 @@ test "jump controls share their drawn bounds and keep suggestion clicks separate
     let chat = bt_nav_fixture("")
     bt_omp_page(mut chat, .Some(0u64))
     assert bt_nav_at(chat, 158.0, 280.0) == "latest"
-    assert bt_nav_at(chat, 577.0, 280.0) == "previous"
-    assert bt_nav_at(chat, 607.0, 280.0) == "next"
-    assert bt_nav_at(chat, 669.0, 280.0) == "prompt"
-    assert bt_nav_at(chat, 771.0, 280.0) == "command"
-    assert bt_nav_at(chat, 607.0, 301.0).is_empty()
+    for (x, action) in [(535.0f32, "previous"), (561.0f32, "next"), (587.0f32, "prompt"), (613.0f32, "command")] {
+        assert bt_nav_at(chat, x, 280.0) == action
+        assert bt_nav_at(chat, x, 286.0).is_empty()
+    }
+    assert bt_nav_at(chat, 548.0, 280.0).is_empty()
+    assert bt_nav_at(chat, 680.0, 280.0).is_empty()
+    assert bt_nav_at(chat, 561.0, 301.0).is_empty()
     chat.box.count = 2
-    assert bt_nav_at(chat, 607.0, 280.0).is_empty()
+    assert bt_nav_at(chat, 561.0, 280.0).is_empty()
+}
+
+test "narrow composer jumps retain each action without overlapping Latest or the context meter" {
+    let chat = bt_nav_fixture("")
+    bt_omp_page(mut chat, .Some(0u64))
+    chat.box.width = 320.0
+    assert bt_nav_hint_width(chat.box) == 0.0
+    assert bt_nav_at(chat, 158.0, 280.0) == "latest"
+    assert bt_nav_at(chat, 318.0, 280.0) == "previous"
+    assert bt_nav_at(chat, 344.0, 280.0) == "next"
+    assert bt_nav_at(chat, 370.0, 280.0) == "prompt"
+    assert bt_nav_at(chat, 396.0, 280.0) == "command"
+    assert bt_nav_at(chat, 396.0, 287.0).is_empty()
 }
 
 test "transcript shortcuts preserve ordinary editor navigation" {
@@ -117,4 +132,112 @@ test "reported context usage replaces the window label without estimating tokens
     let home = BtOmp {}
     bt_omp_metadata(mut home, "context_pct\t17% of memory\nomp_context\t128k")
     assert bt_omp_context_label(home) == "17%"
+}
+
+test "Reader fits a partial prompt at the live edge and keeps its full source reachable" {
+    let chat = bt_nav_fixture("")
+    chat.editor.dock = true
+    chat.rows.clear()
+    chat.rows.push(BtOmpRow { role: .User, source: 1, text: "One", lines: ["One", "Two", "Three", "Four", "Five"], height: bt_prompt_height(5u64) })
+    let tool = BtOmpEvent { kind: "tool", title: "Read · demo", id: "read", state: "done" }
+    chat.rows.push(BtOmpRow { role: .Event, source: 2, text: tool.title.clone(), event: .Some(tool), height: 24.0 })
+    for i in 0u64..5u64 { chat.rows.push(BtOmpRow { role: .Reply, source: 3, text: "Line $i", height: 22.0 }) }
+    bt_omp_page(mut chat, .None)
+    let (logo, space) = bt_thread_origin(chat)
+    assert !logo && chat.start == 1 && chat.tail == 1 && space == 122.0
+    let .Some(suffix) = bt_prompt_suffix(chat, space) else { assert false; return }
+    assert suffix.lines.len() == 4 && suffix.text == "Two" && suffix.lines[3] == "Five"
+    assert chat.rows[0].text == "One" && chat.rows[0].lines.len() == 5
+    assert bt_tool_hit(chat, 200.0, space - 1.0, 936.0) is .None
+    assert bt_tool_hit(chat, 200.0, space + 1.0, 936.0) is .Some(hit) && hit.id == "read"
+    let prompt = bt_nav_target(chat, "prompt")
+    assert prompt == .Some(0u64)
+    bt_omp_page(mut chat, prompt)
+    assert chat.start == 0 && chat.end < chat.rows.len()
+    let (_, top) = bt_thread_origin(chat)
+    assert top == 14.0 && bt_prompt_suffix(chat, top) is .None
+    chat.rows.push(BtOmpRow { role: .Reply, source: 3, text: "Streamed", height: 22.0 })
+    bt_omp_page(mut chat, prompt)
+    assert chat.start == 0 && chat.rows[0].text == "One"
+    let follow = bt_nav_target(chat, "latest")
+    bt_omp_page(mut chat, follow)
+    let (_, latest) = bt_thread_origin(chat)
+    assert latest == 100.0 && chat.end == chat.rows.len()
+    assert chat.editor.before == "keep this draft"
+}
+
+test "scroll thumb and seek use row heights, including very tall prompts" {
+    let chat = bt_nav_fixture("")
+    chat.rows.clear()
+    for h in [150.0f32, 30.0f32, 40.0f32, 200.0f32] {
+        chat.rows.push(BtOmpRow { role: .Reply, text: "line", height: h })
+    }
+    bt_omp_page(mut chat, .Some(1u64))
+    let track = bt_nav_track(chat)
+    assert chat.tail == 2 && track.range == 180.0 && track.total == 420.0
+    assert (track.y - 12.0 - track.travel * (150.0 / 180.0)).abs() < 0.001
+    assert bt_track_seek(chat, track.y) == .Some(1u64)
+    assert bt_track_seek(chat, 12.0 + track.travel) is .None
+}
+
+test "right-edge dashes target the exact prompt or resume following the latest answer" {
+    let chat = bt_nav_fixture("")
+    chat.editor.events.push(BtOmpEvent { kind: "user", text: "first" })
+    bt_omp_page(mut chat, .Some(0u64))
+    let track = bt_nav_track(chat)
+    let marks = bt_track_marks(chat, track)
+    assert marks.len() == 2 && marks[1].row == 3
+    assert bt_track_mark_at(chat, 930.0, 13.0, 936.0) == .Some(0u64)
+    let hit = bt_track_mark_at(chat, 930.0, 12.0 + marks[1].y + 3.0, 936.0)
+    assert hit == .Some(3u64)
+    let pane = tt_pane(PaneId { raw: 1 }, 1, "chat", "")
+    bt_nav_go(mut pane, chat, hit)
+    assert bt_nav_resolve(chat, pane.omp_scroll) == .Some(3u64)
+    pane.omp_wheel.precise = 4
+    let y = 12.0 + track.span - 1.0
+    let latest = bt_track_mark_at(chat, 925.0, y + 4.0, 936.0)
+    assert latest == .Some(chat.tail)
+    bt_nav_go(mut pane, chat, latest)
+    assert pane.omp_scroll is .None && pane.omp_wheel.precise == 0
+    chat.rows.push(BtOmpRow { role: .Reply, text: "new output", source: 7, height: 24.0 })
+    bt_omp_page(mut chat, bt_nav_resolve(chat, pane.omp_scroll))
+    assert chat.end == chat.rows.len() && chat.editor.before == "keep this draft"
+    assert bt_track_mark_at(chat, 918.0, y, 936.0) is .None
+    assert bt_track_mark_at(chat, 931.0, y - 22.0, 936.0) is .None
+    chat.box.count = 1
+    assert bt_track_mark_at(chat, 931.0, y, 936.0) is .None
+}
+
+test "nearby dashes resolve to the closest mark and leave room for latest" {
+    let chat = bt_nav_fixture("")
+    chat.editor.events.push(BtOmpEvent { kind: "user", text: "first" })
+    chat.rows.clear()
+    chat.rows.push(BtOmpRow { role: .User, source: 1, text: "one", height: 24.0 })
+    chat.rows.push(BtOmpRow { role: .User, source: 2, text: "two", height: 24.0 })
+    chat.rows.push(BtOmpRow { role: .Reply, source: 3, text: "long", height: 900.0 })
+    chat.rows.push(BtOmpRow { role: .User, source: 4, text: "three", height: 24.0 })
+    bt_omp_page(mut chat, .Some(0u64))
+    assert bt_track_mark_at(chat, 929.0, 14.0, 936.0) == .Some(0u64)
+    assert bt_track_mark_at(chat, 929.0, 17.0, 936.0) == .Some(1u64)
+    assert bt_track_mark_at(chat, 929.0, 239.0, 936.0) == .Some(3u64)
+    assert bt_track_mark_at(chat, 929.0, 251.0, 936.0) == .Some(chat.tail)
+}
+
+test "console dashes follow source events without marking wrapped lines or quoted replies" {
+    let chat = bt_nav_fixture("")
+    chat.style = "console"
+    chat.rows.clear()
+    chat.editor.events = [
+        BtOmpEvent { kind: "user", text: "first prompt wraps here" },
+        BtOmpEvent { kind: "reply", text: "> quoted prompt" },
+        BtOmpEvent { kind: "user", text: "second" },
+        BtOmpEvent { kind: "reply", text: std.text.repeat("answer\n", 25u64) },
+    ]
+    bt_console_rows(mut chat.rows, chat.editor.events, 10u64, BtOmpFolds {})
+    bt_omp_page(mut chat, .Some(0u64))
+    let marks = bt_track_marks(chat, bt_nav_track(chat))
+    assert marks.len() == 2 && marks[0].row == 0
+    assert chat.rows[marks[1].row].source == 3
+    assert bt_nav_target(chat, "next") == .Some(marks[1].row)
+    assert bt_track_mark_at(chat, 930.0, 12.0 + marks[1].y, 936.0) == .Some(marks[1].row)
 }

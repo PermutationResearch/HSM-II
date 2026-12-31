@@ -1,0 +1,75 @@
+/// The project's own issue ledger, kept by `flywheel`, for those who plan there
+/// what comes in here: an issue that is worked on is entered once and claimed,
+/// what came of it is noted, and it is closed when its change was merged.
+/// Off unless a repository has `ledger` set, since the ledger is a file of the
+/// clone. The work itself never waits for it, nor fails with it.
+namespace issues
+
+/// Who is written down for what is done here.
+priv const US: str = "issues"
+
+priv fn Repo.fly(r: Repo, words: [str]) -> str needs { Own } fails { Refused } {
+    let at = std.path.join(r.dir, ".beads")
+    for name in ["issues.jsonl", "config.yaml", "policy.yaml", "gates.jsonl"] {
+        // It is written outside of any cage, so it may not lead elsewhere.
+        let found = try std.sys.Fs.lstat(std.path.join(at, name))
+        if found is .Ok(s) && !(s.kind is .File) || found is .Err(_) && name == "issues.jsonl" { fail Refused { why: "there is no ledger of plain files in $at" } }
+    }
+    let all: Vec<str> = ["env", "BEADS_DIR=$at", program("FLYWHEEL_BIN", "flywheel"), "--actor", US.clone()]
+    for w in words { all.push(w.clone()) }
+    told(all)?
+}
+
+pub fn Repo.address(r: Repo, number: u64) -> str { "https://${if r.forgejo.is_empty() { "github.com" } else { r.forgejo.clone() }}/${r.name}/issues/$number" }
+
+/// The id of the issue in the ledger, or empty.
+priv fn Repo.entry(r: Repo, number: u64) -> str needs { Own } fails { Refused } {
+    let all = std.json.Value.parse(r.fly(["list", "--all", "--json"])?) ?? fail Refused { why: "flywheel gave no list" }
+    let wanted = std.text.lower(r.address(number))
+    for i in parts_of(dig(all, ["issues"])) { if std.text.lower(text_at(i, ["external_ref"])) == wanted { return text_at(i, ["id"]) } }
+    ""
+}
+
+priv fn Repo.grumbles(r: Repo, went: Result<(), Refused>) needs { Own } {
+    if went is .Err(e) { std.sys.Stdio.eprintln("ledger of ${r.name}: ${plain(clip(e.why, 400))}") }
+}
+
+/// The issue is worked on now.
+pub fn Repo.begins(r: Repo, number: u64, title: str, class: str) needs { Own } {
+    if r.ledger { let went = try r.enter(number, title, class); r.grumbles(went) }
+}
+
+/// Something to know about it, if it is in the ledger.
+pub fn Repo.notes(r: Repo, number: u64, text: str) needs { Own } {
+    if r.ledger { let went = try r.on(number, ["comments", "add"], ["--", clip(plain(text), 1_500)]); r.grumbles(went) }
+}
+
+/// It is over at the forge. `why` is empty when nothing came of the change, so
+/// that somebody else may take it.
+pub fn Repo.ends(r: Repo, number: u64, why: str) needs { Own } {
+    if !r.ledger { return }
+    let went = if why.is_empty() { try r.on(number, ["update"], ["--status", "open", "--assignee", ""]) } else { try r.on(number, ["close"], ["--reason", why.clone()]) }
+    r.grumbles(went)
+}
+
+priv fn Repo.enter(r: Repo, number: u64, title: str, class: str) needs { Own } fails { Refused } {
+    let id = r.entry(number)?
+    if id.is_empty() {
+        let kind = if class == "bug" { "bug" } else if class == "documentation" { "docs" } else { "feature" }
+        let name = if title.is_empty() { "${r.name}#$number" } else { clip(one_line(plain(title)), 300) }
+        id = std.text.trim(r.fly(["create", "--title", name, "--type", kind, "--description", "From ${r.address(number)}", "--external-ref", r.address(number), "--silent"])?)
+    }
+    let _ = r.fly(["update", id, "--claim"])?
+}
+
+/// A command about an issue, unless the ledger does not have it.
+priv fn Repo.on(r: Repo, number: u64, before: [str], after: [str]) needs { Own } fails { Refused } {
+    let id = r.entry(number)?
+    if id.is_empty() { return }
+    let words = [w.clone() for w in before]
+    words.push(id)
+    for w in after { words.push(w.clone()) }
+    let _ = r.fly(words)?
+}
+
+priv fn one_line(text: str) -> str { std.text.trim(std.text.replace(std.text.replace(text, "\r", " "), "\n", " ")) }

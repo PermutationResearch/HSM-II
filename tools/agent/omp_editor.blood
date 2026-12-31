@@ -1,13 +1,14 @@
 namespace agent
 
-/// Blood's native editor is an output-only TSP dock. Keystrokes still
+/// The native dock accepts explicit editor events. Ordinary keystrokes still
 /// belong to Line. Drafts never enter the composer status report.
 const OMP_CLOSE_EDITOR: str = "\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}\x1b\\"
 
 @derive(std.Json)
 struct OmpDock {
-    text: str, cursor: u64, ghost: str, chat: bool,
-    busy: bool = false, bar: str = "", events: Vec<OmpEventBlock> = [], event_base: u64 = 0, root: str = "",
+    text: str, cursor: u64, ghost: str, chat: bool, voice: str = "",
+    sendable: bool = false, busy: bool = false, bar: str = "", events: Vec<OmpEventBlock> = [], event_base: u64 = 0, root: str = "",
+    row_starts: Vec<u64> = [], selection_from: u64 = 0, selection_to: u64 = 0, selection_text: str = "",
     choices: Vec<str>, selected: u64, hints: Vec<str>
 }
 
@@ -25,11 +26,22 @@ fn omp_editor_props(line: Line, r: Rows, ghost: str) -> OmpDock {
         }
         lines.push(text)
     }
-    OmpDock { text: std.text.join(lines, "\n"), cursor, ghost: first_columns(ghost, 120u64), chat: line.conversation, choices: [], selected: 0, hints: [] }
+    let span = line.draft_span() ?? (0u64, 0u64)
+    OmpDock { row_starts: r.starts.clone(), selection_from: span.0, selection_to: span.1, selection_text: line.text[span.0..span.1].clone(), text: std.text.join(lines, "\n"), cursor, ghost: first_columns(ghost, 120u64), chat: line.conversation, choices: [], selected: 0, hints: [] }
 }
 
-fn omp_editor_frame(dock: OmpDock, seq: u64) -> str {
+/// Copy Draft needs the unwrapped, unclipped source. Keep it local to the
+/// editor frame, and avoid duplicating ordinary drafts in the wire payload.
+fn omp_editor_json(dock: OmpDock, source_text: str) -> str {
     let props = std.json.encode(dock)
+    if source_text.is_empty() || source_text == dock.text { return props }
+    let head = props[0..props.len() - 1].clone()
+    let raw = std.json.encode(source_text)
+    "$head,\"source_text\":$raw}"
+}
+
+fn omp_editor_frame(dock: OmpDock, seq: u64, source_text: str = "") -> str {
+    let props = omp_editor_json(dock, source_text)
     let open = if seq == 1 { "\x1b_tsp;o;{\"id\":\"omp.editor\",\"mode\":\"inline\",\"listen\":false}\x1b\\" } else { "" }
     let ops = if seq == 1 {
         "[[\"add\",\"dock\",\"omp.editor\",null,{\"id\":\"dock\",\"k\":\"col\",\"c\":[{\"id\":\"input\",\"k\":\"editor\",\"p\":$props}]}],[\"focus\",\"input\"]]"
@@ -52,11 +64,16 @@ fn omp_editor_frame(dock: OmpDock, seq: u64) -> str {
     wire
 }
 
+fn omp_dock_available() -> bool needs { Addons, std.sys.Stdio, std.sys.Env } {
+    Addons.noted("program_status") != "off" && std.sys.Stdio.is_tty(2) && std.sys.Env.var("BTERM_OMP_TSP") == .Some("1") && std.sys.Env.var("TERN_TSP") != .Some("0")
+}
+
 /// A turn owns the same dock as the edit that started it. In particular
 /// there is no close between a submit, a tool call and the next prompt.
 fn Line.show_dock(mut l: Line, props: OmpDock) needs { Addons, std.sys.Stdio } fails { std.sys.IoError } {
     let next = props.clone()
-    if l.events.is_empty() { Addons.note("omp_usage", "") }
+    if l.events.is_empty() { omp_reset_context() }
+    next.sendable = l.text.is_empty() && l.secret.is_empty() && l.offered.is_empty() && !l.normal
     next.bar = omp_dock_bar()
     if next.chat {
         next.event_base = if l.dock_seq == 0 { 0u64 } else { l.event_base }
@@ -64,7 +81,7 @@ fn Line.show_dock(mut l: Line, props: OmpDock) needs { Addons, std.sys.Stdio } f
         l.event_base = l.events.len()
     }
     l.dock_seq += 1
-    std.sys.Stdio.write_out(omp_editor_frame(next, l.dock_seq))?
+    std.sys.Stdio.write_out(omp_editor_frame(next, l.dock_seq, l.text))?
 }
 
 fn Line.close_dock(mut l: Line) needs { std.sys.Stdio } {
@@ -80,8 +97,12 @@ fn omp_committed(events: Vec<OmpEventBlock>, base: u64) -> u64 {
     i
 }
 
-fn View.publish_events(mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
-    if v.dock_seq == 0 { return }
+fn View.publish_events(mut v: View, start_turn: bool = false) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if v.dock_seq == 0 {
+        if !start_turn { return }
+        // The first frame creates the editor, so it needs the whole transcript.
+        v.event_base = 0
+    }
     let props = OmpDock {
         text: "", cursor: 0, ghost: "", chat: true, busy: true,
         bar: omp_dock_bar(), event_base: v.event_base, root: v.root.clone(),
@@ -98,7 +119,7 @@ fn View.publish_events(mut v: View) needs { Machine, std.sys.Stdio } fails { Fai
 /// reports across turns would count the same history repeatedly.
 fn omp_usage_label(used: u64, room: u64) -> str {
     if used == 0 || room == 0 { return "" }
-    let pct = std.num.min(100.0, used.to_f64() * 100.0 / room.to_f64()).to_u64()
+    let pct = std.num.min(100.0, used.to_f64() * 100.0 / room.to_f64() + 0.5).to_u64()
     "\ncontext_pct\t$pct%"
 }
 
@@ -107,5 +128,6 @@ priv fn omp_dock_bar() -> str needs { Addons } {
     let count = std.num.parse_u64(Addons.noted("omp_usage")) ?? 0u64
     let window = std.num.parse_u64(Addons.noted("omp_window")) ?? 0u64
     bar.push(omp_usage_label(count, window))
+    bar.push(omp_context_detail(count, window))
     bar
 }

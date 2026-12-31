@@ -25,6 +25,18 @@ The theme adds **Copy page (MD)** and **Open .md** in the nav bar: one click cop
 
 **Edit canonical markdown under `docs/` in the repo**; then run `npm run sync` or any dev/build to refresh generated files.
 
+## Local Blood Web snapshots
+
+After sync, select individual exports for the local knowledge reader. Use the [port helper](../tools/knowledge/README.md).
+
+```sh
+BLOOD_WEB_BIN="$HOME/.local/bin/blood-web" npm run knowledge -- --doc /guide/operator-handbook
+```
+
+The helper uses the existing route map. It starts a loopback-only snapshot
+with a random URL. Anyone with that URL on the machine can read the selected
+pages. Review the Markdown before sharing it locally. Use Ctrl+C to stop it.
+
 ## Build for production
 
 ```bash

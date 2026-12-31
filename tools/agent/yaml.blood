@@ -203,7 +203,7 @@ pub fn Shop.tool_servers(s: Shop, key: str) -> Vec<(str, std.json.Value)> needs 
     let layers: Vec<(Vec<str>, str)> = []
     layers.push((files_in(knows_of(s.root).home, stem), ""))
     // `lsp.projectConfig` off: nothing of the project says which server runs.
-    let theirs = key != "lsp" || knob_on("", "lsp", "projectConfig", true)
+    let theirs = !isolated_project() && (key != "lsp" || knob_on("", "lsp", "projectConfig", true))
     let all = packs(if theirs { s.root.clone() } else { "" })
     let i = all.len()
     while i > 0 {

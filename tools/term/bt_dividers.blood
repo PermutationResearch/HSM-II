@@ -122,11 +122,14 @@ priv fn bt_block_row(p: BtPaneEntry, row: u64) -> Option<u64> {
 }
 
 /// The block under the pointer is the one whose badges show.
-priv fn bt_block_point(mut app: BtApp, wi: u64, x: f32, y: f32) {
-    if !app.wins[wi].model.cfg.command_blocks { return }
+priv fn bt_block_point(mut app: BtApp, wi: u64, x: f32, y: f32, now: u64) {
     let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
     let res: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bounds, bt_gap(app.wins[wi].model.cfg))
     let hit: Option<LyPaneRect> = bt_hit_pane(res.panes.view_of(), x, y)
+    let blocked = app.wins[wi].pane_drag_active || app.wins[wi].moving is .Some(_)
+        || bt_hit_divider(res.dividers.view_of(), x, y) is .Some(_)
+    bt_grip_point(mut app.wins[wi].model, if blocked { .None } else { hit }, x, y, now)
+    if !app.wins[wi].model.cfg.command_blocks { return }
     for pi in 0u64..app.wins[wi].model.panes.len() {
         let pointed: Option<u64> = .None
         if hit is .Some(at) && at.pane == app.wins[wi].model.panes[pi].id {
@@ -203,8 +206,8 @@ priv fn bt_badge_style(pal: ChPalette, color: ui.Color) -> ui.Style {
 }
 
 /// Borrow the snapshot and the drag state as separate fields of this pane.
-priv fn bt_tsp_press(mut state: ui.terminal.PaneState, line: u64, col: u64) -> Option<Vec<str>> {
-    state.term.sink.tsp_place(state.snap, line, col)
+priv fn bt_tsp_press(mut state: ui.terminal.PaneState, line: u64, col: u64, now: u64) -> Option<Vec<str>> {
+    state.term.sink.tsp_point(state.snap, line, col, now)
 }
 
 /// A press on a block's badge copies: `⧉` its command, the end and time its
@@ -221,7 +224,7 @@ priv fn bt_block_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f
     if x >= left && cw > 0.0 {
         let line = ((y - top) / ch).to_u64()
         let col = ((x - left) / cw).to_u64()
-        if bt_tsp_press(mut app.wins[wi].model.panes[pi].state, line, col) is .Some(events) {
+        if bt_tsp_press(mut app.wins[wi].model.panes[pi].state, line, col, now_ns) is .Some(events) {
             let bytes = ""
             for event in events { bytes.push(bt_tsp_wire(BtTspReply { kind: "e", body: event.clone() })) }
             if bytes.is_empty() { return true }
@@ -270,8 +273,8 @@ priv fn bt_block_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f
                 return true
             }
             let text: str = if x >= status { bt_output_text(mut app.wins[wi].model.panes[pi].state.term, c) } else { bt_command_text(mut app.wins[wi].model.panes[pi].state.term, c) }
-            let _ = app.wins[wi].sh.clipboard_write(text)
-            bt_set_toast(mut app, win_id, if x >= status { "Output copied" } else { "Command copied" }, now_ns)
+            let copied = bt_clip_write(mut app, wi, text)
+            bt_set_toast(mut app, win_id, if !copied { "Couldn’t copy to clipboard" } else if x >= status { "Output copied" } else { "Command copied" }, now_ns)
             return true
         }
     }

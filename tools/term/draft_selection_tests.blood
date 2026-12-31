@@ -1,0 +1,15 @@
+namespace bterm
+
+test "draft clipboard joins soft wraps and preserves empty lines" {
+    let data = std.json.Value.parse("{\"row_starts\":[0,3,7,8]}") ?? std.json.Value.Null
+    assert bt_draft_source("cat\ndog\n\nend", data) == "catdog\n\nend"
+    assert bt_draft_source("cat\ndog", data) == "cat\ndog"
+}
+
+test "draft highlights span wrapped UTF-8 without splitting characters" {
+    let home = BtOmp { model: "", lines: ["xé", "fox"], row_starts: [0,3], selection_from: 1, selection_to: 5 }
+    assert bt_draft_highlight(home, 0) == .Some((1u64,3u64))
+    assert bt_draft_highlight(home, 1) == .Some((0u64,2u64))
+    home.selection_from = 2
+    assert bt_draft_highlight(home, 0) is .None
+}

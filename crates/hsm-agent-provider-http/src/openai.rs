@@ -21,6 +21,7 @@ use crate::generic::{
 #[derive(Clone)]
 pub struct OpenAiCompatibleConfig {
     pub base_url: String,
+    pub project_prefix: Option<crate::ProjectPrefix>,
     pub api_key: Option<String>,
     pub model: String,
     pub request_timeout: Duration,
@@ -38,6 +39,7 @@ impl OpenAiCompatibleConfig {
     ) -> Self {
         Self {
             base_url: base_url.into(),
+            project_prefix: None,
             api_key: None,
             model: model.into(),
             request_timeout,
@@ -82,12 +84,13 @@ impl std::fmt::Debug for OpenAiCompatibleConfig {
 
 #[derive(Clone)]
 struct OpenAiCodec {
+    prefix: Option<(crate::ProjectPrefix, String)>,
     model: String,
 }
 
 impl HttpCodec for OpenAiCodec {
     fn encode(&self, attempt: &ProviderAttempt) -> Result<Vec<u8>, String> {
-        serde_json::to_vec(&json!({
+        let mut body = json!({
             "model": self.model,
             "messages": attempt.messages.iter().map(openai_message).collect::<Vec<_>>(),
             "tools": attempt.tools.iter().map(|tool| json!({
@@ -100,8 +103,11 @@ impl HttpCodec for OpenAiCodec {
             })).collect::<Vec<_>>(),
             "stream": true,
             "stream_options": { "include_usage": true },
-        }))
-        .map_err(|error| error.to_string())
+        });
+        if let Some((prefix, endpoint)) = &self.prefix {
+            prefix.apply(&mut body, "messages", endpoint)?;
+        }
+        serde_json::to_vec(&body).map_err(|error| error.to_string())
     }
 
     fn decode(&self, response: &[u8]) -> Result<ChatResponse, String> {
@@ -303,6 +309,9 @@ impl OpenAiCompatibleModel {
         Ok(Self(GenericHttpModel::new(
             transport,
             OpenAiCodec {
+                prefix: config
+                    .project_prefix
+                    .map(|prefix| (prefix, config.base_url)),
                 model: config.model,
             },
         )?))
@@ -316,6 +325,9 @@ impl OpenAiCompatibleModel {
         Ok(Self(GenericHttpModel::with_journal(
             transport,
             OpenAiCodec {
+                prefix: config
+                    .project_prefix
+                    .map(|prefix| (prefix, config.base_url)),
                 model: config.model,
             },
             journal,
@@ -343,6 +355,7 @@ mod tests {
 
     fn codec() -> OpenAiCodec {
         OpenAiCodec {
+            prefix: None,
             model: "local-test".into(),
         }
     }

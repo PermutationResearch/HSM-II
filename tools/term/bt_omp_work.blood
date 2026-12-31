@@ -15,8 +15,12 @@ priv fn bt_work_span(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, start: u6
         end += 1
     }
     if end == events.len() || events[end].kind != "reply" || events[end].state != "done" || events[end].text.trim().is_empty() { return start }
+    if bt_tool_separator(events, end) { return start }
+    // A single file action already has a disclosure and a clock. Keep an
+    // actual group when the user wants finished work folded automatically.
+    if end == start + 1 && !folds.fold_finished && bt_file_action(events[start].title) { return start }
     let id = if events[start].id.is_empty() { "work-row:$start" } else { "work:${events[start].id}" }
-    let open = bt_fold_open(folds, id, selected)
+    let open = bt_fold_open(folds, id, selected || !folds.fold_finished)
     let label = "Worked"
     if ms > 0 && ms < 1000 {
         let tenths = std.num.max(1u64, (ms + 50) / 100)
@@ -24,7 +28,9 @@ priv fn bt_work_span(mut rows: Vec<BtOmpRow>, events: Vec<BtOmpEvent>, start: u6
     } else if ms >= 1000 { label = "Worked for ${bt_tool_clock(ms)}" }
     let header = BtOmpEvent { kind: "work", id: id.clone(), state: "done" }
     rows.push(BtOmpRow { role: .Event, source: start + 1, text: label, height: 24.0, event: .Some(header), open })
-    let expanded = BtOmpFolds { all: true, choices: folds.choices.clone() }
+    // Showing the group by default must not expand every tool. Only an
+    // explicit group expansion or Ctrl+O should reveal every preview.
+    let expanded = BtOmpFolds { mcp_files: folds.mcp_files, shell_pitch: folds.shell_pitch, disclosure: folds.disclosure.clone(), all: bt_fold_open(folds, id, false), choices: folds.choices.clone() }
     for i in start..end {
         let first = rows.len()
         if open { bt_tool_block(mut rows, events[i], cols, expanded) }
@@ -60,7 +66,6 @@ priv fn bt_work_row(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRo
     let muted = ch_tone(pal, 0xABABB9, 0x626262)
     let style = v.style(ui.Style {
         clip_children: true, radius: 6.0, hover_bg: .Some(ch_tone(pal, 0x24242F, 0xE9E8EF)),
-        transition: .Curve(ui.motion.LEAD.enter),
     })
     v.row_ix(at, ui.Box { style, w: .Fill, h: .Fixed { pt: row.height }, align: .Center, gap: 6.0 }) { mut v =>
         bt_omp_button(mut v, .Fold)
@@ -69,15 +74,15 @@ priv fn bt_work_row(mut v: ui.View<BtMsg>, pal: ChPalette, at: u64, row: BtOmpRo
         if row.compact {
             let (symbol, glyph) = bt_tool_symbol(row.text)
             bt_omp_icon(mut v, symbol, glyph, ink)
-            v.text("tool", row.text.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_REGULAR))
+            v.text("tool", row.text.clone(), bt_omp_text(mut v, ink, 13.0, ui.FACE_REGULAR))
             if !detail.text.is_empty() {
-                v.text_box("command", detail.text.clone(), .Fill, .Hug, ch_text_style(mut v, muted, 12.0, ui.FACE_MONO))
+                v.text_box("command", detail.text.clone(), .Fill, .Hug, bt_omp_text(mut v, muted, 12.0, ui.FACE_MONO))
             }
             v.describe(ch_selection(false), "${row.text} ${detail.text} · Show work")
         } else {
             let state = if row.open { "Expanded" } else { "Collapsed" }
-            v.describe(ch_selection(row.open), "${row.text} · $state · Control O to toggle all")
-            v.text("work", row.text.clone(), ch_text_style(mut v, ink, 13.0, ui.FACE_MEDIUM))
+            v.describe(bt_omp_expansion(row.open), "${row.text} · $state · Control O to toggle all")
+            v.text("work", row.text.clone(), bt_omp_text(mut v, ink, 13.0, ui.FACE_MEDIUM))
             bt_event_disclosure(mut v, pal, row.open, hot, muted)
         }
     }

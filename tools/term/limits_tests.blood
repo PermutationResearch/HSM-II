@@ -1,0 +1,178 @@
+namespace bterm
+
+test "tab sliders select the clicked tab and preserve independent launch budgets" {
+    let m = cht_model()
+    let menu = bt_tab_options(m, 0, true)
+    assert menu.contains("vCPU\t✓  Off") && menu.contains("RAM\t✓  Off")
+    assert bt_change_budget(mut m.ws.tabs[0], "vCPU\t4")
+    assert bt_change_budget(mut m.ws.tabs[0], "RAM\t8 GiB")
+    assert !bt_change_budget(mut m.ws.tabs[0], "RAM\t2048 GiB")
+    assert !bt_change_budget(mut m.ws.tabs[0], "Color\tBlue")
+    let saved = bt_save_tab(m, 0)
+    let .Ok(back) = try std.json.decode<BtSavedTab>(std.json.encode(saved)) else { assert false; return }
+    let n = cht_model()
+    let idx = n.ws.tabs.len()
+    let _ = bt_restore_tab(mut n.ws, back)
+    let restored = bt_tab_options(n, idx, false)
+    assert restored.contains("vCPU\t✓  4") && restored.contains("RAM\t✓  8 GiB")
+    assert bt_change_budget(mut n.ws.tabs[idx], "vCPU\tOff")
+    assert n.ws.tabs[idx].cpu_budget == 0 && n.ws.tabs[idx].ram_budget == 8
+    assert n.ws.tabs[0].cpu_budget == 0 && n.ws.tabs[0].ram_budget == 0
+}
+
+test "new shells inherit their own tab budgets while reattaches and other tabs remain untouched" {
+    let (ws, a, b, c) = st_three()
+    ws.tabs[0].cpu_budget = 2
+    ws.tabs[0].ram_budget = 4
+    assert ly_break_pane(mut ws)
+    let vars: Vec<(str, str)> = []
+    provide { DmtShellEnv(vars.clone()) } {
+        let direct = bt_launch_budgets(ws, a, [])
+        assert dmt_list_var(direct, "CARGO_BUILD_JOBS") == .Some("2")
+        assert dmt_list_var(direct, "GOMEMLIMIT") == .Some("4GiB")
+        assert dmt_list_var(direct, "NODE_OPTIONS") == .Some("--max-old-space-size=4096")
+        let fresh = bt_launch_budgets(ws, b, ["keep", "run", "fixture", "--"])
+        for key in ["VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"] {
+            assert dmt_list_var(direct, key) == .Some("2")
+            assert dmt_list_var(fresh, key) == .Some("2")
+        }
+        assert dmt_list_var(fresh, "GOMAXPROCS") == .Some("2")
+        assert bt_launch_budgets(ws, b, ["keep", "run", "fixture"]).is_empty()
+        assert bt_launch_budgets(ws, c, []).is_empty()
+        assert bt_launch_budgets(ws, PaneId { raw: 0 }, []).is_empty()
+    }
+}
+
+test "launch budget defaults preserve inherited environment including empty overrides" {
+    let (ws, pane) = ly_workspace_new()
+    ws.tabs[0].cpu_budget = 4
+    ws.tabs[0].ram_budget = 2
+    let vars: Vec<(str, str)> = [("NODE_OPTIONS", ""), ("GOMAXPROCS", "1"), ("VECLIB_MAXIMUM_THREADS", "1"), ("OPENBLAS_NUM_THREADS", "")]
+    provide { DmtShellEnv(vars.clone()) } {
+        let env = bt_launch_budgets(ws, pane, [])
+        assert dmt_list_var(env, "NODE_OPTIONS") is .None && dmt_list_var(env, "GOMAXPROCS") is .None
+        assert dmt_list_var(env, "VECLIB_MAXIMUM_THREADS") is .None
+        assert dmt_list_var(env, "OPENBLAS_NUM_THREADS") is .None
+        assert dmt_list_var(env, "RAYON_NUM_THREADS") == .Some("4")
+        assert dmt_list_var(env, "GOMEMLIMIT") == .Some("2GiB")
+    }
+}
+
+test "older and malformed session budgets default to Off" {
+    let (ws, _) = ly_workspace_new()
+    let .Ok(older) = try std.json.decode<BtSavedTab>("{}") else { assert false; return }
+    let _ = bt_restore_tab(mut ws, older)
+    assert ws.tabs[1].cpu_budget == 0 && ws.tabs[1].ram_budget == 0
+    let _ = bt_restore_tab(mut ws, BtSavedTab { cpu_budget: 99, ram_budget: 999 })
+    assert ws.tabs[2].cpu_budget == 0 && ws.tabs[2].ram_budget == 0
+}
+
+test "a Linux hard scope needs explicit RAM failure consent and preserves earlier choices on refusal" {
+    let (ws, _) = ly_workspace_new()
+    assert bt_update_limits(mut ws.tabs[0], ["tools", "1", "2"], false) is .Ok(_)
+    assert bt_update_limits(mut ws.tabs[0], ["scope", "4", "8"], true) is .Err(why) && why.contains("--allow-oom-kill")
+    assert bt_update_limits(mut ws.tabs[0], ["scope", "4", "8", "--allow-oom-kill"], false) is .Err(_)
+    assert bt_update_limits(mut ws.tabs[0], ["scope", "1", "0", "--allow-oom-kill"], true) is .Err(_)
+    assert bt_update_limits(mut ws.tabs[0], ["scope", "0", "0"], true) is .Err(_)
+    assert !ws.tabs[0].scope_budget && ws.tabs[0].cpu_budget == 1 && ws.tabs[0].ram_budget == 2
+    assert bt_update_limits(mut ws.tabs[0], ["scope", "4", "8", "--allow-oom-kill"], true) is .Ok(s) && s.contains("terminate")
+    assert ws.tabs[0].scope_budget && ws.tabs[0].cpu_budget == 4 && ws.tabs[0].ram_budget == 8
+    assert bt_update_limits(mut ws.tabs[0], ["off"], false) is .Ok(_)
+    assert !ws.tabs[0].scope_budget && ws.tabs[0].cpu_budget == 0 && ws.tabs[0].ram_budget == 0
+}
+
+test "scope wraps only a new process behind the keeper and retains the shell sentinel" {
+    let fresh = bt_scope_prefix(["keep", "run", "new", "--"], 2, 4, true)
+    assert fresh[0] == "keep" && fresh[3] == "--" && fresh[4] == "/usr/bin/systemd-run"
+    assert fresh.contains("--scope") && fresh.contains("--user") && fresh.contains("--collect")
+    assert fresh.contains("--property=CPUQuota=200%")
+    assert fresh.contains("--property=MemoryHigh=3758096384")
+    assert fresh.contains("--property=MemoryMax=4294967296")
+    assert fresh[fresh.len() - 1] == "--" && fresh.contains(BT_SCOPE_GUARD)
+    let kept = bt_scope_prefix(["keep", "run", "existing"], 2, 4, true)
+    assert kept.len() == 3 && kept[2] == "existing"
+    let direct = bt_scope_prefix([], 1, 0, true)
+    assert direct[0] == "/usr/bin/systemd-run" && direct.contains("--property=CPUQuota=100%")
+    for arg in direct { assert !arg.starts_with("--property=Memory") }
+    let unavailable = bt_scope_prefix([], 2, 4, false)
+    assert unavailable[0] == "/bin/sh" && unavailable[2].contains("exit 125")
+    assert !unavailable.contains("/usr/bin/systemd-run")
+}
+
+test "restored scope stays distinct from tool hints and skips all attached keepers" {
+    let m = cht_model()
+    assert bt_update_limits(mut m.ws.tabs[0], ["scope", "2", "0"], true) is .Ok(_)
+    let saved = bt_save_tab(m, 0)
+    let .Ok(back) = try std.json.decode<BtSavedTab>(std.json.encode(saved)) else { assert false; return }
+    let n = cht_model()
+    let leaves = bt_restore_tab(mut n.ws, back)
+    let idx = n.ws.active
+    assert n.ws.tabs[idx].scope_budget && n.ws.tabs[idx].cpu_budget == 2
+    provide { DmtShellEnv([]) } {
+        assert bt_launch_budgets(n.ws, leaves[0].pane, []).is_empty()
+    }
+    let menu = bt_tab_options(n, idx, false)
+    assert menu.contains("Turn off scope limits") && !menu.contains("vCPU\t✓  2")
+    assert !bt_change_budget(mut n.ws.tabs[idx], "RAM\t4 GiB")
+    assert bt_change_budget(mut n.ws.tabs[idx], "Turn off scope limits")
+    assert !n.ws.tabs[idx].scope_budget && n.ws.tabs[idx].cpu_budget == 0
+}
+
+test "invalid persisted scope values fail closed rather than dropping a bound" {
+    let (ws, _) = ly_workspace_new()
+    let _ = bt_restore_tab(mut ws, BtSavedTab { cpu_budget: 2, ram_budget: 999, scope_budget: true })
+    let tab = ws.tabs[ws.active]
+    assert tab.scope_budget && tab.cpu_budget == 0 && tab.ram_budget == 0
+    let prefix = bt_scope_prefix([], tab.cpu_budget, tab.ram_budget, true)
+    assert prefix[2].contains("exit 125")
+}
+
+test "live limits require macOS and fresh consent for RAM, never restore as live" {
+    let m = cht_model()
+    assert bt_update_limits(mut m.ws.tabs[0], ["live", "1", "0"], false) is .Err(_)
+    assert bt_update_limits(mut m.ws.tabs[0], ["live", "1", "0"], false, true) is .Ok(_)
+    assert bt_tab_options(m, 0, false).contains(BT_LIVE_OFF)
+    assert bt_update_limits(mut m.ws.tabs[0], ["live", "2", "1"], false, true) is .Err(why) && why.contains("--allow-oom-kill")
+    assert m.ws.tabs[0].cpu_budget == 1 && m.ws.tabs[0].ram_budget == 0
+    assert bt_update_limits(mut m.ws.tabs[0], ["live", "2", "1", "--allow-oom-kill"], false, true) is .Ok(_)
+    let back = bt_save_tab(m, 0)
+    let _ = bt_restore_tab(mut m.ws, back)
+    assert !m.ws.tabs[1].live_budget && m.ws.tabs[1].ram_budget == 1
+    assert bt_tab_options(m, 1, false).contains(BT_LIVE_ON)
+    assert bt_update_limits(mut m.ws.tabs[0], ["off"], false, true) is .Ok(_)
+    assert !m.ws.tabs[0].live_budget && m.ws.tabs[0].cpu_budget == 0
+}
+
+test "only attached local Keep roots join a macOS live tab" {
+    let m = cht_model()
+    let id = m.ws.tabs[0].focused
+    let p = cht_pane(id)
+    p.kept = "local"
+    m.panes.push(p)
+    m.ws.tabs[0].cpu_budget = 1
+    let rows: Vec<BtProgram> = [BtProgram { name: "local", cwd: "", pid: 101, attached: true }]
+    assert bt_host_row(m, m.ws.tabs[0], rows.view_of()) == .Some("1 0 101\n")
+    rows[0].attached = false
+    assert bt_host_row(m, m.ws.tabs[0], rows.view_of()) is .None
+    rows[0].attached = true
+    m.panes[0].is_remote = true
+    assert bt_host_row(m, m.ws.tabs[0], rows.view_of()) is .None
+}
+
+test "an incomplete sibling cannot re-arm a stopped live RAM budget" {
+    let m = cht_model()
+    let old = m.ws.tabs[0].clone()
+    old.live_budget = true
+    old.ram_budget = 1
+    let changed = old.clone()
+    changed.live_budget = false
+    assert !bt_live_rollback(old, changed)
+    changed.live_budget = true
+    changed.ram_budget = 0
+    changed.cpu_budget = 1
+    assert !bt_live_rollback(old, changed)
+    assert bt_live_rollback(changed, old)
+    assert bt_live_ended("Live limits inactive. Cannot verify Keep process tree.")
+    assert bt_live_ended("The resource supervisor stopped. Live limits are no longer enforced.")
+    assert !bt_live_ended("The previous resource supervisor stopped. Checking the replacement.")
+}

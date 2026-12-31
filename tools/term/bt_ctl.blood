@@ -8,17 +8,25 @@ priv const BT_EV_DROP: u32 = 0x4004u32
 priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
 
   bterm ctl [--control SOCKET] --file SCENARIO   run a trusted script one command at a time
-  bterm ctl ls [--json]                          windows, tabs and panes
+  bterm ctl ls [--json [--lines N]]              windows, tabs and panes, with the last N lines of each
   bterm ctl copy-link                            copy and print the active chat link
   bterm ctl agents                               panes that say how they are doing
   bterm ctl peek [next|previous]                cycle waiting panes over this tab
   bterm ctl answer [PANE] TEXT                   type TEXT and Enter into the pane that needs you
   bterm ctl tsp PANE listen on|off | tsp PANE action ID ACT
-  bterm ctl tsp PANE edit ID FROM TO TEXT       replace a UTF-16 range in a negotiated editor
+  bterm ctl actions | canvases                  list built-in actions or open canvas files
+  bterm ctl lua SESSION CODE                      run stateful window Luau (return help())
+  bterm ctl canvas read|edit|history|shot JSON     address a board by file
+  bterm ctl tsp PANE state|undo|redo|focus ID     inspect or operate a live editor
+  bterm ctl tsp PANE send ID TEXT                 submit to a ready composer
+  bterm ctl tsp PANE select ID FROM TO            select UTF-16 range
+  bterm ctl tsp PANE select-item|activate ID ITEM
+  bterm ctl tsp PANE edit ID FROM TO TEXT       replace a UTF-16 range in an editor or OMP input draft
   bterm ctl type PANE TEXT [--enter]             type into a pane
   bterm ctl text [PANE] | view [PANE]            all the pane holds, or what it shows
   bterm ctl update [from FOLDER|off] | [notes|apply|back]  new commits of your own checkout
   bterm ctl omp [install|check|stop|status]  manage the stable omp in terminal shells
+  bterm ctl motion-at MS | off                    set the headless animation clock before a shot
   bterm ctl picture FILE.png                       the window as drawn, not the screen
   bterm ctl widgets                                the widget bar, and where each is
   bterm ctl notified                              what was handed to the system's notifications
@@ -51,7 +59,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl quick keep                           keep its current tab in a regular window
   bterm ctl open FILE[:LINE] [--down|--tab] [--wait]   in your editor
   bterm ctl new-block [-- PROGRAM ARGS]          a pane where there is most room
-  bterm ctl restart [PANE] | keep-open [PANE]    a new shell; keep it when it ends
+  bterm ctl restart [PANE] [--force]             a new shell; --force ends a program
+  bterm ctl keep-open [PANE]                     keep the pane when its shell ends
   bterm ctl park [PANE] | parked | unpark NAME | close-parked NAME   set a pane aside, its program runs on
   bterm ctl process [PANE] | clients             its processes; what `keep` runs
   bterm ctl cd FOLDER [PANE]                     take the shell there
@@ -102,6 +111,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl drop --at X Y PATH...                above the panes they open instead
   bterm ctl session list | new NAME | switch NAME | rename NAME | close NAME | lock | unlock
   bterm ctl do ACTION                            an action of the keys, such as toggle_split_zoom
+  bterm ctl configure KEY VALUE [KEY VALUE ...]   apply scalar settings together in one save and reload
   bterm ctl set KEY VALUE                        change a setting, as in the settings file
   bterm ctl bind KEYS ACTION | unbind KEYS       a shortcut; KEYS may be several, as ctrl+b>c
   bterm ctl press KEYS                           as if pressed in the window
@@ -119,6 +129,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl composing [PANE]                     the preview drawn at the cursor
   bterm ctl toast                                what the window says at the moment
   bterm ctl theme pane [NAME|default]           override colours in the active pane
+  bterm ctl limits [off | tools CPU RAM_GiB | live|scope CPU RAM_GiB [--allow-oom-kill]]
+                                                  live on macOS, scope on Linux, tools for new shells
   bterm ctl settings catalog [KEY]               key, page, type and default value
   bterm ctl theme list | set NAME | colors       the colours
   bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
@@ -182,6 +194,8 @@ priv struct BtListed {
     x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0,
     /// Covers the other panes of its tab.
     zoomed: bool = false,
+    /// Its last lines with something on them, for `ls --lines N`.
+    tail: Vec<str> = [],
     /// Only whoami supplies the caller’s identity.
     identity: Vec<BtOrigin> = [],
 }
@@ -222,6 +236,28 @@ priv fn bt_ctl_window(app: BtApp) -> Option<u64> {
 priv struct BtSeen { closed: Vec<BtSavedWindow> = [], panes: Vec<BtListed> = [], windows: Vec<BtSavedWindow> = [], stored: Vec<BtSavedWindow> = [] }
 
 priv fn bt_listed(app: BtApp) -> Vec<BtListed> { bt_pane_rows(app, false) }
+
+/// The same with the last `most` lines on each pane's screen that are not empty.
+priv fn bt_listed_with_lines(app: BtApp, most: u64) -> Vec<BtListed> {
+    let out: Vec<BtListed> = bt_listed(app)
+    for i in 0u64..out.len() {
+        let (at, pane) = bt_pane_numbered(app.wins.view_of(), "${out[i].window}.${out[i].pane}") ?? continue
+        let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? continue
+        out[i].tail = bt_last_lines(bt_view_text(app.wins[at].model.panes[pi].state.term), most)
+    }
+    out
+}
+
+priv fn bt_last_lines(text: str, most: u64) -> Vec<str> {
+    let some: Vec<str> = [std.text.trim_end(l).clone() for l in std.text.split(text, "\n") if !std.text.trim(l).is_empty()]
+    [l.clone() for l in some[if some.len() > most { some.len() - most } else { 0u64 }..some.len()]]
+}
+
+test "the last lines of a screen leave out the empty ones" {
+    assert bt_last_lines("a\n\n b  \nc\n   \n", 2u64) == [" b", "c"]
+    assert bt_last_lines("a\n", 4u64) == ["a"]
+    assert bt_last_lines("\n \n", 4u64).is_empty()
+}
 
 /// A quick shell can identify itself without appearing in the ordinary window list.
 priv fn bt_pane_rows(app: BtApp, include_quick: bool) -> Vec<BtListed> {
@@ -485,7 +521,10 @@ priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool need
     while rounds < 16u64 && bt_sync_win_media_once(mut app.wins[wi]) { rounds += 1u64 }
     for k in 0u64..2u64 {
         app.wins[wi].model.dirty = true
-        bt_step_present_window(mut app.wins[wi], now_ns.saturating_add(k * 16_000_000u64), true, true)
+        // Both layout passes sample one fixture instant, independent of
+        // wall time and how many pictures are taken at the same timestamp.
+        let frame_ns = bt_motion_frame_time(app.wins[wi].motion_capture, now_ns, k)
+        bt_step_present_window(mut app.wins[wi], frame_ns, true, true)
     }
     // A frame that changed nothing draws nothing, and a new surface is empty.
     let _ = app.wins[wi].sh.present_offscreen(mut app.wins[wi].scene, ui.engine.FrameKind.Relayout, false)
@@ -514,11 +553,16 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
     let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
     let tabs: u64 = app.wins[wi].model.ws.tabs.len()
     let active: u64 = app.wins[wi].model.ws.active
+    let force: bool = verb == "restart" && bt_flag(mut words, "--force")
     let first: str = if words.is_empty() { "" } else { words[0u64].clone() }
     // A tab number counts from 1; none means the one shown.
     let tab_at: Option<u64> = if first.is_empty() { .Some(active) } else { match bt_number(first) { .Some(n) => if n >= 1u64 && n <= tabs { .Some(n - 1u64) } else { .None }, .None => .None } }
     match verb {
-        "ls" => if bt_flag(mut words, "--json") { bt_done("${std.json.encode(bt_listed(app))}\n") } else { bt_done(bt_listed_text(bt_listed(app).view_of(), false)) },
+        "ls" => if bt_flag_value(mut words, "--lines") is .Some(n) {
+            let most: u64 = bt_number(n) ?? return bt_refuse("--lines takes a number")
+            if !bt_flag(mut words, "--json") { return bt_refuse("--lines needs --json") }
+            bt_done("${std.json.encode(bt_listed_with_lines(app, most))}\n")
+        } else if bt_flag(mut words, "--json") { bt_done("${std.json.encode(bt_listed(app))}\n") } else { bt_done(bt_listed_text(bt_listed(app).view_of(), false)) },
         "backdrop" => bt_done(bt_backdrop_said(app.extra.backdrop)),
         "lens" => bt_done(bt_lens_told(app.wins[wi].model)),
         "completions" => bt_done(bt_completions_text(app.wins[wi].model)),
@@ -537,6 +581,16 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             bt_done(if app.wins[at].visible { "shown\n" } else { "hidden\n" })
         },
         "copy-link" => bt_copy_chat_link(mut app, win_id),
+        "actions" => {
+            let names: Vec<str> = []
+            for action in BT_CLI_ACTIONS { if !action.1.is_empty() { names.push(action.1.clone()) } }
+            return bt_done("${std.json.encode(names)}\n")
+        },
+        "canvases" => {
+            let paths: Vec<str> = []
+            for b in app.extra.web.saved.browsers { if !b.canvas.is_empty() { paths.push(b.canvas.clone()) } }
+            return bt_done("${std.json.encode(paths)}\n")
+        },
         "agents" => bt_done(bt_listed_text(bt_listed(app).view_of(), true)),
         // The agents that run in a terminal, from what they report, a line of
         // JSON each as the inspector reads a chat.
@@ -547,6 +601,23 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             if words.len() == 3u64 && words[1u64] == "listen" && (words[2u64] == "on" || words[2u64] == "off") {
                 app.wins[at].model.panes[pi].state.term.sink.tsp_listen(words[2u64] == "on")
                 return bt_done("")
+            }
+            if words.len() >= 3 && words[1] != "action" {
+                let args = words.view_of()[1..words.len()]
+                let sink_event = ""
+                if args[1] == "input" && app.wins[at].model.panes[pi].state.term.sink.tsp_editor("omp.editor", "input") is .Some(dock) {
+                    sink_event = bt_dock_command(dock.0, dock.2, args)?
+                } else if args[0] != "edit" {
+                    sink_event = app.wins[at].model.panes[pi].state.term.sink.tsp_control(args) ?? return bt_refuse("unsupported event or field is not ready")
+                }
+                if args[0] == "state" { return bt_done("$sink_event\n") }
+                if !sink_event.is_empty() {
+                    if sink_event.len() > 65000 { return bt_refuse("event exceeds the TSP frame limit") }
+                    let wire = bt_tsp_wire(BtTspReply { kind: "e", body: sink_event })
+                    if !bt_type_into(mut app, at, pane, wire, mux) { return bt_refuse("its program has ended") }
+                    return bt_done("queued\n")
+                }
+                if args[0] == "select" { return bt_done("") }
             }
             if words.len() == 6u64 && words[1u64] == "edit" {
                 let start = std.num.parse_u64(words[3u64]) ?? return bt_refuse("expected UTF-16 start offset")
@@ -674,6 +745,145 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             let at: u64 = tab_at ?? return bt_refuse("there is no tab $first")
             bt_exec_action(mut app, win_id, .SelectTab(at), mux, now_ns)
             bt_done("")
+        },
+        "layout-tree" => {
+            let t = tab_at ?? return bt_refuse("unknown tab")
+            let tab = app.wins[wi].model.ws.tabs[t]
+            let nodes: Vec<str> = []
+            for n in tab.nodes {
+                match n {
+                    .Leaf { pane } => nodes.push("{\"pane\":${pane.raw}}"),
+                    .Split { id, dir, ratio, first: a, second: b } => {
+                        let axis = if dir == SplitDir.Horizontal { "right" } else { "down" }
+                        nodes.push("{\"split\":${id.raw},\"dir\":\"$axis\",\"ratio\":${std.json.encode(ratio)},\"first\":${a + 1},\"second\":${b + 1}}")
+                    },
+                }
+            }
+            let body = std.text.join(nodes, ",")
+            bt_done("{\"tab\":${t+1},\"focused\":${tab.focused.raw},\"root\":${tab.root+1},\"color\":${std.json.encode(tab.tint)},\"nodes\":[$body]}\n")
+        },
+        "layout-capture" => {
+            app.extra.saved_layout_id += 1
+            if app.extra.saved_layouts.len() >= 16 { let _ = app.extra.saved_layouts.try_remove(0u64) }
+            let token = app.extra.saved_layout_id
+            app.extra.saved_layouts.push(BtLayoutCapture { token, window: win_id, session: app.wins[wi].model.session.clone(), ws: app.wins[wi].model.ws.clone() })
+            bt_done("$token\n")
+        },
+        "layout-recall" => {
+            let token = bt_number(first) ?? return bt_refuse("unknown snapshot")
+            let saved: Option<LyWorkspace> = .None
+            for item in app.extra.saved_layouts {
+                if item.token == token && item.window == win_id && item.session == app.wins[wi].model.session { saved = .Some(item.ws.clone()) }
+            }
+            let prior = saved ?? return bt_refuse("stale snapshot or wrong session")
+            let ws = app.wins[wi].model.ws
+            for tab in prior.tabs {
+                for pane in ly_tab_panes(tab) {
+                    if ly_find_pane(ws, pane) is .None { return bt_refuse("pane missing since snapshot") }
+                }
+            }
+            for tab in ws.tabs {
+                for pane in ly_tab_panes(tab) {
+                    if ly_find_pane(prior, pane) is .None { return bt_refuse("new pane since snapshot") }
+                }
+            }
+            prior.next_pane = ws.next_pane
+            prior.next_tab = ws.next_tab
+            prior.next_split = ws.next_split
+            prior.next_seq = ws.next_seq
+            app.wins[wi].model.ws = move prior
+            bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+            bt_done("")
+        },
+        "layout-ratio" | "layout-even" | "layout-color" => {
+            let t = tab_at ?? return bt_refuse("unknown tab")
+            if verb == "layout-color" {
+                if words.len() != 2 { return bt_refuse("color required") }
+                let color = words[1].clone()
+                if color != "None" && bt_tab_color(color) is .None { return bt_refuse("unknown color") }
+                app.wins[wi].model.ws.tabs[t].tint = if color == "None" { "" } else { color.clone() }
+                app.wins[wi].model.dirty = true
+                return bt_done("")
+            }
+            let copy = app.wins[wi].model.ws.clone()
+            copy.active = t
+            if verb == "layout-even" {
+                let _ = ly_equalize(mut copy)
+            } else {
+                if words.len() != 3 { return bt_refuse("tab split ratio") }
+                let split = bt_number(words[1]) ?? return bt_refuse("bad split")
+                let ratio = std.num.parse_f64(words[2]) ?? return bt_refuse("bad ratio")
+                if ratio <= 0.0 || ratio >= 1.0 || !ly_resize_split(mut copy, SplitId { raw: split }, ratio.to_f32()) { return bt_refuse("invalid split or ratio") }
+            }
+            copy.active = active
+            app.wins[wi].model.ws = move copy
+            bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+            bt_done("")
+        },
+        "layout-resize" | "clear-alert" | "selection-text" => {
+            let (at, pane) = bt_pane_numbered(app.wins.view_of(), first) ?? return bt_refuse("unknown pane")
+            let pi = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("unknown pane")
+            if verb == "selection-text" {
+                let sel = app.wins[at].model.panes[pi].state.selection ?? return bt_done("")
+                return bt_done(std.json.encode(bt_selected(mut app.wins[at].model.panes[pi].state.term, sel)))
+            }
+            if verb == "clear-alert" {
+                let _ = ly_set_unread(mut app.wins[at].model.ws, pane, false)
+                app.wins[at].model.dirty = true
+                return bt_done("")
+            }
+            if words.len() != 3 { return bt_refuse("pane direction cells") }
+            let dir = match words[1] { "left" | "right" => SplitDir.Horizontal, "up" | "down" => SplitDir.Vertical, _ => return bt_refuse("invalid direction") }
+            let cells = std.num.parse_i64(words[2]) ?? return bt_refuse("invalid count")
+            let factor = if words[1] == "left" || words[1] == "up" { -1.0f32 } else { 1.0f32 }
+            let area = bt_ws_bounds(app.wins[at].model)
+            let metrics = app.wins[at].model.panes[pi].state.metrics
+            let delta = cells.to_f32() * factor * (if dir == SplitDir.Horizontal { metrics.cell_w / area.w } else { metrics.cell_h / area.h })
+            let copy = app.wins[at].model.ws.clone()
+            let t = (ly_find_pane(copy,pane) ?? return bt_refuse("not in layout")).tab_idx
+            let was = copy.active
+            let focus = copy.tabs[t].focused
+            copy.active = t
+            copy.tabs[t].focused = pane
+            if !bt_nudge_split(mut copy, dir, delta) { return bt_refuse("no divider") }
+            copy.tabs[t].focused = focus
+            copy.active = was
+            app.wins[at].model.ws = move copy
+            let target = app.wins[at].model.win_id
+            bt_sync_window_layout(mut app, target, mux, now_ns, false)
+            bt_done("")
+        },
+        "window-toast" => {
+            bt_set_toast(mut app, win_id, first, now_ns)
+            bt_done("")
+        },
+        "key-overrides" => {
+            let pairs: Vec<str> = []
+            for k in app.cfg.keys { pairs.push("${std.json.encode(k.chord)}:${std.json.encode(k.action)}") }
+            bt_done("{${std.text.join(pairs, ",")}}")
+        },
+        "reset-binding" => {
+            let chords: Vec<BtChord> = []
+            for part in bt_sequence_parts(first) { chords.push(km_parse_chord(part,app.platform) ?? return bt_refuse("invalid key")) }
+            let key = bt_settings_key_path(app.cfg, chords.view_of(), app.platform)
+            let found = false
+            for k in app.cfg.keys { if k.chord == key { found = true } }
+            if !found { return bt_done("") }
+            let path = "keys.${std.json.encode(key)}"
+            let ops: Vec<toml.EditOp> = [.Del { path, if_exists: false }]
+            let edited = toml.edit(app.cfg_store.raw,ops.view_of()) ?? return bt_refuse("cannot reset binding")
+            let .Present(stamp) = cio_stat_checked(app.cfg_store.path) else { return bt_refuse("config unavailable") }
+            if stamp != app.cfg_store.stamp { return bt_refuse("config changed on disk") }
+            cio_write_atomic(mut app.cfg_store, edited, .Loaded)?
+            app.cfg_store.stamp = cio_empty_stamp()
+            bt_reload_config(mut app, win_id, mux, now_ns, false)
+            bt_done("")
+        },
+        "window-hostless" => bt_done(if app.extra.hostless { "yes" } else { "no" }),
+        "surface-tree" => {
+            let (at, pane) = bt_pane_numbered(app.wins.view_of(), first) ?? return bt_refuse("unknown pane")
+            let pi = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("unknown pane")
+            bt_done(app.wins[at].model.panes[pi].state.term.sink.tsp_tree() ?? "null")
         },
         "rename-tab" => {
             let which: u64 = if words.len() < 2u64 { active } else { (bt_number(words[1u64]) ?? 0u64).wrapping_sub(1u64) }
@@ -831,7 +1041,7 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             if words.len() != 1u64 { return bt_refuse("idle-hibernate SECONDS|off") }
             let seconds = if first == "off" { 0u64 } else { std.num.parse_u64(first) ?? return bt_refuse("idle-hibernate SECONDS|off") }
             if seconds > 86_400u64 { return bt_refuse("expected at most 86400 seconds") }
-            app.extra.hibernate_ns = seconds * 1_000_000_000u64
+            app.extra.hibernate_ns = .Some(seconds * 1_000_000_000u64)
             bt_idle_tick(mut app, now_ns)
             bt_done("")
         },
@@ -849,6 +1059,7 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
         "integrate" => match bt_integrate_ctl(words.view_of()) { .Ok(text) => bt_done(text), .Err(why) => bt_refuse(why.clone()) },
         "pip-corner" | "pip-hide" => bt_pip_turn(mut app, verb == "pip-hide"),
         // Every setting with its value, as the config file writes them.
+        "limits" => bt_ctl_limits(mut app, win_id, words.view_of(), now_ns),
         "settings" => {
             if words.is_empty() { return bt_done(cfg_render_toml(app.cfg)) }
             if first != "catalog" || words.len() > 2u64 { return bt_refuse("settings catalog [KEY]") }
@@ -859,6 +1070,13 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
                 if key.is_empty() || key == item.key { out.push("${item.key}\t${item.page}\t${item.kind}\t${item.initial}\n") }
             }
             bt_done(out)
+        },
+        "configure" => {
+            if !program.is_empty() { return bt_refuse("configure takes setting pairs only") }
+            if bt_configure(mut app.cfg_store, app.cfg, words.view_of()) is .Err(why) { return bt_refuse(why.clone()) }
+            app.cfg_store.stamp = cio_empty_stamp()
+            bt_reload_config(mut app, win_id, mux, now_ns, false)
+            bt_done("")
         },
         "set" => {
             if words.len() != 2u64 { return bt_refuse("set KEY VALUE") }
@@ -940,6 +1158,12 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             }
             let ev = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0u32, a: width.to_i32() * 16i32, b: height.to_i32() * 16i32, t_ns: now_ns }
             let _ = bt_handle_host_event(mut app, win_id, ev, "", mux, now_ns)
+            bt_done("")
+        },
+        "motion-at" => {
+            if !program.is_empty() { return bt_refuse("motion-at MS | off") }
+            let next = bt_motion_request(app.extra.hostless, app.wins[wi].motion_capture, words.view_of())?
+            bt_motion_capture_set(mut app.wins[wi], next)
             bt_done("")
         },
         "shot" => {
@@ -1087,7 +1311,12 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
                 if !bt_type_into(mut app, at, pane, bt_cd_line(first, app.home), mux) { return bt_refuse("its program has ended") }
                 return bt_done("")
             }
-            let name: str = if verb == "park" { "park_pane" } else if verb == "restart" { "restart_shell" } else { "keep_open" }
+            if verb == "restart" {
+                if !force && bt_restart_ends(mut app, at, pi) { return bt_refuse("a program runs there; restart --force ends it") }
+                bt_restart_pane(mut app, here, mux, now_ns)
+                return bt_done(bt_focused_text(app, here))
+            }
+            let name: str = if verb == "park" { "park_pane" } else { "keep_open" }
             let action: BtAction = bt_do_named(name) ?? return bt_refuse("$name is not an action")
             bt_exec_action(mut app, here, action, mux, now_ns)
             bt_done(if verb == "park" { "" } else { bt_focused_text(app, here) })
@@ -1316,6 +1545,19 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     if words.is_empty() || words[0u64] == "--help" || words[0u64] == "-h" {
         let _ = try std.sys.Stdio.write_out(BT_CTL_HELP)
         return if words.is_empty() { 2u8 } else { 0u8 }
+    }
+    if words[0] == "canvas" || words[0] == "lua" || (words.len() > 1 && words[0] == "browser" && words[1] == "draw") {
+        let helper = bt_beside_me("../Resources/live/bridge.py")
+        if !helper.is_empty() {
+            let cmd = std.sys.command("/usr/bin/python3")
+            cmd.args = ["-I", helper, bt_myself(), bt_ctl_socket()]
+            for w in words { cmd.args.push(w.clone()) }
+            let out = std.sys.Process.run(cmd) ?? return 1u8
+            let _ = try std.sys.Stdio.write_out(out.stdout)
+            if !out.stderr.is_empty() { std.sys.Stdio.eprintln(out.stderr) }
+            return if out.status is .Code { code } && code == 0 { 0u8 } else { 1u8 }
+        }
+        if words[0] != "browser" { std.sys.Stdio.eprintln("missing Blood live runtime"); return 1u8 }
     }
     if words[0u64] == "windows-open" { return bt_windows_open(words) }
     if words.len() >= 2u64 && words[0u64] == "register" && words[1u64] == "windows" {

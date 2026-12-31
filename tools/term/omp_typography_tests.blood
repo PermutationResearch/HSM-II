@@ -1,0 +1,114 @@
+namespace bterm
+
+test "omp measured links and file chips own their exact horizontal bounds" {
+    let rows: Vec<BtOmpRow> = []
+    bt_md_line(mut rows, "Visit [docs](https://example.org) or `src/a.blood`.", "done", 100u64)
+    assert rows.len() == 1
+    let widths: Vec<f32> = [31.5, 22.5, 20.0, 68.0, 4.0]
+    assert bt_md_target(rows[0], 31.0, false, widths) is .None
+    assert bt_md_target(rows[0], 31.5, false, widths) == .Some("https://example.org")
+    assert bt_md_target(rows[0], 54.0, false, widths) is .None
+    assert bt_md_target(rows[0], 74.0, true, widths) == .Some("src/a.blood")
+    assert bt_md_target(rows[0], 171.5, true, widths) == .Some("src/a.blood")
+    assert bt_md_target(rows[0], 172.0, true, widths) is .None
+}
+
+test "omp Reader headings scale independently of code and respect their wrap width" {
+    let heading = bt_md_size("heading", "###")
+    assert heading > 14.5 && heading < 14.6
+    assert bt_md_size("heading", "##") > heading && bt_md_size("heading", "####") < heading
+    let body = bt_md_size("reply", "")
+    assert body > 13.8 && body < 13.9
+    assert bt_md_run_size(heading, ui.FACE_MONO) == 13.0
+    let rows: Vec<BtOmpRow> = []
+    bt_md_line(mut rows, "### Verification after last edit", "done", 32u64)
+    assert rows.len() == 1 && rows[0].height == 38.0
+    rows.clear()
+    bt_md_line(mut rows, "### Verification after last edit", "done", 18u64)
+    assert rows.len() > 1 && rows[1].gutter == "###"
+}
+
+test "omp suggestions stay distinct from the saved draft" {
+    let home = BtOmp { model: "demo", focused: true, ghost: "ssage", before: "me" }
+    assert bt_draft_prediction(home)
+    home.after = "!"
+    assert !bt_draft_prediction(home)
+    home.after = ""
+    home.streaming = true
+    assert !bt_draft_prediction(home)
+    home.streaming = false
+    home.focused = false
+    assert !bt_draft_prediction(home)
+    assert home.before == "me" && home.ghost == "ssage"
+}
+
+test "model hint keeps the full route and never clips a screen edge" {
+    let hit = BtPickerHover { kind: "row", label: "custom/model-v1", x: 200.0, y: 90.0, ms: BT_PICKER_DELAY_MS - 1 }
+    let (label, key) = bt_models_hint(BtOmpPicker {}, hit)
+    assert label == "custom/model-v1" && key.is_empty()
+    assert bt_models_tip_alpha(hit) == 0.0
+    let (x, y) = bt_models_tip_anchor(hit, 180.0, 410.0, 320.0)
+    assert x == 110.0 && y == 114.0
+    hit.x = 403.0
+    hit.y = 304.0
+    let (left, top) = bt_models_tip_anchor(hit, 180.0, 410.0, 320.0)
+    assert left == 222.0 && top == 268.0
+    hit.ms = BT_PICKER_DELAY_MS + BT_PICKER_FADE_MS
+    assert bt_models_tip_alpha(hit) == 1.0
+    hit.leaving = true
+    hit.exit_ms = BT_PICKER_EXIT_MS / 2
+    assert bt_models_tip_alpha(hit) > 0.0 && bt_models_tip_alpha(hit) < 0.5
+    hit.exit_ms = BT_PICKER_EXIT_MS
+    assert bt_models_tip_alpha(hit) == 0.0
+    hit.reduced = true
+    assert bt_models_tip_alpha(hit) == 0.0
+}
+
+test "model hint only displays provider totals known from the entire list" {
+    let p = BtOmpPicker { total: 2, rows: [BtOmpChoice { label: "deepseek/v4", detail: "" }] }
+    let hit = BtPickerHover { kind: "provider", label: "deepseek", index: 1, x: 20.0, y: 100.0 }
+    let (name, unknown) = bt_models_hint(p, hit)
+    assert name == "DeepSeek" && unknown.is_empty()
+    p.rows.push(BtOmpChoice { label: "other/v4", detail: "" })
+    let (_, count) = bt_models_hint(p, hit)
+    assert count == "1"
+    p.hover = .Some(hit.clone())
+    assert bt_models_hot(p, "provider", 1)
+    assert !bt_models_hot(p, "row", 1)
+    hit.leaving = true
+    p.hover = .Some(hit)
+    assert !bt_models_hot(p, "provider", 1)
+}
+
+test "welcome reveal separates the dock, mark, word and passing highlight" {
+    let first = bt_home_reveal(0)
+    assert first.opacity == 0.0 && first.mark == 0.0 && first.span == 0.0
+    let dock = bt_home_reveal(240)
+    assert dock.opacity == 1.0 && dock.mark == 0.0 && dock.word == 0.0
+    let logo = bt_home_reveal(680)
+    assert logo.mark == 0.5 && logo.word > 0.0 && logo.word < 1.0
+    let settled = bt_home_reveal(BT_INTRO_END_MS)
+    assert settled.opacity == 1.0 && settled.word == 1.0 && settled.mark == 1.0
+    assert settled.sweep > 1.0 && settled.span == 1.0 && settled.glow == 0.0
+}
+
+test "effort thresholds use the whole track, including the rounded ends" {
+    assert bt_effort_index(19.99, 240.0) == 0
+    assert bt_effort_index(20.0, 240.0) == 1
+    assert bt_effort_index(219.9, 240.0) == 5
+    assert bt_effort_index(220.0, 240.0) == 6
+}
+
+test "Reader prelude conceals the first wave until the whole scene fades in" {
+    let hidden = bt_home_reveal(100)
+    let shown = bt_home_reveal(120)
+    let wave = bt_sky_frame(120, 100, 390.0)
+    assert hidden.opacity == 0.0 && hidden.span > 0.0
+    assert shown.opacity > 0.0 && shown.opacity < 1.0
+    assert wave.radius > 145.0 && wave.radius < 160.0
+    assert shown.mark == 0.0 && shown.word == 0.0
+    let handoff = bt_home_reveal(600)
+    assert handoff.mark == 0.0 && handoff.word == 0.0
+    let landing = bt_home_reveal(760)
+    assert landing.mark == 1.0 && landing.word > 0.0 && landing.word < 1.0
+}

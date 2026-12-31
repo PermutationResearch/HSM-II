@@ -1,0 +1,15 @@
+namespace bterm
+
+test "Carly settings stay scoped to Look and validate a single model" {
+    let m = cht_model()
+    assert bt_tool_page(.Carly)
+    assert bt_do_named("open_carly_memory") is .Some(_)
+    assert m.tool_prefs.look.carly_agent == "code"
+    m.tool_prefs.look.carly_model = "provider/model"
+    bt_settings_edit(mut m, "carly_model")
+    assert m.settings_value == "provider/model"
+    assert bt_carly_model("--tools") is .Err(_)
+    assert bt_carly_model("one\ntwo") is .Err(_)
+    let .Ok(value) = bt_carly_model(" @smol ") else { assert false; return }
+    assert value == "@smol"
+}

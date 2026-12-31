@@ -405,9 +405,13 @@ test("a fork that cannot be made leaves nothing behind", (t) => {
   rmSync(join(l.work, "a"));
   l.edit(".gitignore", "a/\n");
   l.edit("a/x", "x\n");
+  const before = readdirSync(join(l.root, "state"));
   assert.equal(l.run("fork", "c", "--name", "d", "--at", "1").status, 1);
   assert.deepEqual(readdirSync(join(l.root, "work")), ["c"]);
-  assert.ok(!readdirSync(join(l.root, "state")).some((n) => n.includes("d") && n !== "apply.lock"));
+  const left = readdirSync(join(l.root, "state")).filter(
+    (n) => !before.includes(n) && !n.endsWith(".lock"),
+  );
+  assert.deepEqual(left, []);
 });
 
 test("commits made in a checkout land on a branch, and the folder stays as it is", (t) => {

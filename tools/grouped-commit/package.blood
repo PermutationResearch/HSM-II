@@ -1,0 +1,9 @@
+Package {
+    name: "jobs"
+    entry: "jobs.main"
+    deps: [
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", caps: [.Clock] }
+        Dep { name: "sql.sqlite", caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

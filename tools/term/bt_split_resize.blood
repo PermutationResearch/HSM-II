@@ -1,0 +1,21 @@
+namespace bterm
+
+/// Layout applies the ratio to the space *between panes*, excluding the gap.
+/// Keep the pressed point under the pointer even at either edge of a wide gap.
+priv fn bt_divider_capture(div: LyDivider, x: f32, y: f32) -> (f32, f32) {
+    let across = div.dir == .Horizontal
+    let grab = if across { x - div.rect.x } else { y - div.rect.y }
+    let thickness = if across { div.rect.w } else { div.rect.h }
+    (div.container_start + grab, div.container_span - thickness)
+}
+
+priv fn bt_divider_target(start: f32, space: f32, pos: f32) -> Option<f32> {
+    if !std.f32.is_finite(space) || space <= 1.0 || !std.f32.is_finite(pos) || !std.f32.is_finite(start) { return .None }
+    .Some(ly_clamp_ratio((pos - start) / space))
+}
+
+/// Zero-gap layouts have no painted gutter. Give those a 6 pt target without
+/// eating into the scrollbar alongside an already wide visible gap.
+priv fn bt_divider_radius(gap: f32) -> f32 {
+    std.f32.max(3.0, gap * 0.5 + BT_DIVIDER_HIT_SLOP_PT)
+}

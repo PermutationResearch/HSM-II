@@ -1,0 +1,196 @@
+namespace agent
+
+// Session leases and board registration adapted from OMB's ca_daemon/place,
+// ca_registry/daemon_client and ca_daemon/session_services (9293030).
+// Use Agent's private state and native keepers. No OMP socket or launcher is
+// touched. A PID marker alone never grants permission to write a transcript.
+
+priv fn registry_dir() -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let dir = desk_of("daemon")
+    std.sys.Fs.make_dir_all(std.path.parent(dir) ?? ".")?
+    let made = try std.sys.Fs.create_dir_mode(dir, 448)
+    if made is .Err(e) && !(e.kind is .Exists) { fail e }
+    let info = std.sys.Fs.lstat(dir)?
+    if !(info.kind is .Dir) || (info.mode & 63u16) != 0 {
+        fail Failed { why: "The session registry must be a private directory: $dir" }
+    }
+    dir
+}
+
+priv fn registry_lock(path: str, busy: str) -> i32 needs { std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    let got = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+    if got is .Err(e) {
+        std.sys.Fs.close_quiet(move fd)
+        if e.kind is .WouldBlock { fail Failed { why: busy.clone() } }
+        fail e
+    }
+    std.os.into_raw(move fd)
+}
+
+priv fn owner_pid(path: str) -> i32 needs { std.sys.Fs, Posix } {
+    let info = std.sys.Fs.lstat(path) ?? return 0
+    if !(info.kind is .File) || info.len > 24 { return 0 }
+    let n = std.num.parse_i64(std.text.trim(file_text(path) ?? "")) ?? 0
+    if n <= 0 || n > 2147483647 || !Posix.alive(n.to_i32()) { return 0 }
+    n.to_i32()
+}
+
+/// Older agents only wrote 'open'. Keep their sessions visible and protected.
+pub fn session_owner_at(desk: str) -> i32 needs { Machine } {
+    let found = std.sys.Fs.lstat(desk) ?? return 0
+    if !(found.kind is .Dir) { return 0 }
+    owner_pid(std.path.join(desk, "open"))
+}
+
+/// Hold until the chat, JSON client or ACP editor leaves. The OS drops the
+/// lock on a crash. Never unlink a lock file while it can still have a holder.
+pub fn session_claim(name: str) -> i32 needs { Machine } fails { Failed, std.sys.IoError } {
+    let desk = desk_of(name)
+    if !name.starts_with("chat-") || name.contains("/") || !(std.sys.Fs.lstat(desk)?.kind is .Dir) {
+        fail Failed { why: "Invalid session directory" }
+    }
+    let record = std.path.join(registry_dir()?, name)
+    let busy = "Session $name is already open. Close it first or start a new chat."
+    let fd = registry_lock(std.path.join(desk, "owner.lock"), busy)?
+    let published = false
+    defer { if !published { std.sys.Fs.close_quiet(std.os.from_raw(fd)) } }
+    // A matching registration under an unlocked lease is left by a crash.
+    // A live old-style owner has no such registration.
+    let prior = session_owner_at(desk)
+    if prior > 0 && owner_pid(record) != prior { fail Failed { why: busy.clone() } }
+    let pid = "${Posix.pid()}"
+    std.sys.Fs.write_atomic(record, pid)?
+    let written = try std.sys.Fs.write_atomic(std.path.join(desk, "open"), pid)
+    if written is .Err(e) { let _ = try std.sys.Fs.remove(record); fail e }
+    published = true
+    fd
+}
+
+pub fn session_release(name: str, fd: i32) needs { Machine } {
+    if fd < 0 { return }
+    let path = std.path.join(desk_of(name), "open")
+    if owner_pid(path) == Posix.pid() { let _ = try std.sys.Fs.remove(path) }
+    let _ = try std.sys.Fs.remove(std.path.join(desk_of("daemon"), name))
+    std.sys.Fs.close_quiet(std.os.from_raw(fd))
+}
+
+/// Reclaim a dead registration under its lease so a concurrent reopen wins.
+priv fn reap_registration(name: str, record: str) needs { Machine } {
+    let desk = desk_of(name)
+    let info = std.sys.Fs.lstat(desk) ?? return
+    if !(info.kind is .Dir) { return }
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open(std.path.join(desk, "owner.lock"), .ReadWriteNoFollow)
+    let .Some(fd) = opened else { return }
+    defer std.sys.Fs.close_quiet(move fd)
+    if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Err(_) { return }
+    if session_owner_at(desk) == 0 { let _ = try std.sys.Fs.remove(std.path.join(desk, "open")) }
+    let _ = try std.sys.Fs.remove(record)
+}
+
+/// The board holds no transcript, command, environment, or model data.
+/// Only active registrations are inspected. Never scan the chat history.
+priv fn registry_snapshot(dir: str, root: str, serving: bool) -> RegistryBoard needs { Machine } fails { std.sys.IoError } {
+    let sessions: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.starts_with("chat-") || !(e.kind is .File) { continue }
+        let path = std.path.join(dir, e.name)
+        let pid = owner_pid(path)
+        if pid == 0 || session_owner_at(desk_of(e.name)) != pid {
+            if serving { reap_registration(e.name, path) }
+            continue
+        }
+        if !root.is_empty() {
+            let kept = try kept_of(e.name)
+            if !(kept is .Ok(k) && k.root == root) { continue }
+        }
+        sessions.push("{\"session\":${std.json.encode(e.name)},\"pid\":$pid}")
+    }
+    sessions.sort()
+    RegistryBoard { sessions, units: daemon_units(root) }
+}
+
+priv struct RegistryBoard { sessions: Vec<str>, units: Vec<str> }
+
+priv fn RegistryBoard.json(b: RegistryBoard) -> str {
+    "{\"sessions\":[${std.text.join(b.sessions, ",")}],\"units\":[${std.text.join(b.units, ",")}]}"
+}
+
+/// Adapted from the profiled Blood jobs server. A private registry replaces
+/// the HTTP listener. One writer commits all ready changes before publication.
+priv fn serve_registry(dir: str, root: str) needs { Machine, std.sys.Stdio, sql.Db, sql.sqlite.Sqlite } fails { std.sys.IoError, sql.Error } {
+    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    sql.sqlite.Sqlite.pragma_exec("locking_mode = EXCLUSIVE")?
+    if sql.sqlite.Sqlite.pragma_i64("synchronous")? != 2 || sql.sqlite.Sqlite.pragma_str("journal_mode")? != "wal" ||
+        sql.sqlite.Sqlite.pragma_str("locking_mode")? != "exclusive" { fail sql.Error.Connection }
+    sql.exec_script("CREATE TABLE IF NOT EXISTS board (kind TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind,payload));")?
+    let clear = sql.frag("DELETE FROM board").prepare()?
+    let put = sql.frag("INSERT INTO board(kind,payload) VALUES(?,?)").prepare()?
+    let prior = ""
+    while !Halt.asked() {
+        let batch = registry_snapshot(dir, root, true)?
+        let board = batch.json()
+        if board != prior {
+            sql.tx(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } {
+                    let _ = clear.exec([])?
+                    for row in batch.sessions { let _ = put.exec([sql.text("session"), sql.text(row)])? }
+                    for row in batch.units { let _ = put.exec([sql.text("unit"), sql.text(row)])? }
+                }
+            })?
+            std.sys.Stdio.write_out("$board\n")?
+            prior = board.clone()
+        }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+}
+
+/// Owners always come from live leases. The last durable board can be read
+/// separately after the daemon stops, never as proof of a live session.
+@derive(sql.Row)
+priv struct RegistryEntry { kind: str, payload: str }
+
+priv fn read_registry() -> RegistryBoard needs { sql.Db } fails { sql.Error } {
+    let board = RegistryBoard { sessions: [], units: [] }
+    for row in sql.query_as<RegistryEntry>("SELECT kind,payload FROM board ORDER BY kind,payload", [])? {
+        let value = std.json.Value.parse(row.payload) ?? fail sql.Error.Connection
+        if row.kind == "session" && !text_at(value, "session").is_empty() { board.sessions.push(value.encode()) }
+        else if row.kind == "unit" && !text_at(value, "id").is_empty() { board.units.push(value.encode()) }
+        else { fail sql.Error.Connection }
+    }
+    board
+}
+
+pub fn session_daemon(what: str, folder: str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let root = if folder.is_empty() { "" } else { std.sys.Fs.resolve(folder)? }
+    let dir = registry_dir()?
+    if what == "owners" {
+        let board = registry_snapshot(dir, root, false)?
+        std.sys.Stdio.write_out("${board.json()}\n")?
+        return
+    }
+    let fd = registry_lock(std.path.join(dir, "daemon.lock"), "Session daemon already running")?
+    defer std.sys.Fs.close_quiet(std.os.from_raw(fd))
+    let scope = if root.is_empty() { "all" } else { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(root))) }
+    let db = std.path.join(dir, "registry-$scope.sqlite")
+    match try std.sys.Fs.lstat(db) {
+        .Ok(info) => if !(info.kind is .File) { fail Failed { why: "Invalid session registry file" } },
+        .Err(e) => {
+            if !(e.kind is .NotFound) { fail e }
+            if what == "snapshot" { fail Failed { why: "No committed session snapshot" } }
+        },
+    }
+    let result: Option<()> = try registry_store(db, dir, root, what == "snapshot")
+    if result is .None { fail Failed { why: "Cannot open, commit or publish session registry" } }
+}
+
+priv fn registry_store(db: str, dir: str, root: str, snapshot: bool) needs { Machine, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    provide { sql.sqlite.Open(db, .{}) } {
+        if snapshot {
+            let board = read_registry()?
+            std.sys.Stdio.write_out("${board.json()}\n")?
+        } else {
+            serve_registry(dir, root)?
+        }
+    }
+}

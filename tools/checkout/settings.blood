@@ -138,6 +138,18 @@ pub fn settings(home: str) -> Settings needs { Disk } fails { Refused } {
     set
 }
 
+// A small local index is cheap to clone on macOS. Never silently turn
+// live package folders into snapshots, or override an explicit mount.
+priv fn small_local(dir: str) -> bool needs { Disk } fails { Refused } {
+    if std.os.linux() { return false }
+    let st = try std.sys.Fs.lstat(std.path.join(dir, ".git/index"))
+    if !(st is .Ok(info) && info.kind is .File && info.len <= 131072) { return false }
+    for c in CACHES { if kind_of(std.path.join(dir, c)) is .Some(_) { return false } }
+    let ignored = ask(dir, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])? ?? return false
+    for path in items(ignored) { if !is_secret(path) { return false } }
+    true
+}
+
 /// Whether `new` is to copy the files of `dir`: what its `.checkout-rules`
 /// says in an `open:` line, else what the settings file says.
 pub fn prefers_copy(dir: str) -> bool needs { Disk } fails { Refused } {
@@ -152,7 +164,7 @@ pub fn prefers_copy(dir: str) -> bool needs { Disk } fails { Refused } {
         }
     }
     let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
-    let set = settings(home)?.open ?? return false
+    let set = settings(home)?.open ?? return small_local(dir)?
     set == "copy"
 }
 

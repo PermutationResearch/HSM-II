@@ -1,0 +1,70 @@
+namespace bterm
+
+test "native context reports measured counters without assigning missing categories" {
+    let home = BtOmp { dock: true }
+    bt_omp_metadata(mut home, "model\tstudio/small\nomp_context\t128k\ncontext_pct\t8%\nomp_tokens\t11000\t128000\tinput=9000\tcacheRead=0\toutput=2000\tbogus=100")
+    assert home.context_pct == .Some(8)
+    assert bt_context_title(home) == "11000 of 128000 tokens used · 117000 free"
+    let rows = bt_context_values(home.context_detail)
+    assert rows.len() == 3 && rows[0].1 == "9000" && rows[1].1 == "2000"
+    assert rows[2].0 == "Cache read" && rows[2].1 == "0"
+    assert home.context_detail.write is .None
+    assert bt_context_values(bt_context_tokens("omp_tokens\t?\t128000\toutput=10")).is_empty()
+    assert bt_context_title(BtOmp { context: "128k" }) == "128K tokens · Usage unknown"
+}
+
+test "context compaction progress clears stale counters and shows confirmed attribution" {
+    let home = BtOmp { context: "128k" }
+    home.context_detail = bt_context_tokens("omp_tokens\t0\t128000\tcompactions=1\tbefore=99000\tcompacting=1\tinput=50")
+    assert home.context_detail.input is .None && home.context_detail.compacting
+    assert bt_context_capacity(home) == "128K ×1"
+    let rows = bt_context_values(home.context_detail)
+    assert rows.len() == 3 && rows[1].1 == "99000" && rows[2].1 == "In progress"
+    home.context_detail = bt_context_tokens("omp_tokens\t850\t128000\torchestration=50\tbillable=1200")
+    assert !home.context_detail.compacting
+    let measured = bt_context_values(home.context_detail)
+    assert measured.len() == 2 && measured[0].1 == "50" && measured[1].1 == "1200"
+    home.context_detail = bt_context_tokens("omp_tokens\t150\t128000\tinput=100\toutput=50\treasoningTokens=30")
+    let split = bt_context_rows(home)
+    assert split.len() == 4 && split[2].0 == "Reasoning within output" && split[2].1 == "30"
+    assert split[3].0 == "Free space" && split[3].1 == "127850"
+}
+
+test "context severity uses exact occupancy or token thresholds before rounding" {
+    let home = BtOmp { context_pct: .Some(50) }
+    home.context_detail = bt_context_tokens("omp_tokens\t499\t1000")
+    assert bt_context_level(home) == 0
+    home.context_detail = bt_context_tokens("omp_tokens\t500\t1000")
+    assert bt_context_level(home) == 1
+    home.context_detail = bt_context_tokens("omp_tokens\t900\t1000")
+    assert bt_context_level(home) == 2
+    home.context_detail = bt_context_tokens("omp_tokens\t150000\t1000000")
+    assert bt_context_level(home) == 1
+    home.context_detail = bt_context_tokens("omp_tokens\t500000\t1000000")
+    assert bt_context_level(home) == 2
+}
+
+test "context strip opens and dismisses without passing clicks through to the composer" {
+    let home = BtOmp { context: "128k" }
+    let .Some(box) = bt_omp_layout(home, 900.0, 600.0) else { assert false; return }
+    let surface = BtOmpSurface.Home { home: home.clone(), layout: box.clone() }
+    let open = false
+    assert !bt_context_press(surface, box.left, box.top, mut open, 900.0, 600.0)
+    assert bt_context_press(surface, box.left + 80.0, box.top - 8.0, mut open, 900.0, 600.0)
+    assert open
+    // Even a press directly above Send is owned by the modal.
+    assert bt_context_press(surface, box.left + box.width - 25.0, box.top + 102.0, mut open, 900.0, 600.0)
+    assert open
+    let panel = bt_context_box(900.0, 600.0, 0)
+    assert panel.x == 90.0 && panel.width == 720.0
+    assert bt_context_press(surface, panel.x + panel.width - 54.0, panel.y + panel.height - 27.0, mut open, 900.0, 600.0)
+    assert !open
+    open = true
+    assert bt_context_press(surface, 25.0, 5.0, mut open, 900.0, 600.0)
+    assert !open
+    home.context = ""
+    assert !bt_context_visible(home, box)
+    home.context_pct = .Some(80)
+    box.count = 2
+    assert !bt_context_visible(home, box)
+}
