@@ -755,12 +755,13 @@ test("buildSystemPrompt policy: headless section excludes capability contract", 
 // CI's admission launcher owns a private operator, tenant and database.
 // Keep these cookies local to the console. Provider requests use fetch directly.
 const admission = process.env.HSM_ADMISSION_LIVE === "1";
-const UPSTREAM = ((admission ? process.env.HSM_ADMISSION_URL : process.env.HSM_CONSOLE_URL) ?? "").replace(/\/+$/, "");
+const UPSTREAM = (
+  (admission ? process.env.HSM_ADMISSION_URL : process.env.HSM_CONSOLE_URL) ?? ""
+).replace(/\/+$/, "");
 
 const cookies = new Map();
 let operatorCookies;
 let ownerCookies;
-
 
 async function consoleFetch(url, options = {}) {
   if (!admission) return fetch(url, options);
@@ -771,9 +772,13 @@ async function consoleFetch(url, options = {}) {
   // bootstrap owner's scoped company_os:memory delegation. All task calls
   // continue through the signed device and its task execution credential.
   const path = new URL(url).pathname;
-  const session = path === "/api/company/runtime/activity"
-    ? operatorCookies
-    : (path.endsWith("/memory") || path.endsWith("/work-packages/delegations")) && options.method === "POST" ? ownerCookies : cookies;
+  const session =
+    path === "/api/company/runtime/activity"
+      ? operatorCookies
+      : (path.endsWith("/memory") || path.endsWith("/work-packages/delegations")) &&
+          options.method === "POST"
+        ? ownerCookies
+        : cookies;
   headers.set("cookie", [...session].map(([k, v]) => k + "=" + v).join("; "));
   const response = await fetch(url, { ...options, headers, redirect: "error" });
   for (const header of response.headers.getSetCookie()) {
@@ -801,7 +806,8 @@ async function startLeaseFixture() {
     if (req.method === "POST" && req.url === "/v1/sessions") {
       const id = crypto.randomUUID();
       leases.add("/v1/sessions/" + id);
-      return res.writeHead(201, { "content-type": "application/json" })
+      return res
+        .writeHead(201, { "content-type": "application/json" })
         .end(JSON.stringify({ id, ws_url: "ws://127.0.0.1:3052/" + id }));
     }
     if (req.method === "DELETE" && leases.delete(req.url)) return res.writeHead(204).end();
@@ -810,7 +816,7 @@ async function startLeaseFixture() {
   server.listen(3052, "127.0.0.1");
   await once(server, "listening");
   after(async () => {
-    await new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+    await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     leases.clear();
   });
 }
@@ -819,7 +825,9 @@ async function startAdmissionTask() {
   assert.equal(UPSTREAM, "http://127.0.0.1:3051");
   const directory = process.env.HSM_ADMISSION_AUTH_DIR;
   assert.ok(directory, "Missing private admission directory");
-  const { company, bootstrap } = JSON.parse(await readFile(join(directory, "company.json"), "utf8"));
+  const { company, bootstrap } = JSON.parse(
+    await readFile(join(directory, "company.json"), "utf8"),
+  );
   const companyId = company.id;
   const principalToken = bootstrap.governance.principal_token;
   const token = await readFile(join(directory, "operator"), "utf8");
@@ -865,11 +873,19 @@ async function startAdmissionTask() {
   const routingTask = await scratchTask("Runtime routing");
   const actionTask = await scratchTask("Task creation");
   assert.equal(new Set([taskId, listingTask, routingTask, actionTask]).size, 4);
-  const grant = await consoleFetch(UPSTREAM + "/api/company/companies/" + companyId + "/work-packages/delegations", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({grantor: "owner", grantee: worker.name, action_scope: "company_os:tools", expires_in_hours: 1}),
-  });
+  const grant = await consoleFetch(
+    UPSTREAM + "/api/company/companies/" + companyId + "/work-packages/delegations",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grantor: "owner",
+        grantee: worker.name,
+        action_scope: "company_os:tools",
+        expires_in_hours: 1,
+      }),
+    },
+  );
   assert.ok(grant.ok, "Scratch task worker delegation failed with HTTP " + grant.status);
   await grant.arrayBuffer();
   // Discovery and schema tests may run before the explicit seed test.
@@ -884,13 +900,32 @@ async function startAdmissionTask() {
   assert.equal(binding.provider, "ollama");
   assert.equal(binding.model, process.env.OLLAMA_MODEL);
   assert.equal(binding.effective_model, binding.model);
-  return { companyId, taskId, listingTask, routingTask, actionTask, persona: worker.name, hostModelBinding: binding };
+  return {
+    companyId,
+    taskId,
+    listingTask,
+    routingTask,
+    actionTask,
+    persona: worker.name,
+    hostModelBinding: binding,
+  };
 }
 
-const { companyId: COMPANY_ID, taskId: TASK_ID, persona: PERSONA, hostModelBinding,
-  listingTask = TASK_ID, routingTask = TASK_ID, actionTask = TASK_ID } = admission
+const {
+  companyId: COMPANY_ID,
+  taskId: TASK_ID,
+  persona: PERSONA,
+  hostModelBinding,
+  listingTask = TASK_ID,
+  routingTask = TASK_ID,
+  actionTask = TASK_ID,
+} = admission
   ? await startAdmissionTask()
-  : { companyId: process.env.HSM_COMPANY_ID, taskId: process.env.HSM_TASK_ID, persona: process.env.HSM_PERSONA ?? "ceo" };
+  : {
+      companyId: process.env.HSM_COMPANY_ID,
+      taskId: process.env.HSM_TASK_ID,
+      persona: process.env.HSM_PERSONA ?? "ceo",
+    };
 const OPENROUTER_KEY = process.env.HSM_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY ?? "";
 const LIVE = !!(UPSTREAM && COMPANY_ID && TASK_ID);
 
@@ -1039,9 +1074,15 @@ test(
     // Check execution mode was worker (not conversational)
     const phaseEvents = events.filter((e) => e.type === "phase");
     const routerPhase = phaseEvents.find((e) => e.phase === "turn_router");
-    assert.ok(routerPhase, "No turn_router phase event found. " + JSON.stringify(
-      events.map(({ type, phase, code, message }) => ({ type, phase, code, message })).slice(-6),
-    ));
+    assert.ok(
+      routerPhase,
+      "No turn_router phase event found. " +
+        JSON.stringify(
+          events
+            .map(({ type, phase, code, message }) => ({ type, phase, code, message }))
+            .slice(-6),
+        ),
+    );
     assert.equal(
       routerPhase.route_worker,
       true,
@@ -1061,7 +1102,9 @@ test(
     assert.doesNotMatch(done.reply, /no evidence could be found/i);
     assert.equal(done.status, "success");
     assert.ok(done.run_id, "Missing console run ID");
-    const stored = await get(`/api/company/companies/${COMPANY_ID}/agent-runs/${encodeURIComponent(done.run_id)}`);
+    const stored = await get(
+      `/api/company/companies/${COMPANY_ID}/agent-runs/${encodeURIComponent(done.run_id)}`,
+    );
     assert.equal(stored.status, 200);
     assert.equal(stored.json.run?.status, "success", "The console run must leave running");
     assert.ok(stored.json.run.finished_at);
@@ -1103,9 +1146,15 @@ test(
       .filter(Boolean);
 
     const routerPhase = events.find((e) => e.type === "phase" && e.phase === "turn_router");
-    assert.ok(routerPhase, "No turn_router phase event found. " + JSON.stringify(
-      events.map(({ type, phase, code, message }) => ({ type, phase, code, message })).slice(-6),
-    ));
+    assert.ok(
+      routerPhase,
+      "No turn_router phase event found. " +
+        JSON.stringify(
+          events
+            .map(({ type, phase, code, message }) => ({ type, phase, code, message }))
+            .slice(-6),
+        ),
+    );
     assert.equal(routerPhase.route_worker, true, "actionable coding turn should route to worker");
 
     const workerPhase = events.find(
@@ -1271,7 +1320,10 @@ test("live: persona is in the agent roster", { skip: !LIVE }, async (t) => {
   const r = await get(`/api/company/companies/${COMPANY_ID}/agents`);
   const agents = r.json.agents ?? [];
   const found = agents.find(
-    (a) => a.name === PERSONA || a.agent_ref === PERSONA || (a.title ?? "").toLowerCase() === PERSONA.toLowerCase(),
+    (a) =>
+      a.name === PERSONA ||
+      a.agent_ref === PERSONA ||
+      (a.title ?? "").toLowerCase() === PERSONA.toLowerCase(),
   );
   assert.ok(
     found,
@@ -1330,7 +1382,9 @@ test("live: tool catalog discover returns results after seed", { skip: !LIVE }, 
 
 test("live: tool catalog describe returns schema for 'bash'", { skip: !LIVE }, async (t) => {
   skipIfNotLive(t);
-  const r = await consoleFetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/bash/describe`);
+  const r = await consoleFetch(
+    `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/bash/describe`,
+  );
   assert.ok(r.ok, `describe bash returned ${r.status}`);
   const body = await r.json();
   assert.ok(body.tool?.tool_key === "bash", `Unexpected tool key: ${JSON.stringify(body.tool)}`);
