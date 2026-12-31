@@ -698,7 +698,9 @@ await step("network rules, a change of them, and a secret added on the way out",
     assert.equal(await direct(posing), "000 000");
     assert.equal(await direct("http://allowed.test/"), "200 000");
     assert.equal(await direct("-H 'Host: blocked.test' http://allowed.test/"), "000 000");
-    const said = await box.commands.run("curl -s -m 15 -H 'Host: blocked.test' http://allowed.test/");
+    const said = await box.commands.run(
+      "curl -s -m 15 -H 'Host: blocked.test' http://allowed.test/",
+    );
     assert.equal(said.stdout, "allowed.test");
   } finally {
     web.closeAllConnections();

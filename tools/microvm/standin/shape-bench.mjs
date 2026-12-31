@@ -12,7 +12,8 @@ import { origin } from "./sdk-origin.mjs";
 const base = process.env.E2B_API_URL;
 const key = { "X-API-KEY": process.env.E2B_API_KEY };
 const rows = {};
-const mid = (all, at = 0.5) => [...all].sort((a, b) => a - b)[Math.min(all.length - 1, Math.floor(all.length * at))];
+const mid = (all, at = 0.5) =>
+  [...all].sort((a, b) => a - b)[Math.min(all.length - 1, Math.floor(all.length * at))];
 /** Times `work` `n` times, after one that does not count. */
 async function time(name, n, work) {
   await work(-1);
@@ -68,7 +69,12 @@ try {
   const ask = (method, params = {}, more = {}) =>
     fetch(url, {
       method: "POST",
-      headers: { ...lead, "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...more },
+      headers: {
+        ...lead,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        ...more,
+      },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     });
   for (let k = 0; ; k += 1) {
@@ -102,7 +108,11 @@ try {
     await sleeper.commands.run("true");
     firsts.push(performance.now() - from);
   }
-  for (const [name, all] of Object.entries({ "pause: pause": pauses, "pause: resume": resumes, "pause: first command after": firsts })) {
+  for (const [name, all] of Object.entries({
+    "pause: pause": pauses,
+    "pause: resume": resumes,
+    "pause: first command after": firsts,
+  })) {
     rows[name] = { ms: +mid(all).toFixed(2), p95: +mid(all, 0.95).toFixed(2), n: all.length };
     console.log(`${name.padEnd(44)} ${rows[name].ms} ms, 95% ${rows[name].p95}`);
   }
@@ -130,7 +140,11 @@ try {
   };
   await many("egress: allowed name", 20, "https://allowed.test/headers");
   await many("egress: header rule (TLS opened)", 20, "https://headers.test/headers");
-  await many("egress: header rule, by the routes", 20, "--noproxy '*' https://headers.test/headers");
+  await many(
+    "egress: header rule, by the routes",
+    20,
+    "--noproxy '*' https://headers.test/headers",
+  );
   await many("egress: refused name", 20, "-w '' https://blocked.test/", true);
 
   // Events, with a long history ---------------------------------------------------
@@ -139,9 +153,12 @@ try {
   writeFileSync("/tmp/history.jsonl", "");
   const old = JSON.parse(line);
   let text = "";
-  for (let k = 0; k < 50_000; k += 1) text += `${JSON.stringify({ ...old, id: `old-${k}`, sandboxId: `sbx${k % 500}` })}\n`;
+  for (let k = 0; k < 50_000; k += 1)
+    text += `${JSON.stringify({ ...old, id: `old-${k}`, sandboxId: `sbx${k % 500}` })}\n`;
   appendFileSync("/tmp/history.jsonl", text);
-  execSync("sudo sh -c 'cat /tmp/history.jsonl /tmp/mv/events.jsonl > /tmp/mv/e2 && cat /tmp/mv/e2 > /tmp/mv/events.jsonl && rm /tmp/mv/e2'");
+  execSync(
+    "sudo sh -c 'cat /tmp/history.jsonl /tmp/mv/events.jsonl > /tmp/mv/e2 && cat /tmp/mv/e2 > /tmp/mv/events.jsonl && rm /tmp/mv/e2'",
+  );
   await time("events: latest 10 of 50,000", 20, () => get("/events/sandboxes?limit=10"));
   await time("events: one sandbox's of 50,000", 20, () => get("/events/sandboxes/sbx7?limit=10"));
   await time("api: create, after 50,000 events", 10, () => create());
