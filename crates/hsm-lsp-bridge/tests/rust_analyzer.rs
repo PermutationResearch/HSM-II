@@ -63,14 +63,20 @@ async fn rust_analyzer_answers_references_definition_and_rename_preview() {
     };
 
     // rust-analyzer answers with partial (often empty) results while the
-    // workspace is still loading, so poll until the second use is indexed.
+    // workspace is still loading, so poll until both the declaration and the
+    // second use are indexed. Either can arrive first.
     let started = Instant::now();
     let references = loop {
         let set = session
             .references(&call(1, 7), true, Duration::from_secs(30))
             .await
             .expect("references");
-        if set.locations.iter().any(|loc| loc.range.start.line == 4) {
+        let declared = set
+            .locations
+            .iter()
+            .any(|loc| loc.range.start.line == 1 && loc.range.start.character == 7);
+        let used = set.locations.iter().any(|loc| loc.range.start.line == 4);
+        if declared && used {
             break set;
         }
         assert!(
@@ -83,10 +89,6 @@ async fn rust_analyzer_answers_references_definition_and_rename_preview() {
         .locations
         .iter()
         .all(|loc| loc.path == "src/lib.rs"));
-    assert!(references
-        .locations
-        .iter()
-        .any(|loc| loc.range.start.line == 1 && loc.range.start.character == 7));
 
     let definition = session
         .definition(&call(4, 26), Duration::from_secs(30))

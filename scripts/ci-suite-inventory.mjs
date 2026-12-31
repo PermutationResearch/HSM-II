@@ -37,7 +37,6 @@ const localSuites = new Map([
   ["node:tools/look", `${blood}; build the terminal workspace first`],
   ["node:tools/term", `${blood}; built bterm, look and keep in one bundle`],
   ["node:tools/term/session", "KEEP_BIN set to the built Keep program"],
-  ["node:tools/term/web", "macOS: the tests compile Cocoa fixtures"],
   ["node:tools/microvm", `${blood}; boots microVMs`],
   ["node:scripts:agent-stack", "macOS sandbox-exec, ovnfs, code-index, oc and omp"],
   ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
