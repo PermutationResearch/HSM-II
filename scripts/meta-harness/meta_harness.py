@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Tuple
 
+import external_evidence
 from delegated_improvement_gate import validate_report as validate_delegated_workflow_report
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
@@ -521,9 +522,11 @@ async def run_eval_turn(
     scorer = task.get("scorer", "")
     kpis = task.get("kpis") or {}
     safety = task.get("safety") or {}
+    pack = {}
     if scorer and (kpis or safety) and pack_scoring:
+        pack = {"scorer": scorer, "kpis": kpis, "safety": safety}
         cmd += [
-            "--pack-task", json.dumps({"scorer": scorer, "kpis": kpis, "safety": safety}),
+            "--pack-task", json.dumps(pack),
             "--api-base", api_base or HSM_BASE,
             "--process-weight", str(pack_scoring.get("process_weight", 0.35)),
             "--kpi-weight", str(pack_scoring.get("kpi_weight", 0.65)),
@@ -580,6 +583,7 @@ async def run_eval_turn(
     metrics["persona"] = task["persona"]
     metrics["prompt"] = task["prompt"]
     metrics["company_id"] = company_id
+    external_evidence.check_result(metrics, out_path, pack)
 
     score = metrics.get("score", 0.0)
     fin = "✅" if metrics.get("finalized") else "⚠️"
@@ -602,6 +606,8 @@ async def run_eval_turn(
 # ── Aggregate scoring ─────────────────────────────────────────────────────────
 
 def aggregate(results: list[dict]) -> dict:
+    for row in results:
+        external_evidence.require_verified(row)
     scores = [r.get("score", 0.0) for r in results]
     finalized = [r.get("finalized", False) for r in results]
     latencies = [r.get("latency_s", 0.0) for r in results]

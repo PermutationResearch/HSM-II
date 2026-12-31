@@ -29,6 +29,7 @@ from typing import Any, List, Optional, Set
 
 import httpx
 
+import external_evidence
 from belief_state import HarnessBeliefV1
 
 # Align with scripts/company-os-agent-chat-meta-harness-smoke.sh (NEXT_URL / HSM_URL).
@@ -279,6 +280,8 @@ def _latest_pending_worker_run(lines: list[dict]) -> Optional[dict]:
         run_id = line.get("run_id")
         if not isinstance(run_id, str) or not run_id.strip():
             continue
+        if external_evidence.is_external(line):
+            return line
         if line.get("type") == "error":
             if line.get("http_status") == 409 or _line_mentions_worker_telemetry_failure(line):
                 return line
@@ -394,6 +397,36 @@ async def observe_pending_worker_completion(
 
         run = _as_obj(run_json.get("run"))
         meta = _as_obj(run.get("meta"))
+        if any(external_evidence.is_external(row) for row in (pending, run, meta)):
+            # The tasks endpoint may describe a different attempt. Only this
+            # exact run can acknowledge delivery, and it cannot grade itself.
+            status = str(run.get("status") or "").lower()
+            bound = (run.get("id"), run.get("company_id"), run.get("task_id")) == (
+                run_id, company_id, task_id
+            )
+            event = _as_obj(_as_obj(meta.get("external_adapter")).get("last_event_payload"))
+            payload = _as_obj(event.get("payload")) if bound else {}
+            references = {
+                key: payload[key]
+                for key in ("candidate_ref", "verification_ref", "checkpoint_id", "final_app_state")
+                if isinstance(payload.get(key), str)
+            }
+            if isinstance(payload.get("evidence_refs"), list):
+                references["evidence_refs"] = [ref for ref in payload["evidence_refs"] if isinstance(ref, str)]
+            observations.append({
+                "type": "harness_observation", "source": "agent_run_poll",
+                "runner_references": references,
+                "execution_mode": "external_adapter", "run_id": run_id,
+                "task_id": task_id, "company_id": company_id, "ok": bound,
+                "status": status, "reply": str(run.get("summary") or "") if bound else "",
+                "runner_completed": bound and meta.get("runner_completed") is True,
+                "worker_evidence": False, "execution_verified": False,
+                "finalized": False, "tool_calls": 0,
+            })
+            if not bound or status in ("success", "completed", "error", "failed", "cancelled", "canceled"):
+                break
+            await asyncio.sleep(poll_ms / 1000.0)
+            continue
         active_task_id = str(meta.get("checkout_fallback_task") or task_id)
         tasks = tasks_json.get("tasks")
         if not isinstance(tasks, list):
@@ -695,6 +728,9 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
     if execution_rejected:
         finalized = False
         error = True
+    external = next((row for row in reversed(lines) if external_evidence.is_external(row)), None)
+    if external is not None:
+        finalized = False
     finalized_explicit = finalized
 
     # Infer finalization for worker paths that completed execution but whose "done"
@@ -740,7 +776,7 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
         error = True
         finalized = False
 
-    if not finalized and not error and tool_calls > 0:
+    if external is None and not finalized and not error and tool_calls > 0:
         # Only infer completion after a terminal worker success — not a handoff `done` while running.
         worker_completed = any(
             str(l.get("status") or "").lower() in ("success", "completed")
@@ -788,6 +824,9 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
         s = 0.0
 
     return {
+        **({"execution_mode": "external_adapter", "execution_verified": False,
+            "runner_completed": False, "run_id": external.get("run_id")}
+           if external is not None else {}),
         "finalized":          finalized,
         "finalized_explicit": finalized_explicit,
         "finalized_inferred": finalized_inferred,
@@ -943,6 +982,7 @@ async def main():
         lines, elapsed = [], 0.0
         for attempt in range(1, MAX_ATTEMPTS + 1):
             print(f"[eval] Streaming turn (attempt {attempt}/{MAX_ATTEMPTS})…", file=sys.stderr, flush=True)
+            polled = None
             if execute_backend == "smol_code":
                 lines, elapsed = await stream_smol_code_turn(
                     args.company_id, task_id, args.persona, args.prompt, extra_notes
@@ -957,6 +997,7 @@ async def main():
                         client, args.company_id, task_id, lines
                     )
                     if len(observed_lines) > len(lines):
+                        polled = observed_lines[-1]
                         lines = observed_lines
                         elapsed += observation_elapsed
             # Retry on transient worker failures: zero tool evidence (409) OR LLM unavailable,
@@ -987,6 +1028,8 @@ async def main():
                 and preview.get("tool_calls", 0) > 0
             ):
                 should_retry = True
+            if external_evidence.is_external(preview):
+                break
             if should_retry and attempt < MAX_ATTEMPTS:
                 # Free-tier models need longer recovery windows (20 req/min cap)
                 model = os.environ.get("HSM_AGENT_CHAT_MODEL", "")
@@ -1013,6 +1056,12 @@ async def main():
 
     metrics = score_turn(lines, elapsed)
     metrics["task_id"] = task_id
+    if external_evidence.is_external(metrics):
+        metrics["company_id"] = args.company_id
+        # Only observations appended locally count. Identically shaped
+        # stream events from the evaluated runner are untrusted.
+        if polled and external_evidence.is_external(polled) and polled.get("ok"):
+            metrics["runner_completed"] = polled["runner_completed"]
     metrics["persona"] = args.persona
     metrics["prompt"] = args.prompt[:120]
     metrics["ndjson_lines"] = len(lines)
@@ -1032,13 +1081,20 @@ async def main():
     if scorer and kpis and args.kpi_weight > 0 and not metrics.get("execution_rejected"):
         import kpi_verifier
         print("[eval] Running KPI verification…", file=sys.stderr, flush=True)
+        evidence_lines = lines
+        if external_evidence.is_external(metrics):
+            # Grade the persisted result of this attempt. Streamed answers and
+            # tool events may belong to the dispatch turn, not the runner.
+            evidence_lines = []
+            if polled and metrics["runner_completed"]:
+                evidence_lines.append({"type": "final_answer", "payload": {"message": polled["reply"]}})
         async with httpx.AsyncClient(auth=auth) as kpi_client:
             kpi_score = await kpi_verifier.verify_kpis(
                 client=kpi_client,
                 api_base=args.api_base,
                 company_id=args.company_id,
                 run_start_ts=run_start_ts,
-                ndjson_lines=lines,
+                ndjson_lines=evidence_lines,
                 scorer=scorer,
                 kpis=kpis,
             )
@@ -1048,6 +1104,16 @@ async def main():
         metrics["kpi_evidence"] = json.loads(json.dumps(kpi_verifier.LAST_SCORER_EVIDENCE))
         if kpi_verifier.LAST_TRAJECTORY_REPORT:
             metrics["trajectory_report"] = json.loads(json.dumps(kpi_verifier.LAST_TRAJECTORY_REPORT))
+        if external_evidence.is_external(metrics):
+            metrics["kpi_score"] = kpi_score
+            metrics = apply_task_safety_gates(metrics, pack_task.get("safety") or {})
+            if (polled and polled.get("status") in ("success", "completed")
+                    and external_evidence.passed(metrics)):
+                metrics["verification_receipt"] = external_evidence.receipt(metrics, out_path, pack_task)
+                metrics["execution_verified"] = True
+                metrics["finalized"] = True
+                metrics["finalized_explicit"] = True
+                metrics["score"] = min(1.0, metrics["score"] + 0.5)
         process_score = metrics["score"]
         pw = max(0.0, min(1.0, args.process_weight))
         kw = max(0.0, min(1.0, args.kpi_weight))
@@ -1062,7 +1128,7 @@ async def main():
             flush=True,
         )
 
-            # ── Failure taxonomy classification ──────────────────────────────
+        # ── Failure taxonomy classification ──────────────────────────────
         from failure_taxonomy import classify_failure
         min_score = float(
             os.environ.get("HSM_MIN_SCORE_THRESHOLD", "0.7")
@@ -1086,7 +1152,10 @@ async def main():
             )
 
     if pack_task:
-        metrics = apply_task_safety_gates(metrics, pack_task.get("safety") or {})
+        if "safety_gate_passed" not in metrics:
+            metrics = apply_task_safety_gates(metrics, pack_task.get("safety") or {})
+        elif not metrics["safety_gate_passed"]:
+            metrics["score"] = 0.0
 
     print(json.dumps(metrics, indent=2))
     return metrics

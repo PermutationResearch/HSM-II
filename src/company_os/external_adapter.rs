@@ -732,10 +732,13 @@ fn external_adapter_meta(
     };
     let mut meta = json!({
         "execution_mode": "external_adapter",
+        "runner_completed": false,
         "execution_verified": false,
         "adapter_type": "external",
         "external_adapter": {
             "schema": "hsm.company_os.external_adapter.run.v1",
+            "runner_completed": false,
+            "execution_verified": false,
             "request_identity": external_wake_request_identity(adapter_config, wake_plan, body),
             "adapter_config": adapter_config,
             "wake_plan": wake_plan,
@@ -869,13 +872,18 @@ fn mark_external_meta(mut meta: Value, patch: Value) -> Value {
             obj.insert(k.clone(), v.clone());
         }
     }
+    // Completion acknowledges delivery of a result. Only a separate evaluator
+    // can attest to its quality, never a patch from the runner or wake lane.
+    external["execution_verified"] = json!(false);
     if let Some(obj) = meta.as_object_mut() {
+        obj.insert(
+            "runner_completed".to_string(),
+            json!(external["runner_completed"] == true),
+        );
         obj.insert("external_adapter".to_string(), external);
         obj.insert("execution_mode".to_string(), json!("external_adapter"));
         obj.insert("adapter_type".to_string(), json!("external"));
-        if let Some(execution_verified) = patch.get("execution_verified") {
-            obj.insert("execution_verified".to_string(), execution_verified.clone());
-        }
+        obj.insert("execution_verified".to_string(), json!(false));
     }
     meta
 }
@@ -2961,7 +2969,7 @@ async fn apply_runner_event_tx(
         });
         if let Some(obj) = meta_patch.as_object_mut() {
             obj.insert("terminal_status".to_string(), json!(status));
-            obj.insert("execution_verified".to_string(), json!(status == "success"));
+            obj.insert("runner_completed".to_string(), json!(true));
         }
     }
 
@@ -3904,25 +3912,16 @@ mod tests {
     }
 
     #[test]
-    fn verification_patch_updates_authoritative_and_adapter_metadata() {
+    fn external_callback_metadata_cannot_mint_verification() {
         let meta = mark_external_meta(
-            json!({
-                "execution_mode": "external_adapter",
-                "execution_verified": false,
-                "external_adapter": {"execution_verified": false}
-            }),
-            json!({"execution_verified": true, "terminal_status": "success"}),
+            json!({"execution_mode": "external_adapter"}),
+            json!({"execution_verified": true, "runner_completed": true, "terminal_status": "success"}),
         );
-
-        assert_eq!(meta.get("execution_verified"), Some(&json!(true)));
-        assert_eq!(
-            meta.pointer("/external_adapter/execution_verified"),
-            Some(&json!(true))
-        );
-        assert_eq!(
-            meta.pointer("/external_adapter/terminal_status"),
-            Some(&json!("success"))
-        );
+        for view in [&meta, &meta["external_adapter"]] {
+            assert_eq!(view["execution_verified"], false, "{view}");
+            assert_eq!(view["runner_completed"], true, "{view}");
+        }
+        assert_eq!(meta["external_adapter"]["terminal_status"], "success");
     }
 
     #[test]
@@ -5187,9 +5186,10 @@ mod tests {
         .await
         .expect("sent receipt commits after terminal callback");
 
-        let state: (String, bool, Option<String>, i64) = sqlx::query_as(
+        let state: (String, bool, bool, Option<String>, i64) = sqlx::query_as(
             r#"SELECT ar.status,
-                      COALESCE((ar.meta->>'execution_verified')::boolean, false),
+                      (ar.meta->>'runner_completed')::boolean,
+                      (ar.meta->>'execution_verified')::boolean,
                       ar.meta #>> '{external_adapter,wake_delivery_state}',
                       count(ree.id) FILTER (WHERE ree.event_type='external_adapter_wake_sent')
                FROM agent_runs ar
@@ -5203,7 +5203,13 @@ mod tests {
         .expect("load terminal delivery state");
         assert_eq!(
             state,
-            ("success".to_string(), true, Some("sent".to_string()), 1)
+            (
+                "success".to_string(),
+                true,
+                false,
+                Some("sent".to_string()),
+                1
+            )
         );
     }
 
@@ -5352,9 +5358,10 @@ mod tests {
         .await
         .expect("wake failure receipt commits without rewriting terminal result");
 
-        let state: (String, bool, Option<String>, i64) = sqlx::query_as(
+        let state: (String, bool, bool, Option<String>, i64) = sqlx::query_as(
             r#"SELECT ar.status,
-                      COALESCE((ar.meta->>'execution_verified')::boolean, false),
+                      (ar.meta->>'runner_completed')::boolean,
+                      (ar.meta->>'execution_verified')::boolean,
                       ar.meta #>> '{external_adapter,wake_delivery_state}',
                       count(ree.id) FILTER (WHERE ree.event_type='external_adapter_wake_failed')
                FROM agent_runs ar
@@ -5371,6 +5378,7 @@ mod tests {
             (
                 "success".to_string(),
                 true,
+                false,
                 Some("confirmed_by_runner".to_string()),
                 1
             )
@@ -5611,7 +5619,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
-    async fn successful_completion_marks_authoritative_and_adapter_verification(pool: PgPool) {
+    async fn successful_completion_records_delivery_without_verification(pool: PgPool) {
         let (company_id, task_id) = seed_wake_task(&pool, "external-complete-verified").await;
         let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
             .await
@@ -5629,17 +5637,19 @@ mod tests {
         .await
         .expect("successful completion commits");
 
-        let verification: (bool, bool) = sqlx::query_as(
+        let verification: (bool, bool, bool, bool) = sqlx::query_as(
             r#"SELECT
-                 COALESCE((meta->>'execution_verified')::boolean, false),
-                 COALESCE((meta #>> '{external_adapter,execution_verified}')::boolean, false)
+                 (meta->>'runner_completed')::boolean,
+                 (meta #>> '{external_adapter,runner_completed}')::boolean,
+                 (meta->>'execution_verified')::boolean,
+                 (meta #>> '{external_adapter,execution_verified}')::boolean
                FROM agent_runs WHERE id=$1"#,
         )
         .bind(run_id)
         .fetch_one(&pool)
         .await
         .expect("load verification metadata");
-        assert_eq!(verification, (true, true));
+        assert_eq!(verification, (true, true, false, false));
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
