@@ -438,7 +438,7 @@ test("a check at E2B sees the files as they are now, and no secrets", async (t) 
     steps,
     "grep -q goodbye greet.txt && cat new.txt && test ! -e .env",
     null,
-    { args: ["--e2b=--template t --send ."], env: e2b.env },
+    { args: ["--network", "all", "--e2b=--template t --send ."], env: e2b.env },
   );
   assert.equal(r.code, 0, r.err);
   const [first, second] = e2b.calls();

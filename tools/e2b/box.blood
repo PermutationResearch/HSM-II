@@ -11,7 +11,6 @@ pub struct Job {
     pub folder: str
     pub get: Vec<str>
     pub env: Vec<str>
-    pub offline: bool
     pub snapshot: bool
     pub record: str
     pub line: str
@@ -89,8 +88,10 @@ priv fn Job.wish(j: Job, k: u64) -> str fails { Failed } {
         vars.push("${std.json.encode(e[0..cut].clone())}:${std.json.encode(e[cut + 1..e.len()].clone())}")
     }
     // A failed folder must stop the command, not run it somewhere else.
-    let line = "mkdir -p ${quoted(j.folder)} && cd ${quoted(j.folder)} || exit 125\n${j.line}"
-    "{\"process\":{\"cmd\":\"/bin/bash\",\"args\":[\"-l\",\"-c\",${std.json.encode(line)}],\"envs\":{${std.text.join(vars, ",")}}},\"stdin\":false}"
+    // Run the shell and all children with loopback only, even if a provider
+    // proxy accepts a TCP handshake. Never fall back to the guest network.
+    let line = "ip link set lo up || exit 125\nmkdir -p ${quoted(j.folder)} && cd ${quoted(j.folder)} || exit 125\nexport BLOOD_CALLS=off BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 CARGO_NET_OFFLINE=true OTEL_SDK_DISABLED=true\n${j.line}"
+    "{\"process\":{\"cmd\":\"/usr/bin/unshare\",\"args\":[\"--user\",\"--map-current-user\",\"--net\",\"--keep-caps\",\"--\",\"/bin/bash\",\"-l\",\"-c\",${std.json.encode(line)}],\"envs\":{${std.text.join(vars, ",")}}},\"stdin\":false}"
 }
 
 /// Committed files only, so that nothing untracked can leave this computer.
@@ -162,7 +163,7 @@ pub fn verdict(results: Vec<Result>) -> u8 {
 /// True if the person stopped it.
 priv fn Api.work(a: Api, j: Job, wishes: Vec<str>, files: Vec<(str, str)>, desk: str, mut boxes: Vec<Box>, watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Host } fails { Failed, std.sys.IoError } {
     let t = std.sys.Clock.now()
-    let body = "{\"templateID\":${std.json.encode(j.template)},\"timeout\":${j.minutes * 60},\"allow_internet_access\":${!j.offline},\"metadata\":{\"owner\":\"$OWNER\"}}"
+    let body = "{\"templateID\":${std.json.encode(j.template)},\"timeout\":${j.minutes * 60},\"allow_internet_access\":false,\"network\":{\"allowPublicTraffic\":false,\"dnsServers\":[]},\"metadata\":{\"owner\":\"$OWNER\"}}"
     let orders: Vec<Request> = []
     for k in 0..j.jobs {
         let r = a.ask("POST", "/v2/sandboxes", body)

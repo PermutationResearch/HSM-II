@@ -19,8 +19,9 @@ pub fn Shop.run_far(s: Shop, name: str, options: str, line: str, seconds: u64) -
     let kept = std.json.decode<Stored>(checkout(["--json", "tree", name.clone()])?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
     let cmd = std.sys.command("/usr/bin/env")
     let words: Vec<str> = ["GIT_DIR=${kept.store}", std.sys.Env.var("E2B_BIN") ?? "e2b", "run", "--minutes", "${seconds / 60 + 1}", "--rev", kept.tree.clone()]
-    if !(s.network is .All) { words.push("--offline") }
-    for w in far_options(options)? { words.push(w.clone()) }
+    let args = far_options(options)?
+    if !args.contains("--offline") { words.push("--offline") }
+    for w in args { words.push(w.clone()) }
     words.push("--")
     words.push(line.clone())
     for w in words { std.sys.arg(mut cmd, w) }

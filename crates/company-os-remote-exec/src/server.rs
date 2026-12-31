@@ -55,6 +55,8 @@ pub struct ServerConfig {
     /// server is root, so ownership keeps commands off the memory projection,
     /// the artifacts, and the server.
     pub command_uid: Option<u32>,
+    /// Require a private Linux network namespace for every uploaded executable.
+    pub offline: bool,
 }
 
 impl ServerConfig {
@@ -336,7 +338,26 @@ fn exec(state: &State, body: &[u8]) -> Result<Response> {
         .lock()
         .map_err(|_| anyhow!("exec state poisoned"))?;
     let config = &state.config;
-    let mut command = Command::new(&program);
+    // Keep the control socket reachable, but isolate the artifact and its descendants.
+    let mut command = if config.offline {
+        let mut isolated = Command::new("/usr/bin/unshare");
+        isolated
+            .args([
+                "--user",
+                "--map-current-user",
+                "--net",
+                "--keep-caps",
+                "--",
+                "/bin/sh",
+                "-ec",
+            ])
+            .arg(r#"ip link set lo up && exec "$@""#)
+            .arg("offline")
+            .arg(&program);
+        isolated
+    } else {
+        Command::new(&program)
+    };
     command
         .args(&request.args)
         .current_dir(config.workspace())
@@ -353,6 +374,15 @@ fn exec(state: &State, body: &[u8]) -> Result<Response> {
         // Own process group so a timeout kills every descendant.
         .process_group(0);
 
+    if config.offline {
+        command
+            .env("BLOOD_CALLS", "off")
+            .env("BLOOD_OFFLINE", "1")
+            .env("BLOOD_TOOLCHAIN_AUTO", "0")
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("OTEL_SDK_DISABLED", "true")
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    }
     if let Some(uid) = config.command_uid {
         command.uid(uid).gid(uid);
     }
@@ -504,4 +534,52 @@ fn read_proposal(path: &Path) -> Result<(String, MemoryProposal)> {
         return Err(anyhow!("proposal kind and content must be non-empty"));
     }
     Ok((format!("sha256:{}", sha256_hex(&bytes)), proposal))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires an E2B Linux guest with unprivileged user namespaces and iproute2"]
+fn offline_artifact_has_only_loopback() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = ServerConfig {
+        root: root.path().to_owned(),
+        run_id: Uuid::new_v4(),
+        company_id: Uuid::new_v4(),
+        verifying_key: [0; 32],
+        command_uid: None,
+        offline: true,
+    };
+    for directory in [config.memory(), config.workspace(), config.artifacts()] {
+        fs::create_dir(directory)?;
+    }
+    fs::write(config.memory().join(PROJECTION_FILE), b"{}")?;
+    let probe = br#"#!/bin/sh
+set -eu
+test "$BLOOD_CALLS/$CARGO_NET_OFFLINE/$OTEL_SDK_DISABLED" = off/true/true
+test "$1" = 'one argument'
+ip -o link show
+test "$(ip -o link show | wc -l)" -eq 1
+ip link show lo | grep -q UP
+if ip route get 192.0.2.1; then exit 1; fi
+"#;
+    let artifact = format!("sha256:{}", sha256_hex(probe));
+    upload_artifact(&config, &artifact, probe)?;
+    let server = Server::load(config)?;
+    let request = ExecRequest {
+        artifact,
+        args: vec!["one argument".into()],
+        timeout_ms: 5000,
+    };
+    let response = exec(&server.0, &serde_json::to_vec(&request)?)?;
+    let result: ExecResponse = serde_json::from_slice(&response.body)?;
+    let output = STANDARD.decode(result.stdout_b64)?;
+    let errors = STANDARD.decode(result.stderr_b64)?;
+    println!("{}", String::from_utf8_lossy(&output));
+    assert_eq!(
+        result.exit_status,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&errors)
+    );
+    Ok(())
 }

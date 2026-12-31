@@ -1,0 +1,81 @@
+namespace blood_tla
+
+priv const HEAD: str = r#"<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Counterexample · Blood TLA+</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f6f2;color:#202922;font:16px/1.5 system-ui}
+main{max-width:760px;margin:0 auto;padding:48px 20px}
+header,nav{display:flex;justify-content:space-between;align-items:center;gap:12px}
+header{border-bottom:1px solid #c4cbc2;padding-bottom:12px}
+small,b{font:600 13px ui-monospace,monospace;letter-spacing:.04em}
+small{color:#526258}h1{font-size:clamp(28px,6vw,44px);letter-spacing:-.04em;line-height:1.1;margin:28px 0 14px}
+p{white-space:pre-wrap;overflow-wrap:anywhere}section{background:white;border:1px solid #d9ded7;border-radius:14px;margin:18px 0;padding:22px;scroll-margin-top:20px}
+section:target{outline:2px solid #136758}section:last-child{border-left:5px solid #b93922}strong{color:#a8321b}
+h2{font-size:22px;letter-spacing:-.02em;margin:16px 0 4px;overflow-wrap:anywhere}
+dl{margin:18px 0 0}dt,dd,code{font:14px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
+dt{color:#55645a;margin-top:6px}dd{margin:0;padding:6px 10px;background:#f4f5f2}
+dd.changed{border-left:3px solid #137562;background:#e0f1e8}a{color:#115c50;font-weight:600;text-decoration-thickness:1px;text-underline-offset:3px;padding:6px 0}
+</style><main><header><b>BLOOD / TLA+</b><small>TLC COUNTEREXAMPLE</small></header>
+<h1>What changed at each step</h1><p>Green marks a changed value. The final step shows where TLC stopped.</p>"#
+
+priv fn safe(s: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+}
+
+/// Render the recorded states without executing any model code.
+pub fn replay(data: std.json.Value, html: bool) -> Report {
+    let trace = data.get("trace") ?? data.clone()
+    let example = trace.get("counterexample") ?? return problem("Expected a TLC JSON counterexample or blood-tla check --json result.")
+    let states = example.get("state") ?? return problem("Missing counterexample states.")
+    let edges = example.get("action") ?? std.json.Value.Null
+    let count = states.len()
+    if !states.is_array() || count == 0 { return problem("No states to replay.") }
+    let out: Vec<str> = []
+    if html { out.push(HEAD.clone()) }
+    for line in std.text.split((data.get("output") ?? std.json.Value.Null).as_str() ?? "", "\n") {
+        if line.starts_with("Error:") {
+            out.push(if html { "<strong>${safe(line)}</strong>" } else { line.clone() })
+            break
+        }
+    }
+    let previous = std.json.Value.Null
+    for i in 0..count {
+        let pair = states.at(i) ?? return problem("Invalid state.")
+        let values = pair.at(1) ?? return problem("Invalid state values.")
+        let .Object { keys, .. } = values else { return problem("Expected a state object.") }
+        let title = "Initial state"
+        let source = ""
+        if i > 0 {
+            let edge = edges.at(i - 1) ?? std.json.Value.Null
+            let action = edge.at(1) ?? std.json.Value.Null
+            let op = (action.get("name") ?? std.json.Value.Null).as_str() ?? "Transition"
+            let context = (action.get("context") ?? std.json.Value.Null).encode()
+            title = if context == "null" || context == "{}" { op.clone() } else { "$op  $context" }
+            let loc = action.get("location") ?? std.json.Value.Null
+            if (try loc.get("beginLine")) is .Ok(line) {
+                let name = (loc.get("module") ?? std.json.Value.Null).as_str() ?? "Model"
+                source = "$name.tla · line ${line.encode()}"
+            }
+        }
+        let step = i + 1
+        if html {
+            let back = if i > 0 { "<a href='#s$i'>Previous</a>" } else { "" }
+            let next = if step < count { "<a href='#s${step + 1}'>Next</a>" } else { "<a href='#s1'>Restart</a>" }
+            out.push("<section id='s$step'><nav><small>STATE $step / $count</small>$back $next</nav><h2>${safe(title)}</h2><small>${safe(source)}</small><dl>")
+        } else { out.push("$step / $count  $title  $source") }
+        for j in 0..keys.len() {
+            let k = keys[j]
+            let value = (values.get(k) ?? std.json.Value.Null).encode()
+            let changed = i > 0 && (previous.get(k) ?? std.json.Value.Null).encode() != value
+            if html {
+                let style = if changed { "changed" } else { "" }
+                out.push("<dt>${safe(k)}</dt><dd class='$style'>${safe(value)}</dd>")
+            } else if i == 0 || changed { out.push("  $k = $value") }
+        }
+        if html { out.push("</dl></section>") }
+        previous = values.clone()
+    }
+    if html { out.push("</main></html>") }
+    Report { status: "replayed", output: std.text.join(out, "\n") }
+}

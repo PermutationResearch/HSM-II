@@ -1939,8 +1939,8 @@ folders may be uploaded. The files go as they are at that moment, without
 ignored files and secrets. The model still works here, under the limits below,
 and never gets the E2B key.
 
-The sandbox has no internet unless you say `--network all`, so use a
-`--template` that has what the check needs. If E2B itself fails, the run stops
+E2B checks run offline even with `--network all`. Choose a `--template`
+that already contains the dependencies. If E2B itself fails, the run stops
 without blaming the model, and `code-agent resume` goes on with it.
 
 ## Which model

@@ -15,10 +15,24 @@ arguments. The exit code of one job becomes yours. Several jobs give 0 or 1.
 125 means that a sandbox, a copy or the connection failed, 130 that you
 stopped it.
 
+## Offline builds
+
+Every new sandbox denies outbound internet and public ingress. A separate
+Linux network namespace gives the build and its children only loopback.
+The template needs `/usr/bin/unshare` with user namespaces, `--map-current-user`,
+`--keep-caps`, and the `ip` command. If setup fails the command does not run.
+The older `--offline` flag is accepted for compatibility.
+
+Choose a template with the compiler and dependencies already installed.
+The shell disables Blood call logging and automatic downloads, sets Cargo
+to offline mode and sets `OTEL_SDK_DISABLED=true` to suppress agent exports
+even to a loopback collector. The host still uses E2B's API to create and
+destroy sandboxes, submit commands and transfer inputs and results.
+
 ## What leaves this computer
 
-Nothing, unless `--send` names it, and then only from a commit (`--rev`), so
-no ignored or untracked file goes along. `--send .` is everything committed,
+Commands and explicit `--env` values go to E2B. Only `--send` uploads project
+files, drawn from the selected Git revision (`--rev`). `--send .` is everything committed,
 also business records. Changes to tracked files that are not committed yet:
 
     e2b run --rev "$(git stash create)" --send tools -- ...

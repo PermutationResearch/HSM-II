@@ -298,7 +298,16 @@ fn start_process(
     let length = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
     let message: Value = serde_json::from_slice(&body[5..5 + length])?;
     let process = &message["process"];
-    let args: Vec<String> = serde_json::from_value(process["args"].clone())?;
+    let mut args: Vec<String> = serde_json::from_value(process["args"].clone())?;
+    if args.iter().any(|a| a == "--run-id") {
+        // The fake envd executes a fixture on the test host, which may be macOS.
+        let i = args
+            .iter()
+            .position(|a| a == "--offline")
+            .expect("offline flag");
+        assert_eq!(args[i + 1], "true");
+        args.drain(i..=i + 1);
+    }
     let mut child = Command::new(process["cmd"].as_str().unwrap_or_default())
         .args(&args)
         .env_clear()
@@ -472,7 +481,10 @@ fn sandbox_boots_runs_and_is_deleted_through_the_e2b_protocol() {
     assert_eq!(body["templateID"], "companyos-execd");
     assert_eq!(body["timeout"], 300);
     assert_eq!(body["allow_internet_access"], false);
-    assert_eq!(body["network"], json!({ "allowPublicTraffic": false }));
+    assert_eq!(
+        body["network"],
+        json!({ "allowPublicTraffic": false, "dnsServers": [] })
+    );
     assert_eq!(body["metadata"]["companyos_run_id"], run.run_id.to_string());
     assert!(
         requests.iter().any(|request| request.method == "DELETE"
@@ -505,7 +517,7 @@ fn sandbox_boots_runs_and_is_deleted_through_the_e2b_protocol() {
 }
 
 #[test]
-fn egress_allowlist_reaches_the_create_request_over_default_deny() {
+fn external_egress_is_refused_before_create() {
     let fake = FakeE2b::start();
     let dir = tempfile::tempdir().expect("tempdir");
     let root = sandbox_root(&dir);
@@ -515,24 +527,15 @@ fn egress_allowlist_reaches_the_create_request_over_default_deny() {
     let mut spec = run.spec();
     spec.egress_allow = vec!["localhost".into(), "api.github.com".into()];
 
-    let sandbox = provider.provision(&spec).expect("sandbox should boot");
-    sandbox.destroy().expect("destroy");
-
-    let requests = fake.requests();
-    let create = requests
-        .iter()
-        .find(|request| request.path == "/v2/sandboxes")
-        .expect("create request");
-    let body: Value = serde_json::from_slice(&create.body).expect("create body");
-    assert_eq!(
-        body["network"],
-        json!({
-            "allowPublicTraffic": false,
-            "allowOut": ["api.github.com"],
-            "denyOut": ["0.0.0.0/0"],
-        })
+    let error = provider
+        .provision(&spec)
+        .err()
+        .expect("egress must be refused");
+    assert!(error.to_string().contains("E2B is offline"), "{error}");
+    assert!(
+        fake.requests().is_empty(),
+        "unexpected control plane request"
     );
-    assert!(body.get("allow_internet_access").is_none(), "{body}");
     release(&root);
 }
 

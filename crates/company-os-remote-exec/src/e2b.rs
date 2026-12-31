@@ -4,7 +4,7 @@
 //! Provisioning one run:
 //!
 //! 1. `POST /v2/sandboxes` on the control plane, with public traffic off and
-//!    egress built from [`SandboxSpec::egress_allow`].
+//!    internet disabled. Reject non-loopback egress before provisioning.
 //! 2. Through envd (port 49983): create the directory layout, upload the
 //!    memory projection, then make it read-only.
 //! 3. Start the exec server with envd `process.Process/Start` and keep that
@@ -201,8 +201,8 @@ impl SandboxProvider for E2bProvider {
                 spec.shape
             );
         }
-        let egress = egress_policy(&spec.egress_allow)?;
-        let mut body = json!({
+        require_offline(&spec.egress_allow)?;
+        let body = json!({
             "templateID": self.config.template_id,
             "timeout": spec.max_lifetime.as_secs().max(1),
             "autoPause": false,
@@ -210,11 +210,9 @@ impl SandboxProvider for E2bProvider {
                 "companyos_company_id": spec.company_id.to_string(),
                 "companyos_run_id": spec.run_id.to_string(),
             },
-            "network": egress.network,
+            "allow_internet_access": false,
+            "network": { "allowPublicTraffic": false, "dnsServers": [] },
         });
-        if let Some(allowed) = egress.allow_internet_access {
-            body["allow_internet_access"] = Value::Bool(allowed);
-        }
         let control = self.control();
         let response = control.request("POST", "/v2/sandboxes", Some(&body))?;
         if !matches!(response.status, 200 | 201) {
@@ -276,51 +274,14 @@ struct CreateResponse {
     domain: Option<String>,
 }
 
-struct EgressPolicy {
-    allow_internet_access: Option<bool>,
-    network: Value,
-}
-
-/// Map an allowlist onto E2B's create fields. No entries means no internet.
-/// Entries become `allowOut` with a default-deny `denyOut`, which both E2B
-/// and ECW require before they honour domain entries.
-fn egress_policy(entries: &[String]) -> Result<EgressPolicy> {
-    let mut allow: Vec<String> = Vec::new();
+fn require_offline(entries: &[String]) -> Result<()> {
     for raw in entries {
-        let entry = raw.trim().to_ascii_lowercase();
-        if matches!(entry.as_str(), "localhost" | "127.0.0.1" | "::1") {
-            continue;
-        }
-        if matches!(entry.as_str(), "*" | "0.0.0.0/0" | "::/0") {
-            bail!("egress entry {entry} would allow every destination; list destinations");
-        }
-        let host = entry.strip_prefix("*.").unwrap_or(&entry);
-        let well_formed = !host.is_empty()
-            && host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '/'));
-        if !well_formed {
-            bail!("egress entry {raw:?} is not a domain, wildcard domain, IP, or CIDR");
-        }
-        if !allow.contains(&entry) {
-            allow.push(entry);
+        let entry = raw.trim();
+        if !entry.eq_ignore_ascii_case("localhost") && !matches!(entry, "127.0.0.1" | "::1") {
+            bail!("E2B is offline. External egress is forbidden");
         }
     }
-    Ok(if allow.is_empty() {
-        EgressPolicy {
-            allow_internet_access: Some(false),
-            network: json!({ "allowPublicTraffic": false }),
-        }
-    } else {
-        EgressPolicy {
-            allow_internet_access: None,
-            network: json!({
-                "allowPublicTraffic": false,
-                "allowOut": allow,
-                "denyOut": ["0.0.0.0/0"],
-            }),
-        }
-    })
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -422,6 +383,8 @@ impl E2bSandbox {
             encode_base64_key_material(&spec.verifying_key),
             "--max-lifetime-secs".to_owned(),
             lifetime,
+            "--offline".to_owned(),
+            "true".to_owned(),
             "--listen".to_owned(),
             listen,
         ];
@@ -834,9 +797,8 @@ fn sh_quote(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{egress_policy, sh_quote, E2bConfig};
+    use super::{require_offline, sh_quote, E2bConfig};
     use crate::provider::SandboxShape;
-    use serde_json::json;
 
     const SHAPE: SandboxShape = SandboxShape {
         vcpus: 2,
@@ -851,31 +813,22 @@ mod tests {
     }
 
     #[test]
-    fn no_destinations_means_no_internet() {
-        let policy = egress_policy(&["localhost".into(), "127.0.0.1".into()]).expect("policy");
-        assert_eq!(policy.allow_internet_access, Some(false));
-        assert_eq!(policy.network, json!({ "allowPublicTraffic": false }));
-    }
-
-    #[test]
-    fn destinations_become_an_allowlist_over_default_deny() {
-        let policy =
-            egress_policy(&["API.GitHub.com".into(), "*.pypi.org".into()]).expect("policy");
-        assert_eq!(policy.allow_internet_access, None);
-        assert_eq!(
-            policy.network,
-            json!({
-                "allowPublicTraffic": false,
-                "allowOut": ["api.github.com", "*.pypi.org"],
-                "denyOut": ["0.0.0.0/0"],
-            })
-        );
-    }
-
-    #[test]
-    fn allow_everything_entries_are_refused() {
-        for entry in ["*", "0.0.0.0/0", "::/0", "exa mple.com"] {
-            assert!(egress_policy(&[entry.into()]).is_err(), "{entry} accepted");
+    fn only_loopback_destinations_are_accepted() {
+        require_offline(&[]).expect("empty");
+        require_offline(&["LOCALHOST".into(), "127.0.0.1".into(), "::1".into()]).expect("loopback");
+        for entry in [
+            "*",
+            "0.0.0.0/0",
+            "::/0",
+            "exa mple.com",
+            "*.pypi.org",
+            "api.github.com",
+            "1.1.1.1",
+        ] {
+            assert!(
+                require_offline(&[entry.into()]).is_err(),
+                "{entry} accepted"
+            );
         }
     }
 

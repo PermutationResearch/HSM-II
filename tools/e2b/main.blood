@@ -26,7 +26,7 @@ priv enum Command {
         get: Vec<str>,
         @cli.Command(help: "Set a variable for the command", value_name: "NAME=VALUE")
         env: Vec<str>,
-        @cli.Command(help: "Give the sandboxes no internet")
+        @cli.Command(help: "Compatibility flag. All sandboxes are offline.")
         offline: bool,
         @cli.Command(help: "If the command succeeds, keep the sandbox's state as a template")
         snapshot: bool,
@@ -53,13 +53,13 @@ priv fn run(command: Command) -> u8 needs { std.sys.Host } fails { Failed, std.s
     if key.is_empty() { fail Failed { why: "set E2B_API_KEY" } }
     let api = Api { key, base: std.sys.Env.var("E2B_API_URL") ?? "https://api.e2b.app", boxes: std.sys.Env.var("E2B_SANDBOX_URL") ?? "https://sandbox.e2b.app" }
     match command {
-        .Run { jobs, minutes, template, send, rev, folder, get, env, offline, snapshot, record, words } => {
+        .Run { jobs, minutes, template, send, rev, folder, get, env, snapshot, record, words, .. } => {
             if words.is_empty() { fail Failed { why: "say what to run: e2b run -- COMMAND" } }
             if jobs == 0 || jobs > 100 { fail Failed { why: "--jobs is from 1 to 100" } }
             if minutes == 0 { fail Failed { why: "--minutes must be at least 1" } }
             // One word is a shell command, several are a program and its arguments.
             let line = if words.len() == 1 { words[0].clone() } else { std.text.join([quoted(w) for w in words], " ") }
-            api.run(Job { jobs, minutes, template: template.clone(), send: send.clone(), rev: rev.clone(), folder: folder.clone(), get: get.clone(), env: env.clone(), offline, snapshot, record: record.clone() ?? "", line })?
+            api.run(Job { jobs, minutes, template: template.clone(), send: send.clone(), rev: rev.clone(), folder: folder.clone(), get: get.clone(), env: env.clone(), snapshot, record: record.clone() ?? "", line })?
         },
         .Ls {} => {
             for b in api.mine()? { std.sys.Stdio.write_out("${b.sandboxID}  ${b.state}  ${b.templateID}  since ${b.startedAt}\n")? }

@@ -261,14 +261,10 @@ in a microVM needs a Linux build of the target.
 
 1. `POST /v2/sandboxes` with `templateID`, `timeout` (the spec's
    `max_lifetime`), `autoPause: false`, the run and company ids as metadata,
-   and `network.allowPublicTraffic: false`.
-   - Egress comes from `SandboxSpec::egress_allow`. The host passes the
-     ceiling it will sign into the grant, because it provisions before it
-     issues the grant.
-   - No entries sends `allow_internet_access: false`. Entries become
-     `allowOut` over `denyOut: ["0.0.0.0/0"]`, which both E2B and ECW need
-     before they honour domain entries.
-   - Loopback entries are dropped. `*`, `0.0.0.0/0`, and `::/0` are refused.
+   `allow_internet_access: false`, `network.allowPublicTraffic: false` and
+   `network.dnsServers: []`. The provider rejects external destinations in
+   `SandboxSpec::egress_allow` before contacting E2B or ECW. Only an empty
+   list or loopback entries are accepted.
 2. Through envd at `49983-<id>.<domain>`, using `X-Access-Token` and
    `Authorization: Basic <user>:`, it:
    - creates the layout;
@@ -277,7 +273,11 @@ in a microVM needs a Linux build of the target.
 3. It starts the exec server with `process.Process/Start` and keeps that
    Connect stream open on a thread, as the SDK's background mode does. It then
    waits for the listening banner, and for the port host to forward a request
-   (the server's 401 to a grantless probe).
+   (the server's 401 to a grantless probe). The template must contain the
+   updated exec server with `--offline true`, util-linux, iproute2 and
+   support for unprivileged user namespaces. Each executable runs in its
+   own network namespace with loopback only. A missing prerequisite stops
+   execution. Pre-stage all toolchains and dependencies.
 4. Exec traffic goes to `https://<port>-<id>.<domain>` with
    `e2b-traffic-access-token`. `DELETE /sandboxes/{id}` runs on destroy and on
    drop; 202 (ECW's queued delete) and 404 count as gone.

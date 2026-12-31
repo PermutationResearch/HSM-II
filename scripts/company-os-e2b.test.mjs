@@ -27,7 +27,7 @@ function provider({ brokenUpload = false, passed = true } = {}) {
     async create(template, opts) {
       assert.equal(template, "base");
       assert.equal(opts.allowInternetAccess, false);
-      assert.equal(opts.network.allowPublicTraffic, false);
+      assert.deepEqual(opts.network, { allowPublicTraffic: false, dnsServers: [] });
       assert.equal(opts.lifecycle.onTimeout, "kill");
       assert.ok(opts.timeoutMs > 0 && opts.timeoutMs <= 60_000);
       const sandboxId = "test-" + created.length;
@@ -44,6 +44,9 @@ function provider({ brokenUpload = false, passed = true } = {}) {
         },
         commands: {
           async run(command, { timeoutMs }) {
+            assert.ok(command.includes("exec /usr/bin/unshare --user --map-current-user --net --keep-caps --"));
+            assert.ok(command.includes('ip link set lo up && exec "$@"'));
+            assert.ok(command.includes("CARGO_NET_OFFLINE=true OTEL_SDK_DISABLED=true"));
             assert.ok(timeoutMs > 0 && timeoutMs < opts.timeoutMs);
             const [, n, variant, repeat] = command.match(
               /--case (\d+) --variant (baseline|candidate) --repeat (\d+)$/,

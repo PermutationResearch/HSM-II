@@ -1,0 +1,110 @@
+namespace blood_tla
+
+/// Keep executable paths and compiler options on the host side of the MCP boundary.
+pub struct Report {
+    pub status: str
+    pub output: str
+    pub trace: str = "null"
+}
+
+pub fn Report.failed(r: Report) -> bool {
+    r.status == "error" || r.status == "violation"
+}
+
+pub fn Report.json(r: Report) -> str {
+    "{\"status\":${std.json.encode(r.status)},\"output\":${std.json.encode(r.output)},\"trace\":${r.trace}}"
+}
+
+pub fn problem(why: str) -> Report { Report { status: "error", output: why.clone() } }
+
+priv fn module_name(spec: str) -> str {
+    for line in std.text.split(spec, "\n") {
+        let s = std.text.trim(line)
+        if !s.starts_with("----") { continue }
+        let words = std.text.split_whitespace(std.text.trim_matches(s, "-"))
+        if words.len() < 2 || words[0] != "MODULE" { continue }
+        let name = words[1]
+        for i in 0..name.len() {
+            let b = name.byte(i)
+            if !(b == 95 || b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122) { return "" }
+        }
+        return name.clone()
+    }
+    ""
+}
+
+priv fn compact(log: str) -> str {
+    let lines: Vec<str> = []
+    for line in std.text.split(log, "\n") {
+        if line.starts_with("Parsing file ") || line.starts_with("Semantic processing of module ") || line.starts_with("Linting of module ") { continue }
+        lines.push(line.clone())
+    }
+    let text = std.text.trim(std.text.join(lines, "\n"))
+    if text.len() <= 24_000 { return text.clone() }
+    let end: u64 = 12_000
+    let tail = text.len() - end
+    while !std.text.is_char_boundary(text, end) { end -= 1 }
+    while !std.text.is_char_boundary(text, tail) { tail += 1 }
+    "${text[0..end]}\n[output truncated]\n${text[tail..text.len()]}"
+}
+
+priv fn java_args(mode: str, name: str) -> Vec<str> {
+    if mode == "parse" { return ["tla2sany.SANY", "-error-codes", "$name.tla"] }
+    if mode == "symbols" { return ["tla2sany.SANY", "-error-codes", "-d", "$name.tla", "mt"] }
+    let args: Vec<str> = ["tlc2.TLC", "-noGenerateSpecTE", "-workers", "1", "-config", "$name.cfg"]
+    for x in ["-dumpTrace", "json", "trace.json"] { args.push(x.clone()) }
+    if mode == "smoke" || mode == "explore" {
+        let traces = if mode == "smoke" { "num=50" } else { "file=sample,num=1" }
+        for x in ["-seed", "1", "-depth", "20", "-simulate", traces] { args.push(x.clone()) }
+    }
+    args.push("$name.tla")
+    args
+}
+
+priv fn verify(mode: str, name: str, spec: str, config: str) -> Report needs { std.sys.Host } fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let jar = std.sys.Env.var("TLA2TOOLS_JAR") ?? "$home/.local/share/blood-tla/tla2tools.jar"
+    if !jar.starts_with("/") || !(std.sys.Fs.exists(jar) ?? false) {
+        return problem("Set TLA2TOOLS_JAR to the absolute path of tla2tools.jar.")
+    }
+    let temp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let dir = std.path.join(temp, "blood-tla-${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    std.sys.Fs.write_atomic("$dir/$name.tla", spec)?
+    if !config.is_empty() { std.sys.Fs.write_atomic("$dir/$name.cfg", config)? }
+    let cmd = std.sys.command(std.sys.Env.var("BLOOD_TLA_JAVA") ?? "java")
+    std.sys.in_dir(mut cmd, dir)
+    std.sys.timeout(mut cmd, if mode == "check" { 60_000_000_000 } else { 10_000_000_000 })
+    for x in ["-Xmx384m", "-XX:+UseParallelGC", "-Djava.io.tmpdir=$dir", "-cp", jar] { std.sys.arg(mut cmd, x) }
+    for x in java_args(mode, name) { std.sys.arg(mut cmd, x) }
+    let result = std.sys.Process.run_status(cmd)?
+    let ok = result.status is .Code { code: 0 }
+    let output = compact("${result.stdout}\n${result.stderr}")
+    if mode == "parse" || mode == "symbols" {
+        if !ok { return problem(output) }
+        return Report { status: "parsed", output: "$name passed SANY.\n$output" }
+    }
+    let raw = std.sys.Fs.read_text("$dir/trace.json") ?? ""
+    let trace = if raw.len() <= 200_000 && (try std.json.Value.parse(raw)) is .Ok(v) { v.encode() } else { "null" }
+    if !ok {
+        let bad = trace != "null" || output.contains("Deadlock reached") || output.contains("is violated") || output.contains("Temporal properties were violated")
+        return Report { status: if bad { "violation" } else { "error" }, output, trace }
+    }
+    if mode == "check" {
+        if !output.contains("Model checking completed. No error has been found.") { return problem(output) }
+        return Report { status: "checked", output }
+    }
+    if !output.contains("Simulation using seed") { return problem(output) }
+    let sample = if mode == "explore" { compact(std.sys.Fs.read_text("$dir/sample_0_0") ?? return problem("TLC did not produce a sample trace.")) } else { "" }
+    Report { status: "simulated", output: "Sample only. This is not exhaustive.\n$output\n$sample" }
+}
+
+pub fn run_model(mode: str, spec: str, config: str) -> Report needs { std.sys.Host } {
+    let name = module_name(spec)
+    if name.is_empty() { return problem("Expected a TLA+ header such as ---- MODULE Claim ----") }
+    if mode != "parse" && mode != "symbols" && std.text.trim(config).is_empty() { return problem("TLC needs the model configuration (.cfg).") }
+    try { verify(mode, name, spec, config)? } catch {
+        std.sys.IoError { kind, path } => problem("Model run failed at $path: ${kind.message()}")
+    }
+}

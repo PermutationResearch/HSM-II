@@ -1,0 +1,50 @@
+namespace blood_tla
+
+pub fn known(mode: str) -> bool {
+    mode == "parse" || mode == "symbols" || mode == "smoke" || mode == "explore" || mode == "check"
+}
+
+priv fn cli_run(args: [str]) -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let help = "blood-tla parse|symbols|check|smoke|explore MODEL.tla [MODEL.cfg] [--json]\nblood-tla replay TRACE.json [--html]\nblood-tla mcp"
+    if args.len() == 0 || args[0] == "--help" { std.sys.Stdio.write_out("$help\n")?; return 0 }
+    let mode = args[0]
+    if mode == "catalog" && args.len() == 1 { std.sys.Stdio.write_out("${catalog()}\n")?; return 0 }
+    if mode == "tool" && args.len() == 2 {
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        let data = std.json.Value.parse(std.text.from_utf8_lossy(input.view_of())) ?? std.json.Value.Null
+        let r = invoke(args[1], data)
+        std.sys.Stdio.write_out("${r.json()}\n")?
+        return if r.status == "violation" { 1 } else if r.failed() { 2 } else { 0 }
+    }
+    if mode == "mcp" && args.len() == 1 { serve()?; return 0 }
+    if mode == "replay" && (args.len() == 2 || args.len() == 3 && args[2] == "--html") {
+        let input = std.json.Value.parse(std.sys.Fs.read_text(args[1])?) ?? std.json.Value.Null
+        let r = replay(input, args.len() == 3)
+        if r.failed() { std.sys.Stdio.eprintln(r.output); return 2 }
+        std.sys.Stdio.write_out("${r.output}\n")?
+        return 0
+    }
+    let json = args[args.len() - 1] == "--json"
+    let n = if json { args.len() - 1 } else { args.len() }
+    let syntax = mode == "parse" || mode == "symbols"
+    if !known(mode) || n < 2 || n > 3 || syntax && n == 3 || !args[1].ends_with(".tla") {
+        std.sys.Stdio.eprintln(help)
+        return 2
+    }
+    let path = args[1]
+    let spec = std.sys.Fs.read_text(path)?
+    let cfg = if n == 3 { args[2].clone() } else { "${path[0..path.len() - 4]}.cfg" }
+    let config = if syntax { "" } else { std.sys.Fs.read_text(cfg)? }
+    let report = run_model(mode, spec, config)
+    let text = if json { report.json() } else { "[${report.status}] ${report.output}" }
+    std.sys.Stdio.write_out("$text\n")?
+    if report.status == "violation" { 1 } else if report.failed() { 2 } else { 0 }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { cli_run(std.os.args())? } catch {
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("Expected UTF-8 text."); 2 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 2 }
+    }
+}

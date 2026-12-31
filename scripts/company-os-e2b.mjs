@@ -36,14 +36,20 @@ async function runSandbox(Sandbox, image, args) {
       lifecycle: { onTimeout: "kill" },
       requestTimeoutMs: 20_000,
       allowInternetAccess: false,
-      network: { allowPublicTraffic: false },
+      network: { allowPublicTraffic: false, dnsServers: [] },
       metadata: { purpose: "company-os-regression" },
     });
     stage = "upload";
     await sandbox.files.write(path, image, { requestTimeoutMs: 20_000 });
     stage = "execution";
     // Only fixed paths and matrix values enter the remote shell.
-    const command = `chmod 700 ${path} && exec ${path} ${args.join(" ")}`;
+    const command = [
+      `chmod 700 ${path} && exec /usr/bin/unshare --user --map-current-user --net --keep-caps --`,
+      `/bin/sh -ec 'ip link set lo up && exec "$@"' offline`,
+      "env BLOOD_CALLS=off BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN_AUTO=0 CARGO_NET_OFFLINE=true OTEL_SDK_DISABLED=true",
+      path,
+      ...args,
+    ].join(" ");
     const { stdout, exitCode } = await sandbox.commands.run(command, { timeoutMs: commandMs });
     if (exitCode !== 0) throw new Error("Nonzero exit");
     return { stdout, sandbox_id: sandbox.sandboxId };

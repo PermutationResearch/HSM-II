@@ -47,6 +47,7 @@ fn run() -> anyhow::Result<()> {
     let mut verifying_key = None;
     let mut lifetime = None;
     let mut command_uid = None;
+    let mut offline = false;
     let mut guest = false;
     let mut workspace_tag: Option<String> = None;
     let mut listen = "127.0.0.1:0".to_owned();
@@ -73,6 +74,7 @@ fn run() -> anyhow::Result<()> {
                 ))
             }
             "--listen" => listen = value,
+            "--offline" => offline = value.parse().context("--offline")?,
             "--command-uid" => command_uid = Some(value.parse().context("--command-uid")?),
             "--workspace-tag" => workspace_tag = Some(value),
             "--guest" => guest = value.parse().context("--guest")?,
@@ -85,6 +87,7 @@ fn run() -> anyhow::Result<()> {
         company_id: company_id.ok_or_else(|| anyhow!("--company-id is required"))?,
         verifying_key: verifying_key.ok_or_else(|| anyhow!("--verifying-key is required"))?,
         command_uid,
+        offline,
     };
     let lifetime = lifetime.ok_or_else(|| anyhow!("--max-lifetime-secs is required"))?;
     if lifetime.is_zero() {

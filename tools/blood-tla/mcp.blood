@@ -1,0 +1,87 @@
+namespace blood_tla
+
+priv fn field(v: std.json.Value, key: str) -> str {
+    (v.get(key) ?? std.json.Value.Null).as_str() ?? ""
+}
+
+priv fn tool(name: str, about: str, model: bool) -> str {
+    let spec = "\"spec\":{\"type\":\"string\",\"description\":\"Complete TLA+ module text, including its MODULE header. Standard library imports only.\"}"
+    let cfg = "\"config\":{\"type\":\"string\",\"description\":\"TLC .cfg contents, including properties to check.\"}"
+    let fields = if model { "$spec,$cfg" } else { spec.clone() }
+    let keys = if model { "[\"spec\",\"config\"]" } else { "[\"spec\"]" }
+    "{\"name\":\"$name\",\"description\":${std.json.encode(about)},\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":$keys,\"additionalProperties\":false}}"
+}
+
+pub fn catalog() -> str {
+    let items: Vec<str> = [
+        r#"{"name":"replay","description":"Read a TLC counterexample and show changed variables, actions and source lines in order.","inputSchema":{"type":"object","properties":{"trace":{"type":"object","description":"JSON trace returned by check."}},"required":["trace"],"additionalProperties":false}}"#,
+        tool("parse", "Check TLA+ syntax, names and levels with SANY. Does not check invariants.", false),
+        tool("symbols", "Inspect the SANY module table and defined symbols in a TLA+ specification.", false),
+        tool("smoke", "Sample 50 TLC traces to depth 20 for quick feedback. Cannot establish safety.", true),
+        tool("explore", "Show one seeded TLC execution as a sequence of states and actions.", true),
+        tool("check", "Check a finite TLA+ model with TLC. Return reachable state counts or a counterexample. Limit 60 seconds.", true),
+    ]
+    "{\"tools\":[${std.text.join(items, ",")}]}"
+}
+
+pub fn invoke(mode: str, args: std.json.Value) -> Report needs { std.sys.Host } {
+    if mode == "replay" { return replay(args, false) }
+    if !known(mode) { return problem("Unknown tool.") }
+    run_model(mode, field(args, "spec"), field(args, "config"))
+}
+
+priv fn error_reply(id: str, code: i32, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn rpc(line: str) -> str needs { std.sys.Host } {
+    let request = std.json.Value.parse(line) ?? return error_reply("null", -32700, "Invalid JSON")
+    let method = field(request, "method")
+    let id = (request.get("id") ?? std.json.Value.Null).encode()
+    if field(request, "jsonrpc") != "2.0" || method.is_empty() { return error_reply(id, -32600, "Invalid Request") }
+    if (try request.get("id")) is .Err(_) { return "" }
+    let p = request.get("params") ?? std.json.Value.Null
+    let result = match method {
+        "initialize" => {
+            let version = match field(p, "protocolVersion") {
+                "2024-11-05" => "2024-11-05",
+                "2025-03-26" => "2025-03-26",
+                _ => "2025-06-18",
+            }
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"blood-tla\",\"version\":\"0.1.0\"}}"
+        },
+        "ping" => "{}",
+        "tools/list" => catalog(),
+        "tools/call" => {
+            let mode = field(p, "name")
+            if !known(mode) && mode != "replay" { return error_reply(id, -32602, "Unknown tool") }
+            let args = p.get("arguments") ?? std.json.Value.Null
+            let r = invoke(mode, args)
+            let text = std.json.encode("[${r.status}] ${r.output}")
+            "{\"content\":[{\"type\":\"text\",\"text\":$text}],\"isError\":${r.failed()},\"structuredContent\":${r.json()}}"
+        },
+        _ => return error_reply(id, -32601, "Unknown method"),
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+/// MCP uses newline-delimited JSON. A pipe read may split or combine messages.
+pub fn serve() needs { std.sys.Host } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    while true {
+        let eof = std.sys.Stdio.read_in(mut input)? == 0
+        if eof { input.push_str("\n") }
+        let bytes = input.view_of()
+        let start: u64 = 0
+        for i in 0..bytes.len() {
+            if bytes[i] != 10 { continue }
+            let line = std.text.trim(std.text.from_utf8_lossy(bytes[start..i]))
+            start = i + 1
+            if line.is_empty() { continue }
+            let reply = rpc(line)
+            if !reply.is_empty() { std.sys.Stdio.write_out("$reply\n")? }
+        }
+        if eof { break }
+        input.consume(start)
+    }
+}
