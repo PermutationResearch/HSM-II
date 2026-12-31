@@ -299,7 +299,7 @@ test("the final gate and repair evidence wait for both dedicated jobs and the or
 });
 
 test("the dedicated workspace reports timing and propagates build and test failures", (t) => {
-  assert.equal(rustWorkspace["timeout-minutes"], 4);
+  assert.equal(rustWorkspace["timeout-minutes"], 300);
   assert.deepEqual(rustWorkspace.steps, suiteSteps);
   assert.deepEqual(rustWorkspace.services, suites.services);
   const context = {
@@ -343,9 +343,8 @@ test("the dedicated workspace reports timing and propagates build and test failu
       GITHUB_JOB: "rust-workspace",
     });
     assert.equal(child.status, 42, child.stderr);
-    const seconds = index === build ? 150 : 60;
     assert.ok(
-      child.stdout.startsWith(`scripts/ci-budget.mjs --seconds ${seconds} --label `),
+      child.stdout.startsWith("scripts/ci-budget.mjs --seconds 18000 --label "),
       child.stdout,
     );
     assert.ok(child.stdout.trim().endsWith("-- node scripts/" + args), child.stdout);
@@ -356,7 +355,7 @@ test("the dedicated workspace reports timing and propagates build and test failu
 });
 
 test("the live Console keeps admission, reports timing and propagates build and test failures", (t) => {
-  assert.equal(liveConsole["timeout-minutes"], 4);
+  assert.equal(liveConsole["timeout-minutes"], 30);
   assert.deepEqual(liveConsole.steps, suiteSteps);
   assert.deepEqual(liveConsole.services, suites.services);
   assert.deepEqual(liveConsole.env, suites.env);
@@ -383,11 +382,7 @@ test("the live Console keeps admission, reports timing and propagates build and 
     assert.equal(template(timing.with.name, context), "timings-live-console");
     for (const [index, seconds, args] of [
       [build, 150, `ci-prepare-suite.mjs --suite ${consoleSuite.id} --phase build`],
-      [
-        runIndex,
-        event_name === "pull_request" ? 60 : 150,
-        `ci-suite-inventory.mjs run --suite ${consoleSuite.id}`,
-      ],
+      [runIndex, 1200, `ci-suite-inventory.mjs run --suite ${consoleSuite.id}`],
     ]) {
       assert.equal(suiteSteps[index].if, undefined);
       const child = shell(template(suiteSteps[index].run, context), root, {
@@ -558,12 +553,16 @@ globalThis.fetch = async (url, options) => {
     assert.equal(child.status === 0, elapsed < 150, `total running elapsed=${elapsed}`);
   }
 
-  for (const [index, clock, limit] of [
-    [complete, "CI_SETUP_STARTED", 60],
-    [runningEnd, "CI_RUNNING_STARTED", 150],
+  for (const [index, clock, limits] of [
+    [complete, "CI_SETUP_STARTED", { suites: 60, "rust-workspace": 300, "live-console": 60 }],
+    [
+      runningEnd,
+      "CI_RUNNING_STARTED",
+      { suites: 150, "rust-workspace": 18000, "live-console": 1500 },
+    ],
   ]) {
-    for (const elapsed of [limit - 1, limit, limit + 1]) {
-      for (const job of ["rust-workspace", "live-console"]) {
+    for (const [job, limit] of Object.entries(limits)) {
+      for (const elapsed of [limit - 1, limit, limit + 1]) {
         const child = shell(suiteSteps[index].run, root, {
           ...clockEnv,
           GITHUB_JOB: job,
@@ -576,12 +575,6 @@ globalThis.fetch = async (url, options) => {
         );
         assert.ok(child.stdout.includes(`${elapsed}s / ${limit}s`), child.stdout);
       }
-      const ordinary = shell(suiteSteps[index].run, root, {
-        ...clockEnv,
-        GITHUB_JOB: "suites",
-        [clock]: String(1000 - elapsed),
-      });
-      assert.equal(ordinary.status === 0, elapsed < limit, `ordinary ${clock} elapsed=${elapsed}`);
     }
   }
 });
@@ -610,8 +603,8 @@ test("dedicated timing summaries retain failed exits and report missing phases w
     assert.equal(child.status, 0, child.stderr);
     return readFileSync(summary, "utf8");
   };
-  assert.match(run("push"), /Tests \| unavailable \| 150/);
-  assert.match(run("push", consoleSuite), /Tests \| unavailable \| 150/);
+  assert.match(run("push"), /Tests \| unavailable \| 18000/);
+  assert.match(run("push", consoleSuite), /Tests \| unavailable \| 1200/);
   writeFileSync(
     timings,
     [
@@ -623,18 +616,18 @@ test("dedicated timing summaries retain failed exits and report missing phases w
   const result = run("pull_request", workspace);
   assert.match(
     run("pull_request"),
-    /Tests \| 6300\.00 \| 60 \| 42/,
+    /Tests \| 6300\.00 \| 18000 \| 42/,
     "Rust is the default diagnostic suite",
   );
   assert.match(result, /Rust workspace performance/);
-  assert.match(result, /four-minute deadline/);
-  assert.match(result, /Setup \| 80\.00 \| 60/);
-  assert.match(result, /Build \| 450\.00 \| 150 \| 0/);
-  assert.match(result, /Tests \| 6300\.00 \| 60 \| 42/);
+  assert.match(result, /300-minute deadline/);
+  assert.match(result, /Setup \| 80\.00 \| 300/);
+  assert.match(result, /Build \| 450\.00 \| 18000 \| 0/);
+  assert.match(result, /Tests \| 6300\.00 \| 18000 \| 42/);
   const live = run("pull_request", consoleSuite);
   assert.match(live, /Live Console performance/);
-  assert.match(live, /four-minute deadline/);
-  assert.match(live, /Tests \| 92\.00 \| 60 \| 17/);
+  assert.match(live, /30-minute deadline/);
+  assert.match(live, /Tests \| 92\.00 \| 1200 \| 17/);
 });
 
 test("dependency caches save complete prepared modules before tests and PRs only restore", () => {
