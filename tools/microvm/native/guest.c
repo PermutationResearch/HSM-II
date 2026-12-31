@@ -30,7 +30,8 @@ extern int lsetxattr(const char *, const char *, const void *, size_t, int);
 extern void *realloc(void *, size_t);
 extern int getpagesize(void), swapon(const char *, int);
 extern long sysconf(int);
-extern int madvise(void *, size_t, int), sscanf(const char *, const char *, ...);
+extern int madvise(void *, size_t, int);
+extern unsigned long strtoul(const char *, char **, int);
 extern char *strchr(const char *, int);
 extern char *strstr(const char *, const char *);
 extern int access(const char *, int);
@@ -1739,6 +1740,28 @@ static long read_file(const char *path, char *text, size_t cap) {
   return have;
 }
 
+// Only smaps headers start with a hexadecimal range. Skip offset, device
+// and inode without pulling the general scanf machinery into the guest.
+static int mapping_range(const char *row, unsigned long *lo, unsigned long *hi) {
+  char *p;
+  *lo = strtoul(row, &p, 16);
+  if (p == row || *p != '-') return 0;
+  const char *right = p + 1;
+  *hi = strtoul(right, &p, 16);
+  if (p == right || *p != ' ') return 0;
+  while (*p == ' ') ++p;
+  if (strncmp(p, "rw-p ", 5)) { *hi = 0; return 1; }
+  p += 5;
+  for (int i = 0; i < 3; ++i) {
+    while (*p == ' ') ++p;
+    if (!*p) { *hi = 0; return 1; }
+    while (*p && *p != ' ') ++p;
+  }
+  while (*p == ' ') ++p;
+  if (*p && strcmp(p, "[heap]")) *hi = 0;
+  return 1;
+}
+
 // Request huge pages in the persistent guest agent, before the command forks.
 // Only complete 2 MiB spans of private anonymous writable mappings are eligible.
 static int collapse_pages(char *reply, size_t cap) {
@@ -1752,9 +1775,7 @@ static int collapse_pages(char *reply, size_t cap) {
     char *next = strchr(row, '\n');
     if (next) *next++ = 0;
     unsigned long lo, hi;
-    char perms[5], name[16];
-    int fields = sscanf(row, "%lx-%lx %4s %*s %*s %*s %15s", &lo, &hi, perms, name);
-    if (fields >= 3 || !*row) {
+    if (!*row || mapping_range(row, &lo, &hi)) {
       if (end > start) {
         regions++;
         unsigned long first = (start + huge - 1) & ~(huge - 1);
@@ -1768,9 +1789,9 @@ static int collapse_pages(char *reply, size_t cap) {
       }
       if (!*row) break;
       start = lo;
-      end = !strcmp(perms, "rw-p") && (fields == 3 || !strcmp(name, "[heap]")) ? hi : 0;
+      end = hi;
       already = 0;
-    } else if (end) sscanf(row, "AnonHugePages: %lu", &already);
+    } else if (end && !strncmp(row, "AnonHugePages:", 14)) already = strtoul(row + 14, 0, 10);
     row = next ? next : maps + n;
   }
   return snprintf(reply, cap,
