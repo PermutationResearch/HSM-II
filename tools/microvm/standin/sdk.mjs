@@ -1,6 +1,6 @@
 // The official e2b package against the server over the stand-in (try.sh).
 import assert from "node:assert/strict";
-import { execSync, spawn } from "node:child_process";
+import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
@@ -31,10 +31,16 @@ if (!box) process.exit(1);
 // over: the server clears it away within a minute, which the last step looks at.
 const lost = await Sandbox.create("base", { timeoutMs: 60_000 });
 const lostDir = `${process.env.MICROVM_HOME}/machines/${lost.sandboxId}`;
-execSync(`sudo sh -c 'kill -9 $(cat ${lostDir}/pid)'`);
-execSync(
-  `sudo python3 -c 'import json; p="${lostDir}/life.json"; d=json.load(open(p)); d["ends"]-=3600; json.dump(d,open(p,"w"))'`,
-);
+const lostPid = execFileSync("sudo", ["cat", `${lostDir}/pid`])
+  .toString()
+  .trim();
+execFileSync("sudo", ["kill", "-9", lostPid]);
+execFileSync("sudo", [
+  "python3",
+  "-c",
+  'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["ends"] -= 3600; json.dump(d, open(p, "w"))',
+  `${lostDir}/life.json`,
+]);
 await step("info", async () => {
   const info = await box.getInfo();
   assert.equal(info.metadata.team, "red");
@@ -554,11 +560,11 @@ http.server.ThreadingHTTPServer(("127.0.0.1", 8123), H).serve_forever()
 await step("a create that fails leaves nothing that runs", async () => {
   const before = (await Sandbox.list().nextItems()).length;
   const broken = `${process.env.MICROVM_HOME}/images/base/service.json`;
-  execSync(`sudo mkdir ${broken}`);
+  execFileSync("sudo", ["mkdir", broken]);
   try {
     await assert.rejects(Sandbox.create("base", { timeoutMs: 60_000 }));
   } finally {
-    execSync(`sudo rmdir ${broken}`);
+    execFileSync("sudo", ["rmdir", broken]);
   }
   assert.equal((await Sandbox.list().nextItems()).length, before);
 });
@@ -1122,10 +1128,10 @@ await step("a lifetime counts from when the sandbox runs, and ends it", async ()
   assert.equal(await short.isRunning(), false);
 });
 await step("a sandbox that lost its keeper is cleared away when its time is over", async () => {
-  const there = () => execSync(`sudo sh -c 'test -e ${lostDir} && echo yes || echo no'`).toString();
+  const there = () => spawnSync("sudo", ["test", "-e", lostDir]).status === 0;
   const until = Date.now() + 65_000;
-  while (there() === "yes\n" && Date.now() < until) await new Promise((r) => setTimeout(r, 500));
-  assert.equal(there(), "no\n");
+  while (there() && Date.now() < until) await new Promise((r) => setTimeout(r, 500));
+  assert.equal(there(), false);
 });
 await step("kill", async () => {
   assert.ok(await box.kill());
