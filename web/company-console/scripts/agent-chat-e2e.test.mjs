@@ -31,7 +31,11 @@
  *   node --test scripts/agent-chat-e2e.test.mjs
  */
 
-import test from "node:test";
+import test, { after } from "node:test";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import {
   AGENT_CHAT_CAPABILITY_CONTRACT,
@@ -748,10 +752,145 @@ test("buildSystemPrompt policy: headless section excludes capability contract", 
 // LAYER 2: Live integration tests (skipped when env vars absent)
 // ────────────────────────────────────────────────────────────────────────────
 
-const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "").replace(/\/+$/, "");
-const COMPANY_ID = process.env.HSM_COMPANY_ID ?? "";
-const TASK_ID = process.env.HSM_TASK_ID ?? "";
-const PERSONA = process.env.HSM_PERSONA ?? "ceo";
+// CI's admission launcher owns a private operator, tenant and database.
+// Keep these cookies local to the console. Provider requests use fetch directly.
+const admission = process.env.HSM_ADMISSION_LIVE === "1";
+const UPSTREAM = ((admission ? process.env.HSM_ADMISSION_URL : process.env.HSM_CONSOLE_URL) ?? "").replace(/\/+$/, "");
+
+const cookies = new Map();
+let operatorCookies;
+let ownerCookies;
+
+
+async function consoleFetch(url, options = {}) {
+  if (!admission) return fetch(url, options);
+  assert.equal(new URL(url).origin, "http://127.0.0.1:3051");
+  const headers = new Headers(options.headers);
+  headers.set("origin", UPSTREAM);
+  // The heartbeat is a global operator read. Memory writes require the
+  // bootstrap owner's scoped company_os:memory delegation. All task calls
+  // continue through the signed device and its task execution credential.
+  const path = new URL(url).pathname;
+  const session = path === "/api/company/runtime/activity"
+    ? operatorCookies
+    : (path.endsWith("/memory") || path.endsWith("/work-packages/delegations")) && options.method === "POST" ? ownerCookies : cookies;
+  headers.set("cookie", [...session].map(([k, v]) => k + "=" + v).join("; "));
+  const response = await fetch(url, { ...options, headers, redirect: "error" });
+  for (const header of response.headers.getSetCookie()) {
+    // Governance sets its /api cookie and expires the old /api/company
+    // cookie with the same name. Only keep cookies shared by all API calls.
+    if (!/;\s*Path=\/(?:api)?(?:;|$)/i.test(header)) continue;
+    const pair = header.split(";", 1)[0];
+    const split = pair.indexOf("=");
+    if (split > 0) cookies.set(pair.slice(0, split), pair.slice(split + 1));
+  }
+  return response;
+}
+
+// Like browser_tools::test_fixture::BrowserbaseFixture, exercise the
+// mandatory lease lifecycle locally. These tasks require no browser actions.
+// Never answer a browser command or provide tool output or worker evidence.
+async function startLeaseFixture() {
+  assert.equal(process.env.HSM_BROWSERBASE_API_BASE, "http://127.0.0.1:3052/v1");
+  const key = process.env.BROWSERBASE_API_KEY;
+  assert.ok(key);
+  const leases = new Set();
+  const server = createServer((req, res) => {
+    req.resume();
+    if (req.headers.authorization !== "Bearer " + key) return res.writeHead(401).end();
+    if (req.method === "POST" && req.url === "/v1/sessions") {
+      const id = crypto.randomUUID();
+      leases.add("/v1/sessions/" + id);
+      return res.writeHead(201, { "content-type": "application/json" })
+        .end(JSON.stringify({ id, ws_url: "ws://127.0.0.1:3052/" + id }));
+    }
+    if (req.method === "DELETE" && leases.delete(req.url)) return res.writeHead(204).end();
+    res.writeHead(404).end();
+  });
+  server.listen(3052, "127.0.0.1");
+  await once(server, "listening");
+  after(async () => {
+    await new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+    leases.clear();
+  });
+}
+
+async function startAdmissionTask() {
+  assert.equal(UPSTREAM, "http://127.0.0.1:3051");
+  const directory = process.env.HSM_ADMISSION_AUTH_DIR;
+  assert.ok(directory, "Missing private admission directory");
+  const { company, bootstrap } = JSON.parse(await readFile(join(directory, "company.json"), "utf8"));
+  const companyId = company.id;
+  const principalToken = bootstrap.governance.principal_token;
+  const token = await readFile(join(directory, "operator"), "utf8");
+  assert.ok(companyId && principalToken && token, "Missing scratch company credentials");
+  async function post(route, data) {
+    const result = await api("/api/" + route, data);
+    assert.ok(result.ok, route + " rejected the admission fixture with HTTP " + result.status);
+    return result.json;
+  }
+  assert.ok((await post("operator-session", { token })).authenticated);
+  operatorCookies = new Map(cookies);
+  assert.ok((await post("governance-session", { companyId, principalToken })).active);
+  ownerCookies = new Map(cookies);
+  assert.ok((await post("human-session", { displayName: "Agent Chat CI" })).authenticated);
+  const active = await post("company-session", { companyId });
+  assert.ok(active.active && active.company_id === companyId);
+  await startLeaseFixture();
+  // A device worker is issued lazily on the first task mutation.
+  await post("company/companies/" + companyId + "/tasks", {
+    title: "Agent chat setup",
+    specification: "Provision the signed task principal for this company.",
+    owner_persona: "owner",
+    priority: 10,
+  });
+  const roster = await get("/api/company/companies/" + companyId + "/agents");
+  const worker = roster.json.agents?.find((agent) => agent.name.startsWith("zeron-desktop-"));
+  assert.ok(worker, "The signed device must have a task worker");
+  // A worker may close its task. Each mutating scenario must be able to
+  // run first or last without reopening another scenario's terminal task.
+  async function scratchTask(title) {
+    const created = await post("company/companies/" + companyId + "/tasks", {
+      title,
+      specification: "Exercise the operator chat and workspace tools in the scratch tenant.",
+      owner_persona: worker.name,
+      priority: 10,
+    });
+    const id = (created.task ?? created.row ?? created).id;
+    assert.ok(id, "Missing scratch task");
+    return id;
+  }
+  const taskId = await scratchTask("Agent chat notes");
+  const listingTask = await scratchTask("Workspace inventory");
+  const routingTask = await scratchTask("Runtime routing");
+  const actionTask = await scratchTask("Task creation");
+  assert.equal(new Set([taskId, listingTask, routingTask, actionTask]).size, 4);
+  const grant = await consoleFetch(UPSTREAM + "/api/company/companies/" + companyId + "/work-packages/delegations", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({grantor: "owner", grantee: worker.name, action_scope: "company_os:tools", expires_in_hours: 1}),
+  });
+  assert.ok(grant.ok, "Scratch task worker delegation failed with HTTP " + grant.status);
+  await grant.arrayBuffer();
+  // Discovery and schema tests may run before the explicit seed test.
+  const seeded = await post("company/companies/" + companyId + "/tools/seed-builtin", {});
+  assert.ok(seeded.ok && seeded.seeded > 50);
+  // Native workers accept only a company-adopted model. Use the actual
+  // runtime receipt, including its transport and adoption reference.
+  const runtime = await get("/api/company/companies/" + companyId + "/models/active");
+  const binding = runtime.json.host_model_binding;
+  assert.ok(runtime.ok && binding);
+  assert.equal(binding.source, "company_adopted_fallback");
+  assert.equal(binding.provider, "ollama");
+  assert.equal(binding.model, process.env.OLLAMA_MODEL);
+  assert.equal(binding.effective_model, binding.model);
+  return { companyId, taskId, listingTask, routingTask, actionTask, persona: worker.name, hostModelBinding: binding };
+}
+
+const { companyId: COMPANY_ID, taskId: TASK_ID, persona: PERSONA, hostModelBinding,
+  listingTask = TASK_ID, routingTask = TASK_ID, actionTask = TASK_ID } = admission
+  ? await startAdmissionTask()
+  : { companyId: process.env.HSM_COMPANY_ID, taskId: process.env.HSM_TASK_ID, persona: process.env.HSM_PERSONA ?? "ceo" };
 const OPENROUTER_KEY = process.env.HSM_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY ?? "";
 const LIVE = !!(UPSTREAM && COMPANY_ID && TASK_ID);
 
@@ -761,7 +900,7 @@ function skipIfNotLive(t) {
 
 /** POST JSON and return parsed body + status. */
 async function api(path, body) {
-  const res = await fetch(`${UPSTREAM}${path}`, {
+  const res = await consoleFetch(`${UPSTREAM}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -771,7 +910,7 @@ async function api(path, body) {
 }
 
 async function get(path) {
-  const res = await fetch(`${UPSTREAM}${path}`);
+  const res = await consoleFetch(`${UPSTREAM}${path}`);
   const json = await res.json().catch(() => ({}));
   return { status: res.status, ok: res.ok, json };
 }
@@ -859,12 +998,13 @@ test(
     assert.equal(looksLikeImplicitWorkspacePointer(query), true, "classifier should trigger");
 
     // Call stream endpoint so we can assert router + worker phases directly.
-    const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+    const res = await consoleFetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
       method: "POST",
       signal: t.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        taskId: TASK_ID,
+        hostModelBinding,
+        taskId: listingTask,
         persona: PERSONA,
         companyId: COMPANY_ID,
         notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
@@ -899,7 +1039,9 @@ test(
     // Check execution mode was worker (not conversational)
     const phaseEvents = events.filter((e) => e.type === "phase");
     const routerPhase = phaseEvents.find((e) => e.phase === "turn_router");
-    assert.ok(routerPhase, "No turn_router phase event found");
+    assert.ok(routerPhase, "No turn_router phase event found. " + JSON.stringify(
+      events.map(({ type, phase, code, message }) => ({ type, phase, code, message })).slice(-6),
+    ));
     assert.equal(
       routerPhase.route_worker,
       true,
@@ -914,6 +1056,16 @@ test(
     );
     assert.equal(done.worker_evidence, true, "Expected worker_evidence=true");
     assert.equal(done.execution_verified, true, "Expected execution_verified=true");
+    assert.equal(done.finalized, true, "Expected a finalized worker receipt");
+    assert.match(done.reply, /\S/, "Expected the actual workspace inventory");
+    assert.doesNotMatch(done.reply, /no evidence could be found/i);
+    assert.equal(done.status, "success");
+    assert.ok(done.run_id, "Missing console run ID");
+    const stored = await get(`/api/company/companies/${COMPANY_ID}/agent-runs/${encodeURIComponent(done.run_id)}`);
+    assert.equal(stored.status, 200);
+    assert.equal(stored.json.run?.status, "success", "The console run must leave running");
+    assert.ok(stored.json.run.finished_at);
+    assert.match(stored.json.run.summary, /workspace root/i);
   },
 );
 
@@ -924,12 +1076,13 @@ test(
     skipIfNotLive(t);
     const query = "run cargo check and fix any failing tests";
 
-    const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+    const res = await consoleFetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
       method: "POST",
       signal: t.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        taskId: TASK_ID,
+        hostModelBinding,
+        taskId: routingTask,
         persona: PERSONA,
         companyId: COMPANY_ID,
         notes: [{ at: new Date().toISOString(), actor: "operator", text: query }],
@@ -950,7 +1103,9 @@ test(
       .filter(Boolean);
 
     const routerPhase = events.find((e) => e.type === "phase" && e.phase === "turn_router");
-    assert.ok(routerPhase, "No turn_router phase event found");
+    assert.ok(routerPhase, "No turn_router phase event found. " + JSON.stringify(
+      events.map(({ type, phase, code, message }) => ({ type, phase, code, message })).slice(-6),
+    ));
     assert.equal(routerPhase.route_worker, true, "actionable coding turn should route to worker");
 
     const workerPhase = events.find(
@@ -978,12 +1133,13 @@ test(
   async (t) => {
     skipIfNotLive(t);
     const title = `E2E test task ${Date.now()}`;
-    const res = await fetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
+    const res = await consoleFetch(`${UPSTREAM}/api/agent-chat-reply/stream`, {
       method: "POST",
       signal: t.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        taskId: TASK_ID,
+        hostModelBinding,
+        taskId: actionTask,
         persona: PERSONA,
         companyId: COMPANY_ID,
         notes: [{ at: new Date().toISOString(), actor: "operator", text: `create task: ${title}` }],
@@ -1115,11 +1271,11 @@ test("live: persona is in the agent roster", { skip: !LIVE }, async (t) => {
   const r = await get(`/api/company/companies/${COMPANY_ID}/agents`);
   const agents = r.json.agents ?? [];
   const found = agents.find(
-    (a) => a.agent_ref === PERSONA || (a.title ?? "").toLowerCase() === PERSONA.toLowerCase(),
+    (a) => a.name === PERSONA || a.agent_ref === PERSONA || (a.title ?? "").toLowerCase() === PERSONA.toLowerCase(),
   );
   assert.ok(
     found,
-    `Persona "${PERSONA}" not found in agents: ${agents.map((a) => a.agent_ref).join(", ")}`,
+    `Persona "${PERSONA}" not found in agents: ${agents.map((a) => a.name ?? a.agent_ref).join(", ")}`,
   );
 });
 
@@ -1141,7 +1297,7 @@ test(
   async (t) => {
     skipIfNotLive(t);
     const seedUrl = `${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/seed-builtin`;
-    const r = await fetch(seedUrl, { method: "POST" });
+    const r = await consoleFetch(seedUrl, { method: "POST" });
     assert.ok(r.ok, `seed-builtin returned ${r.status}`);
     const body = await r.json();
     assert.ok(body.ok === true, `seed-builtin body.ok not true: ${JSON.stringify(body)}`);
@@ -1155,7 +1311,7 @@ test(
 test("live: tool catalog discover returns results after seed", { skip: !LIVE }, async (t) => {
   skipIfNotLive(t);
   // discover_tools lazy-seeds on first call — also works after explicit seed above
-  const r = await fetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/discover`, {
+  const r = await consoleFetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/discover`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query: "read file", limit: 5 }),
@@ -1174,7 +1330,7 @@ test("live: tool catalog discover returns results after seed", { skip: !LIVE }, 
 
 test("live: tool catalog describe returns schema for 'bash'", { skip: !LIVE }, async (t) => {
   skipIfNotLive(t);
-  const r = await fetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/bash/describe`);
+  const r = await consoleFetch(`${UPSTREAM}/api/company/companies/${COMPANY_ID}/tools/bash/describe`);
   assert.ok(r.ok, `describe bash returned ${r.status}`);
   const body = await r.json();
   assert.ok(body.tool?.tool_key === "bash", `Unexpected tool key: ${JSON.stringify(body.tool)}`);

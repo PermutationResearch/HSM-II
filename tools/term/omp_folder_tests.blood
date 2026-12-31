@@ -92,3 +92,16 @@ test "desktop review pairs replacement lines without shifting following context"
     let r = BtReview { pages: [look.Page { title: "Changes", place: .Changes }] }
     assert bt_review_side(r, 790.0) == 0.0 && bt_review_side(r, 1100.0) > 300.0
 }
+
+test "a long model preserves complete short names or distinct icon buttons" {
+    let home = BtOmp { path: "demo", branch: "main *1", model: "studio/an exceptionally long active model name" }
+    let .Some(box) = bt_omp_layout(home, 438.0, 600.0) else { assert false; return }
+    let (folder, branch) = bt_omp_chips(home, box)
+    assert bt_omp_chip_caption("demo", folder) == "demo"
+    assert bt_omp_chip_caption("main", branch) == "main"
+    let .Some(small) = bt_omp_layout(home, 368.0, 600.0) else { assert false; return }
+    let (f, b) = bt_omp_chips(home, small)
+    assert f >= 28.0 && b >= 28.0 && bt_omp_chip_caption(home.path, f).is_empty()
+    assert bt_omp_control_press(home, small, small.pill + 23.0 + f / 2.0) == "review-files"
+    assert bt_omp_control_press(home, small, small.pill + 29.0 + f + b / 2.0) == "review-git"
+}

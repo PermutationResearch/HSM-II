@@ -815,7 +815,7 @@ async function postTaskActionNote(
   actor: string,
   failureContext: string,
 ): Promise<void> {
-  const written = await postTaskNote({ upstream: UPSTREAM, taskId, text, actor });
+  const written = await postTaskNote({ upstream: UPSTREAM, taskId, text, actor, fetchImpl: companyOsServerFetch });
   if (!written.ok) logBestEffortFailure(failureContext, written.detail);
 }
 
@@ -2632,7 +2632,9 @@ export async function resolveAgentForPersona(
   agentAdapterConfig: AgentAdapterConfig | null;
 }> {
   const [agentsData, skillsData] = await Promise.all([
-    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`, 2000),
+    // The roster is required for durable history. Give it a separate budget
+    // from optional skill discovery when the worker is busy.
+    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`, 8_000),
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/skills`, 2000),
   ]);
   const agents = parseAgentRecords(agentsData);
@@ -2694,6 +2696,7 @@ type TaskRunSnapshot = {
 
 type TaskSnapshot = {
   id: string;
+  state?: string;
   run?: TaskRunSnapshot | null;
 };
 
@@ -2723,7 +2726,8 @@ function parseTaskSnapshots(value: JsonValue | null): TaskSnapshot[] {
   return rawTasks.flatMap((raw) => {
     const task = toObject(raw);
     const id = isStringValue(task?.id) ? task.id : "";
-    return id ? [{ id, run: parseTaskRunSnapshot(task?.run) }] : [];
+    const state = isStringValue(task?.state) ? task.state : undefined;
+    return id ? [{ id, state, run: parseTaskRunSnapshot(task?.run) }] : [];
   });
 }
 
@@ -4033,11 +4037,13 @@ async function finalizeTerminalWorker(params: {
     runMeta: params.observation.run?.meta ?? {},
   });
   const recorded = await persistAgentRunFinalization({
+    fetchImpl: companyOsServerFetch,
     upstream: UPSTREAM,
     companyId: params.companyId,
     runId: params.runId,
     body: {
       status: params.observation.status,
+      expected_status: "running",
       summary: params.summary,
       finished_at: true,
       meta: {
@@ -4054,7 +4060,11 @@ async function finalizeTerminalWorker(params: {
     // The outcome is not in Company OS, so the turn is not finalized there.
     logBestEffortFailure(`agent run ${params.runId} finalize write`, recorded.detail);
   }
+  // The native worker may have closed the task. Its result lives on the
+  // run above. Appending a note would rewrite an immutable terminal task.
+  const taskState = params.observation.task?.state;
   const shouldMirror = params.persistAgentNote
+    && taskState !== "done" && taskState !== "closed"
     && params.observation.status === "success"
     && params.state.sawWorkerEvidence
     && (params.externalSystem === "worker-dispatch-chat" || params.externalSystem === "worker-dispatch");

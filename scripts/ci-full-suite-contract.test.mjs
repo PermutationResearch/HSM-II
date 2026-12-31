@@ -841,6 +841,9 @@ test("only workspace PRs borrow the read-only cognitive dependency cache", (t) =
     });
   assert.equal(cache.with["shared-key"], "${{ env.CI_RUST_CACHE_KEY }}");
   assert.equal(key("rust:workspace", "pull_request"), "cognitive-default");
+  // rust-cache hashes job environment names starting with RUST. Checkout
+  // filters must not make workspace PRs miss the producer's dependency cache.
+  assert.deepEqual(Object.keys(suites.env).filter((key) => key.startsWith("RUST")), []);
   assert.equal(key("rust:workspace", "push"), "full-rust:workspace");
   for (const id of ["node:scripts:desktop-binding", "package:crates/hsm-agent-bindings"]) {
     assert.equal(key(id, "pull_request"), "full-" + id);
@@ -1477,6 +1480,19 @@ test("the Console browser suite joins native documents from the pinned checkout 
     assert.equal(result.status, buildCode || docsCode, result.stderr);
     assert.equal(readFileSync(join(root, "joined"), "utf8"), "ready\n");
   }
+});
+
+test("agent chat requires the verified backend and private admission session", () => {
+  const matrix = { suite: { id: "package:web/company-console" } };
+  const build = workflow.jobs["admission-console"].steps.find((step) => step.id === "build");
+  assert.match(build.run, /cargo build --locked --bin hsm_console --features ollama-provider/);
+  for (const name of ["Download this revision's admission backend", "Verify admission backend identity", "Start verified local model for agent chat"]) {
+    const step = suiteSteps.find((item) => item.name === name);
+    assert.equal(evaluate(step.if, { matrix }), true);
+    assert.ok(suiteSteps.indexOf(step) < runIndex);
+  }
+  const run = template(suiteSteps[runIndex].run, { matrix, github: { event_name: "pull_request" } });
+  assert.match(run, /HSM_ADMISSION_CHAT_ONLY=1 bash scripts\/check-committed-tree-starts\.sh HEAD --console-admission/);
 });
 
 test("the Console requires a verified current-revision backend before starting the suite", (t) => {

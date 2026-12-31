@@ -169,9 +169,205 @@ pub fn operator_collaborative_planning_reply(open_tasks: &[OpenTaskLine]) -> Str
     out
 }
 
+pub(crate) fn is_tool_discovery(task_lc: &str) -> bool {
+    [
+        "tools are available",
+        "available tools",
+        "available operational tools",
+        "operational tools",
+        "what tools",
+        "which tools",
+        "find the available",
+        "tool catalog",
+        "run a report",
+        "run a weekly report",
+        "find what",
+    ]
+    .iter()
+    .any(|kw| task_lc.contains(kw))
+}
+
+/// Only an unqualified inventory of the attached workspace has a complete
+/// two-tool plan. Filters, subpaths and follow-up actions need the agent loop.
+pub(crate) fn requests_workspace_inventory(operator: &str) -> bool {
+    let request = operator
+        .split_once("\n\nTool-first execution:")
+        .map_or(operator, |(request, _)| request)
+        .trim()
+        .trim_end_matches(['?', '.', '!'])
+        .to_ascii_lowercase();
+    let request = request.strip_prefix("please ").unwrap_or(&request);
+    let Some(subject) = [
+        "list ",
+        "show ",
+        "enumerate ",
+        "what are ",
+        "what's ",
+        "whats ",
+        "what ",
+        "which ",
+    ]
+    .iter()
+    .find_map(|prefix| request.strip_prefix(prefix)) else {
+        return false;
+    };
+    let subject = subject.strip_prefix("me ").unwrap_or(subject);
+    let subject = subject.strip_prefix("the ").unwrap_or(subject);
+    let Some(scope) = subject.strip_prefix("files") else {
+        return false;
+    };
+    matches!(
+        scope,
+        "" | " here"
+            | " in this workspace"
+            | " in the workspace"
+            | " in this repository"
+            | " in the repository"
+            | " in the repo"
+            | " in the company workspace"
+            | " used by the company"
+            | " internally used by the company"
+            | " used internally by the company"
+    )
+}
+
+/// Render only the permitted top-level entries returned by list_directory.
+/// An empty workspace is a real result, separate from an execution error.
+pub(crate) fn workspace_inventory_reply(entries: &str) -> String {
+    if entries.trim().is_empty() {
+        return "No visible entries in the workspace root.".to_owned();
+    }
+    let mut reply = String::from("Workspace root (directories [D], files [F])\n");
+    for line in entries.lines() {
+        if reply.len() + line.len() > 6000 {
+            reply.push_str("\nListing truncated. Ask about a specific folder for more.");
+            break;
+        }
+        reply.push_str("\n    ");
+        reply.push_str(line);
+    }
+    reply
+}
+
+// Keep the example read-only when the operator asks for a workspace inventory.
+// Ignore policy and tool hints appended to the operator's first paragraph.
+pub(crate) fn workspace_listing_example(operator: &str) -> Option<&'static str> {
+    let request = operator.split("\n\n").next()?.trim().to_ascii_lowercase();
+    let request = request.strip_prefix("please ").unwrap_or(&request);
+    let asks_for_inventory = [
+        "what ",
+        "what's ",
+        "whats ",
+        "which ",
+        "list ",
+        "show ",
+        "enumerate ",
+    ]
+    .iter()
+    .any(|prefix| request.starts_with(prefix));
+    let names_files = request
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "files" | "directories" | "folders"));
+    (asks_for_inventory && names_files).then_some(
+        "\nFor a workspace inventory, call the directory tool first. Output only the JSON object:\n\
+         {\"tool\":\"list_directory\",\"parameters\":{\"path\":\".\"}}\n\
+         Wait for its result and use actual entries in finalize_response.",
+    )
+}
+
+pub(crate) const COMPANY_TOOL_EXAMPLES: &str = "\n\n## Example interaction (Company OS)\n\
+             User: Create a high-priority task for investigating the build failure before Friday\n\
+             Assistant: {\"tool\": \"company_create_task\", \"parameters\": {\"title\": \"Investigate build failure\", \"specification\": \"Investigate the production build failure and report root cause.\", \"priority\": 80, \"due_at\": \"2026-05-22T17:00:00Z\"}}\n\
+             System: Tool result: {\"ok\": true, \"task_id\": \"abc-123\"}\n\
+             Assistant: {\"tool\": \"finalize_response\", \"parameters\": {\"message\": \"Created high-priority task abc-123 for investigating the build failure.\"}}\n\n\
+             ## Example 2\n\
+             User: Search memory for recent deployment notes\n\
+             Assistant: {\"tool\": \"company_memory_search\", \"parameters\": {\"q\": \"deployment notes\", \"mode\": \"shared\"}}\n\
+             System: Tool result: {\"results\": [{\"content\": \"Deployed v2.1 on May 14\"}]}\n\
+             Assistant: {\"tool\": \"finalize_response\", \"parameters\": {\"message\": \"Found deployment note: Deployed v2.1 on May 14.\"}}\n";
+
+pub(crate) const TOOL_REPAIR: &str = "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
+                     Your response must start with { and end with }. Nothing else.\n\n\
+                     Pick the most relevant tool for the task. Examples:\n\
+                     {\"tool\":\"company_memory_search\",\"parameters\":{\"query\":\"recent work\"}}\n\
+                     {\"tool\":\"company_create_task\",\"parameters\":{\"title\":\"My task\",\"priority\":80,\"due_at\":\"2026-05-22T17:00:00Z\"}}\n\
+                     {\"tool\":\"company_tool_call\",\"parameters\":{\"tool_key\":\"quality_check\"}}\n\n\
+                     Output the JSON now:";
+
+/// Native Company OS requires an executed finalizer. A plain answer after
+/// a successful tool call leaves the worker without a completion receipt.
+pub(crate) fn after_tool_instruction(company_worker: bool) -> &'static str {
+    if company_worker {
+        "If more evidence is needed, call the next tool. Otherwise use the actual results to finish. \
+         Output only a JSON tool call, replacing the message with your answer:\n\
+         {\"tool\":\"finalize_response\",\"parameters\":{\"message\":\"<answer grounded in the tool results>\"}}"
+    } else {
+        "Continue with the task or provide the final answer."
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_simple_root_inventories_have_a_fixed_plan() {
+        for request in ["List files", "Please show me the files in this workspace."] {
+            assert!(requests_workspace_inventory(request));
+        }
+        let operator = extract_operator_message("## Your task\n\nWhats the files internally used by the company?\n\nTool-first execution:\nInspect the workspace.");
+        assert!(requests_workspace_inventory(&operator));
+        for request in [
+            "List files in src",
+            "List files and delete them",
+            "Show files matching *.py",
+            "List files\n\nThen summarize them",
+            "Which files changed?",
+            "What are the profiles?",
+        ] {
+            assert!(!requests_workspace_inventory(request), "{request}");
+        }
+    }
+
+    #[test]
+    fn inventory_uses_the_registry_result_and_bounds_large_outputs() {
+        let rows = "[F]    10 read me.txt\n[D]      0 docs";
+        let reply = workspace_inventory_reply(rows);
+        assert!(reply.contains("read me.txt") && reply.contains("docs"));
+        assert!(workspace_inventory_reply("").contains("No visible entries"));
+        assert!(workspace_inventory_reply(&rows.repeat(500)).contains("Listing truncated"));
+    }
+
+    #[test]
+    fn workspace_inventory_example_does_not_suggest_company_actions() {
+        for request in [
+            "Which files are in this workspace?",
+            "Please list the folders here",
+        ] {
+            let example = super::workspace_listing_example(request).unwrap();
+            let call: serde_json::Value =
+                serde_json::from_str(example.lines().nth(2).unwrap()).unwrap();
+            assert_eq!(call["tool"], "list_directory");
+            assert_eq!(call["parameters"]["path"], ".");
+            assert!(!example.contains("company_"));
+        }
+        for request in [
+            "Create a task to move files",
+            "List tools\n\nInspect workspace files",
+            "What are the profiles?",
+        ] {
+            assert!(super::workspace_listing_example(request).is_none());
+        }
+    }
+
+    #[test]
+    fn company_worker_continuation_requires_the_real_finalizer() {
+        let call: serde_json::Value =
+            serde_json::from_str(after_tool_instruction(true).lines().last().unwrap()).unwrap();
+        assert_eq!(call["tool"], "finalize_response");
+        assert!(call["parameters"]["message"].is_string());
+        assert!(!after_tool_instruction(false).contains("finalize_response"));
+    }
 
     #[test]
     fn meta_question_on_short_operator_text() {

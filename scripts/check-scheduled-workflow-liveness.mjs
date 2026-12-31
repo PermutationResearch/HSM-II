@@ -97,8 +97,13 @@ async function verifyRepair(workflow, completed, incident) {
     const pending = [];
     for (const name of required) {
       const matches = candidate.jobs.filter((job) => job.name === name);
-      if (matches.some((job) => job.status === "completed" && job.conclusion !== "success"))
+      const failed = matches.find(
+        (job) => job.status === "completed" && job.conclusion !== "success",
+      );
+      if (failed) {
+        console.error(`PR repair run ${run.id} at ${head}: ${name} concluded '${failed.conclusion}'`);
         return false;
+      }
       if (!matches.length || matches.some((job) => job.status !== "completed")) pending.push(name);
     }
     if (!pending.length) {
@@ -108,7 +113,10 @@ async function verifyRepair(workflow, completed, incident) {
         appendFileSync(process.env.GITHUB_STEP_SUMMARY, evidence + "\n");
       return true;
     }
-    if (run.status === "completed") return false;
+    if (run.status === "completed") {
+      console.error(`PR repair run ${run.id} at ${head} lacks results for ${pending.join(", ")}`);
+      return false;
+    }
     console.log(`Waiting for ${pending.join(", ")} on ${head}`);
     await delay(pollInterval);
     pollInterval = Math.min(60_000, pollInterval * 2);

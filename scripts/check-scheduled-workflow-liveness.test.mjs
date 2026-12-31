@@ -133,6 +133,7 @@ test("only a verified same-head PR repair can address a fresh failed cognitive s
   let sha = head;
   let result = "success";
   let broken = "lib-tests";
+  let failingJob = "lib-tests";
   let state = "queued";
   let empty = true;
   const server = createServer((req, res) => {
@@ -162,7 +163,7 @@ test("only a verified same-head PR repair can address a fresh failed cognitive s
       ].map((name) => ({
         name,
         status: "completed",
-        conclusion: name === "lib-tests" ? result : "success",
+        conclusion: name === failingJob ? result : "success",
       }));
       res.end(JSON.stringify({ jobs }));
     } else if (searchParams.get("event") === "pull_request") {
@@ -209,7 +210,7 @@ test("only a verified same-head PR repair can address a fresh failed cognitive s
   assert.match(queued.stdout, /Waiting for Cognitive runtime gate/);
   assert.match(queued.stdout, /Main still needs a successful schedule/);
   empty = true;
-  await assert.rejects(check(), /concluded 'failure'/);
+  await assert.rejects(check(), /PR repair run 2 .* lacks results for Cognitive runtime gate/);
   await assert.rejects(check("schedule"), /concluded 'failure'/);
   await assert.rejects(check("pull_request", ""), /concluded 'failure'/);
   sha = "b".repeat(40);
@@ -217,6 +218,9 @@ test("only a verified same-head PR repair can address a fresh failed cognitive s
   sha = head;
   for (result of ["failure", "skipped", "cancelled"])
     await assert.rejects(check(), /concluded 'failure'/);
+  failingJob = "Live provider evaluations";
+  result = "failure";
+  await assert.rejects(check(), /PR repair run 2 .*Live provider evaluations concluded 'failure'/);
   result = "success";
   broken = "nightly-lbug";
   await assert.rejects(check(), /concluded 'failure'/);

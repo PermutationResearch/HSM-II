@@ -2654,17 +2654,11 @@ impl EnhancedPersonalAgent {
             "- When the task is COMPLETE, respond with a normal text summary (no JSON)."
         };
 
+        let listing_example = is_company_os_worker
+            .then(|| crate::worker_intent::workspace_listing_example(&operator_text))
+            .flatten();
         let few_shot_example = if is_company_os_worker {
-            "\n\n## Example interaction (Company OS)\n\
-             User: Create a high-priority task for investigating the build failure before Friday\n\
-             Assistant: {\"tool\": \"company_create_task\", \"parameters\": {\"title\": \"Investigate build failure\", \"specification\": \"Investigate the production build failure and report root cause.\", \"priority\": 80, \"due_at\": \"2026-05-22T17:00:00Z\"}}\n\
-             System: Tool result: {\"ok\": true, \"task_id\": \"abc-123\"}\n\
-             Assistant: {\"tool\": \"finalize_response\", \"parameters\": {\"message\": \"Created high-priority task abc-123 for investigating the build failure.\"}}\n\n\
-             ## Example 2\n\
-             User: Search memory for recent deployment notes\n\
-             Assistant: {\"tool\": \"company_memory_search\", \"parameters\": {\"q\": \"deployment notes\", \"mode\": \"shared\"}}\n\
-             System: Tool result: {\"results\": [{\"content\": \"Deployed v2.1 on May 14\"}]}\n\
-             Assistant: {\"tool\": \"finalize_response\", \"parameters\": {\"message\": \"Found deployment note: Deployed v2.1 on May 14.\"}}\n"
+            listing_example.unwrap_or(crate::worker_intent::COMPANY_TOOL_EXAMPLES)
         } else {
             ""
         };
@@ -2697,29 +2691,77 @@ impl EnhancedPersonalAgent {
         let mut final_content = String::new();
         let mut tools_executed: Vec<String> = Vec::new();
 
-        if operator_meta_intent {
-            let reply = crate::worker_intent::operator_capability_reply();
-            let call = ToolCallEntry {
-                name: "finalize_response".to_string(),
-                parameters: serde_json::json!({ "message": reply }),
-                call_id: uuid::Uuid::new_v4().to_string(),
-                harness_run: None,
-                idempotency_key: None,
+        let inventory = msg.channel_id == "company-os"
+            && msg.thread_workspace_root.is_some()
+            && max_turns >= 2
+            && crate::worker_intent::requests_workspace_inventory(&operator_text);
+        if inventory || operator_meta_intent || collaborative_planning_intent {
+            use crate::worker_intent::{
+                operator_capability_reply, operator_collaborative_planning_reply,
             };
-            let result = self.tool_registry.execute(call).await;
-            if !result.output.success {
-                return Err(anyhow::anyhow!(
-                    "finalize_response failed for operator meta-intent shortcut: {}",
-                    result
-                        .output
-                        .error
-                        .as_deref()
-                        .unwrap_or("unspecified tool error")
-                ));
+            let (label, mut reply) = if inventory {
+                ("workspace inventory", String::new())
+            } else if operator_meta_intent {
+                ("capability reply", operator_capability_reply())
+            } else {
+                (
+                    "collaborative planning reply",
+                    operator_collaborative_planning_reply(&[]),
+                )
+            };
+            // Each step goes through the ordinary policy and checkpoint boundary.
+            // A refused listing must never be finalized as an empty directory.
+            let steps: &[&str] = if inventory {
+                &["list_directory", "finalize_response"]
+            } else {
+                &["finalize_response"]
+            };
+            for (turn, &name) in steps.iter().enumerate() {
+                let parameters = if name == "list_directory" {
+                    json!({"path": "."})
+                } else {
+                    json!({"message": reply})
+                };
+                let call_id = stable_tool_call_identity(&msg.id, turn, name, &parameters);
+                self.tool_registry
+                    .bind_private_tool_cycle_call(&call_id, turn as u64)
+                    .map_err(anyhow::Error::msg)?;
+                Self::publish_tool_input_deltas(name, &call_id, &parameters);
+                let result = self
+                    .tool_registry
+                    .execute(ToolCallEntry {
+                        name: name.to_string(),
+                        parameters,
+                        call_id: call_id.clone(),
+                        harness_run: None,
+                        idempotency_key: Some(call_id),
+                    })
+                    .await;
+                let output = result.output;
+                context.tool_steps.push(ToolStepRecord {
+                    name: name.to_string(),
+                    args_redacted: trace2skill::redact_params(&result.call.parameters).to_string(),
+                    ok: output.success,
+                    result_summary: trace2skill::summarize_tool_output(
+                        output.success,
+                        &output.result,
+                        output.error.as_deref(),
+                    ),
+                });
+                if !output.success {
+                    anyhow::bail!(
+                        "{name} failed: {}",
+                        output.error.as_deref().unwrap_or("unspecified tool error")
+                    );
+                }
+                reply = if name == "list_directory" {
+                    crate::worker_intent::workspace_inventory_reply(&output.result)
+                } else {
+                    output.result
+                };
             }
-            tools_executed.push("finalize_response".to_string());
             let suffix = format!(
-                "\n\n---\n*Hermes: capability reply in {:.1}s*",
+                "\n\n---\n*Hermes: {label} in {:.1}s*",
                 start.elapsed().as_secs_f64()
             );
             return Ok(AgentResponse {
@@ -2733,58 +2775,8 @@ impl EnhancedPersonalAgent {
             });
         }
 
-        if collaborative_planning_intent {
-            let reply = crate::worker_intent::operator_collaborative_planning_reply(&[]);
-            let call = ToolCallEntry {
-                name: "finalize_response".to_string(),
-                parameters: serde_json::json!({ "message": reply }),
-                call_id: uuid::Uuid::new_v4().to_string(),
-                harness_run: None,
-                idempotency_key: None,
-            };
-            let result = self.tool_registry.execute(call).await;
-            if !result.output.success {
-                return Err(anyhow::anyhow!(
-                    "finalize_response failed for collaborative-planning-intent shortcut: {}",
-                    result
-                        .output
-                        .error
-                        .as_deref()
-                        .unwrap_or("unspecified tool error")
-                ));
-            }
-            tools_executed.push("finalize_response".to_string());
-            let suffix = format!(
-                "\n\n---\n*Hermes: collaborative planning reply in {:.1}s*",
-                start.elapsed().as_secs_f64()
-            );
-            return Ok(AgentResponse {
-                content: format!("{reply}{suffix}"),
-                primary_agent: 0,
-                council_used: false,
-                confidence: 0.9,
-                skills_used: vec!["hermes_agentic".to_string()],
-                joulework_contributions: HashMap::new(),
-                processing_time_ms: start.elapsed().as_millis() as u64,
-            });
-        }
-
-        let tool_discovery_intent = is_company_os_worker
-            && [
-                "tools are available",
-                "available tools",
-                "available operational tools",
-                "operational tools",
-                "what tools",
-                "which tools",
-                "find the available",
-                "tool catalog",
-                "run a report",
-                "run a weekly report",
-                "find what",
-            ]
-            .iter()
-            .any(|kw| task_lc.contains(kw));
+        let tool_discovery_intent =
+            is_company_os_worker && crate::worker_intent::is_tool_discovery(&task_lc);
         let create_task_intent = is_company_os_worker
             && [
                 "create a task",
@@ -3399,9 +3391,12 @@ impl EnhancedPersonalAgent {
                         let tool_output =
                             offload_large_tool_output(tool_output, tool_name, &call_id);
                         current_query = format!(
-                            "Tool '{}' returned:\n{}\n\nContinue with the task or provide the final answer.",
+                            "Tool '{}' returned:\n{}\n\n{}",
                             tool_name,
-                            crate::company_os::agent_transport_adapter::fence_tool_result(&tool_output)
+                            crate::company_os::agent_transport_adapter::fence_tool_result(
+                                &tool_output
+                            ),
+                            crate::worker_intent::after_tool_instruction(is_company_os_worker)
                         );
                         continue;
                     } else {
@@ -3432,13 +3427,8 @@ impl EnhancedPersonalAgent {
                 );
                 conversation.push(completed_turn(&current_query, &response_text, &llm_result));
                 nudges.record("invalid_json");
-                current_query = "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
-                     Your response must start with { and end with }. Nothing else.\n\n\
-                     Pick the most relevant tool for the task. Examples:\n\
-                     {\"tool\":\"company_memory_search\",\"parameters\":{\"query\":\"recent work\"}}\n\
-                     {\"tool\":\"company_create_task\",\"parameters\":{\"title\":\"My task\",\"priority\":80,\"due_at\":\"2026-05-22T17:00:00Z\"}}\n\
-                     {\"tool\":\"company_tool_call\",\"parameters\":{\"tool_key\":\"quality_check\"}}\n\n\
-                     Output the JSON now:"
+                current_query = listing_example
+                    .unwrap_or(crate::worker_intent::TOOL_REPAIR)
                     .to_string();
                 continue;
             }
