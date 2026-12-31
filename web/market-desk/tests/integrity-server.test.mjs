@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CaptureStore } from '../capture-store.mjs';
@@ -45,8 +45,12 @@ const rpcServer = createServer(async (req,res)=> { let data=''; for await(const 
 await new Promise(resolve=>rpcServer.listen(0,'127.0.0.1',resolve));
 const base='http://127.0.0.1:8141';
 let child, output='';
+// A busy machine can start the capture writer's thread well after the page
+// answers. Offline, this holds the thread until the test has seen that window.
+const writerGate = join(dir,'writer-may-start');
+const heldWriter = `data:text/javascript,${encodeURIComponent(`import {isMainThread,workerData} from 'node:worker_threads'; import {existsSync} from 'node:fs'; if(!isMainThread && workerData?.statsEveryMs) while(!existsSync(${JSON.stringify(writerGate)})) await new Promise(resolve=>setTimeout(resolve,20));`)}`;
 const start = (offline=false) => {
- child=spawn(process.execPath,['server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,PORT:'8141',RPC_HTTP_URL:`http://127.0.0.1:${rpcServer.address().port}`,RPC_WS_URL:'',RPC_DISABLED:offline?'1':'0',DEMO_MODE:'0',ORACLE_ENABLED:'0',LOG_STREAM:'0',HEAD_TRACKER:'0',HISTORY_PREFER_SAFE:'1',HISTORY_START_BLOCK:'100',HISTORY_POLL_MS:'1000',HISTORY_BATCH_BLOCKS:'3',STATE_PATH:join(dir,'state.json'),CAPTURE_DB_PATH:join(dir,'capture.sqlite'),ISSUER_REGISTRY_PATH:'',MIN_RPC_INTERVAL_MS:'50'},stdio:['ignore','pipe','pipe']});
+ child=spawn(process.execPath,['server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,...(offline?{NODE_OPTIONS:`${process.env.NODE_OPTIONS ?? ''} --import ${heldWriter}`}:{}),PORT:'8141',RPC_HTTP_URL:`http://127.0.0.1:${rpcServer.address().port}`,RPC_WS_URL:'',RPC_DISABLED:offline?'1':'0',DEMO_MODE:'0',ORACLE_ENABLED:'0',LOG_STREAM:'0',HEAD_TRACKER:'0',HISTORY_PREFER_SAFE:'1',HISTORY_START_BLOCK:'100',HISTORY_POLL_MS:'1000',HISTORY_BATCH_BLOCKS:'3',STATE_PATH:join(dir,'state.json'),CAPTURE_DB_PATH:join(dir,'capture.sqlite'),ISSUER_REGISTRY_PATH:'',MIN_RPC_INTERVAL_MS:'50'},stdio:['ignore','pipe','pipe']});
  child.stdout.on('data',b=>output+=b); child.stderr.on('data',b=>output+=b);
 };
 const until = async predicate => {for(let i=0;i<150;i++){try{const r=await fetch(base+'/api/dashboard');if(r.ok){const value=await r.json();if(predicate(value))return value;}}catch{} await new Promise(r=>setTimeout(r,100));}throw new Error(output);};
@@ -70,10 +74,14 @@ try{
  store.setMetadata('decoder_version','force-replay-before-restart');
  store.close();
  start(true);
- const restored=await until(value=>value.closed.length===1);
+ const early=await until(value=>value.closed.length===1);
+ assert.ok(early.status.capture.pending, 'before the writer is ready the count is announced as pending');
+ assert.equal(early.status.capture.full_logs_blocks,undefined,'an uncounted total is absent, never a number');
+ writeFileSync(writerGate,'');
+ const restored=await until(value=>value.closed.length===1 && !value.status.capture.pending);
  assert.ok(restored.status.pool_registry.metadataRecords >= 1, 'pool metadata survives restart');
  assert.equal(restored.overview.realized_pnl,40,'accounting survives offline restart');
  assert.equal(restored.status.capture.full_logs_blocks>=3,true,'full-log coverage survives restart');
  await stop();
  console.log('integrity-server: authenticated pools, pinned metadata, resumable durable range, FIFO accounting, reorg and decoder-upgrade restart passed');
-}finally{await stop();await new Promise(r=>rpcServer.close(r));rmSync(dir,{recursive:true,force:true});}
+}finally{writeFileSync(writerGate,'');await stop();await new Promise(r=>rpcServer.close(r));rmSync(dir,{recursive:true,force:true});}
