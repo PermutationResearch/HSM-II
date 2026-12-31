@@ -22,11 +22,11 @@ while (($#)); do
     shift
     option=
     case "$arg" in
-        --state=*|--mount=*|--dir=*|--take=*)
+        --state=*|--mount=*|--dir=*|--take=*|--project=*)
             option=${arg%%=*}
             args+=("$option")
             arg=${arg#*=} ;;
-        --state|--mount|--dir|--take|--color|--name|--rev|--rule|--label|-m)
+        --state|--mount|--dir|--take|--project|--color|--name|--rev|--rule|--label|-m)
             option=$arg
             args+=("$arg")
             (($#)) || break
@@ -41,11 +41,11 @@ while (($#)); do
         *) if [[ -z $verb ]]; then verb=$arg; fi ;;
     esac
     case "$option" in
-        --state|--mount|--dir|--take|"") ;;
+        --state|--mount|--dir|--take|--project|"") ;;
         *) args+=("$arg"); continue ;;
     esac
-    case "$verb:$arg" in
-        mount:[a-zA-Z]:[/\\]|unmount:[a-zA-Z]:[/\\]) args+=("$arg"); continue ;;
+    case "$option:$verb:$arg" in
+        :mount:[a-zA-Z]:[/\\]|:unmount:[a-zA-Z]:[/\\]) args+=("$arg"); continue ;;
     esac
     case "$arg" in
         [a-zA-Z]:[/\\]*|\\\\*)

@@ -30,6 +30,10 @@ Usage:
                           run omp or resume a session by ID
   look chat-link URL      focus a running chat or reopen it
   look chat-link AGENT ID print a link to this chat
+  look roam [NAME] [--engine ENGINE --model MODEL]  Pi Roam with Blood Agent
+  look chat roam [--load ID]  choose or open a Pi Roam conversation
+  look roam-pair ID SESSION KEY  pair a device link from stdin
+  look chat roam-local --load ID  work in a Blood-owned conversation
   look highlight FILE     its text with colors
   look edit FILE[:LINE]   edit a file: many cursors, undo, folding, comments, colors,
                           a language server, formatted Markdown, [[links]]
@@ -688,6 +692,11 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
     if all.len() > 0 && all[0] == "workplane" {
         if all.len() > 2 { fail Failed { why: "usage: look workplane [AGENT]" } }
         return workplane(if all.len() > 1 { all[1].clone() } else { "code" })?
+    }
+    if all.len() > 0 && all[0] == "roam" { return roam_agent(all[1..all.len()])? }
+    if all.len() > 0 && all[0] == "roam-pair" {
+        if all.len() != 4 { fail Failed { why: "look roam-pair PROFILE SESSION CONVERSATION < device-link" } }
+        return roam_pair(all[1], all[2], all[3], false)?
     }
     if all.len() > 0 && all[0] == "chat-link" {
         if all.len() == 3 {

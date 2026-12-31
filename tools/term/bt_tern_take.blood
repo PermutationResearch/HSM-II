@@ -1,0 +1,114 @@
+namespace bterm
+
+// Decode only tiled STNTAKE2 pixels, never commands, environment or input.
+// Like the film encoder this helper runs with python -I. No Tern dependency.
+priv const BT_TERN_TAKE: str = r#"import bisect, functools, json, math, os, pathlib, struct, sys, zlib
+try:
+    from compression import zstd
+except ImportError:
+    sys.exit('Tern take import requires Python 3.14+ with compression.zstd')
+source, out, fps, start, stop = sys.argv[1:]
+out = pathlib.Path(out)
+def check(ok):
+    if not ok: sys.exit('unsupported or damaged Tern STNTAKE2 capture')
+def read(n):
+    data = f.read(n)
+    check(len(data)==n)
+    return data
+def take(n):
+    global cursor
+    cursor += n
+    check(cursor <= len(index))
+    return index[cursor-n:cursor]
+def uint():
+    v = 0
+    for shift in range(0,35,7):
+        b = take(1)[0]
+        v |= (b & 127) << shift
+        if b < 128: return v
+    check(False)
+def chunk(kind, data):
+    return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
+@functools.lru_cache(maxsize=128)
+def tile(i, size):
+    check(i < len(blocks))
+    pos, n = blocks[i]
+    f.seek(pos)
+    decoder = zstd.ZstdDecompressor()
+    raw = decoder.decompress(read(n), size+1)
+    check(decoder.eof and not decoder.unused_data and len(raw)==size)
+    return raw
+def image(key, path):
+    w,h,ids = images[key]
+    pixels = bytearray((w*4+1)*h)
+    for i,offset in enumerate(ids):
+        x,y = i%cols*128,i//cols*128
+        pitch = min(128,w-x)*4
+        rows = min(128,h-y)
+        raw = tile(offset, rows*pitch)
+        for r in range(rows):
+            p = (y+r)*(w*4+1)+1+x*4
+            pixels[p:p+pitch] = raw[r*pitch:(r+1)*pitch]
+    with path.open('xb') as png:
+        png.write(b'\x89PNG\r\n\x1a\n')
+        png.write(chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0)))
+        png.write(chunk(b'IDAT',zlib.compress(pixels,1)))
+        png.write(chunk(b'IEND',b''))
+with open(source,'rb') as f:
+    length = f.seek(0,2)
+    check(length>=24)
+    f.seek(-24,2)
+    check(read(8)==b'STNTAKE2')
+    n, = struct.unpack('<Q',read(8))
+    check(0<n<=min(length-24,64*1024*1024))
+    end = length-24-n
+    f.seek(end)
+    index = read(n)
+    cursor = 0
+    times, keys, images, blocks = [], [], {}, []
+    for _ in range(uint()):
+        at,w,h,key = struct.unpack('<dff16s',take(32))
+        check(math.isfinite(at) and at>=0 and (not times or at>=times[-1]))
+        check(take(3)==bytes(3))
+        times.append(at)
+        keys.append(key)
+    check(times and times[0]==0)
+    shape = None
+    for _ in range(uint()):
+        key = take(16)
+        w,h,count = uint(),uint(),uint()
+        check(0<w<=8192 and 0<h<=8192 and w*h<=16777216)
+        check(shape is None or shape==(w,h))
+        shape = w,h
+        cols = (w+127)//128
+        check(count==cols*((h+127)//128))
+        images[key] = w,h,[uint() for _ in range(count)]
+    offset = 0
+    for _ in range(uint()):
+        take(16)
+        size = uint() - offset
+        check(0<size<=131072)
+        blocks.append((offset,size))
+        offset += size
+    check(offset==end and cursor==len(index) and all(k in images for k in keys))
+    if len(times)==1 and not fps: sys.exit('use --fps for a one-frame take')
+    step = (times[-1]-times[0])/max(1,len(times)-1)
+    rate = int(fps) if fps else round(1/step) if step else 0
+    check(1<=rate<=60)
+    first = float(start or 0)
+    duration = times[-1]+(step or 1/rate)
+    last = float(stop or duration)
+    check(0<=first<last<=duration+1e-6)
+    frames = round((last-first)*rate)
+    check(0<frames<=100000)
+    written = {}
+    for i in range(frames):
+        key = keys[bisect.bisect_right(times,first+i/rate+1e-8)-1]
+        dest = out/f'0-{i}.png'
+        if key in written: os.link(written[key],dest)
+        else:
+            image(key,dest)
+            written[key] = dest
+    print(frames)
+    print(json.dumps(dict(fps=rate,bpm=60,silent=False,shots=[],audio=[],root='.',**{'from':first,'to':last})))
+"#

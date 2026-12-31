@@ -1,5 +1,7 @@
 # agent
 
+On managed macOS, enter [`/roam`](../roam/README.md) in a saved `blood-agent chat` to link a local Pi transcript. Stay in the same chat with the same model, tools and approvals. Use `/roam history` to review recent messages and `/roam off` to disconnect. The separate `blood-agent roam` shell command opens Look’s Pi pane.
+
 Does one coding task in a private copy of a folder, checks the result itself,
 and leaves a diff for you to review. Or talks with you while it works in the
 folder itself, as omp does.
@@ -784,7 +786,8 @@ They were tried against stand-ins that check the signature, not the real clouds.
     agent login openrouter           get a key from OpenRouter in the browser (PKCE); a
                                      key of your own: `agent key add openrouter`
     agent login                      choose by number, provider or client name at a terminal
-                                     redirect output for account and key status
+                                     redirect output to list local choices without running vendor programs
+    agent login --status             ask vendor programs about sign-in (may contact vendor services)
     agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up
     agent stats [--days 7] [--json]  what was used, by model and day
@@ -816,7 +819,14 @@ scopes. The client must allow a loopback callback at `/callback`. Set
 
     {"providers":{"plan":{"url":"https://llm.example/v1","oauth":{"issuer":"https://login.example","client_id":"your-public-id","scope":"inference offline_access"}}}}
 
-Run `agent login plan`, authorize the connection in the browser and try
+For a headless subscription, set `"flow":"device"` inside the public
+client object. The issuer needs a device authorization endpoint. Run
+`agent login plan`, open the displayed verification page on another
+device and enter the short code there. A refusal leaves the previous
+session intact. Device grants and browser grants have separate entries.
+Switch back to the original flow before signing out of its account.
+
+For a browser grant, run `agent login plan`, authorize the connection in the browser and try
 `agent models plan`. Agent keeps the session under the provider name and
 URL, renews the access token before it expires and sends a bearer token on
 model requests. `agent logout plan` removes that local session. Providers
@@ -2469,5 +2479,5 @@ gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 | Setting                       | What it does                                                                                                                                                                               |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.                                  |
-| `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span, two metrics and a log record for each answered question, with the model and the cost, no text. |
+| `telemetry.otlpExportEnabled` | Accepted for compatibility. This build omits the exporter, including when the setting is true. |
 | `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                                                            |

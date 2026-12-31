@@ -1,0 +1,88 @@
+namespace stencil
+
+@derive(std.Json)
+priv struct Group { label: str, count: u64 }
+
+/// One parse per row, one counter per distinct label. Stable first-seen
+/// order makes two reports easy to compare without sorting the input.
+priv fn groups(data: [u8], column: str, duplicates: bool) -> Option<str> {
+    let cursor = csv.Cursor.new(csv.bom_len(data), 1)
+    let opts = csv.Options.rfc4180()
+    let rec = csv.OwnedRecord.new()
+    let positions: std.Map<str, u64> = std.Map.new()
+    let rows: Vec<Group> = []
+    let width = 0u64
+    let index = 0u64
+    loop {
+        let row = cursor.next_record(data, opts, mut rec) ?? return .None
+        if row is .None { break }
+        if width == 0u64 {
+            width = rec.len()
+            index = width
+            for i in 0u64..width {
+                if std.text.from_utf8_lossy(rec.field(i)) != column { continue }
+                if index != width { return .None }
+                index = i
+            }
+            if index == width { return .None }
+            continue
+        }
+        if rec.len() != width { return .None }
+        let label = std.text.from_utf8_lossy(rec.field(index))
+        if positions.lookup(label) is .Some(i) { rows[i].count += 1u64 }
+        else {
+            positions.insert(label.clone(), rows.len())
+            rows.push(Group { label, count: 1u64 })
+        }
+    }
+    if width == 0u64 { return .None }
+    if !duplicates { return .Some(std.json.encode(rows)) }
+    let repeated: Vec<Group> = []
+    for row in rows { if row.count > 1u64 { repeated.push(row.clone()) } }
+    .Some(std.json.encode(repeated))
+}
+
+@derive(std.Json)
+priv struct Image { format: str, machine: u64, sections: u64, bytes: u64 }
+
+/// Inspect build output without starting the image or loading a vendor plugin.
+priv fn image(bytes: [u8]) -> Option<str> {
+    if binfmt.parse_macho64(bytes) is .Some(m) {
+        return .Some(std.json.encode(Image { format: "Mach-O", machine: m.header.cputype.to_u64(), sections: m.sections.len(), bytes: bytes.len() }))
+    }
+    if binfmt.parse_pe(bytes) is .Some(p) {
+        return .Some(std.json.encode(Image { format: "PE", machine: p.header.machine.to_u64(), sections: p.sections.len(), bytes: bytes.len() }))
+    }
+    if binfmt.parse_elf64(bytes) is .Some(e) {
+        return .Some(std.json.encode(Image { format: "ELF", machine: e.ehdr.e_machine.to_u64(), sections: e.shdrs.len(), bytes: bytes.len() }))
+    }
+    .None
+}
+
+priv fn inspect(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let binary = args.len() == 2 && args[0] == "image"
+    if !binary && (args.len() != 3 || (args[0] != "group" && args[0] != "duplicates")) {
+        std.sys.Stdio.eprintln("usage: stencil image FILE | stencil group|duplicates COLUMN CSV")
+        return 2
+    }
+    let data = std.sys.Fs.read(args[args.len()-1]) ?? { std.sys.Stdio.eprintln("cannot read file"); return 2 }
+    let result = if binary { image(data.view_of()) } else { groups(data.view_of(), args[1], args[0]=="duplicates") }
+    let text = result ?? { std.sys.Stdio.eprintln(if binary { "unrecognized image" } else { "expected a unique header and consistent CSV rows" }); return 2 }
+    let _ = try std.sys.Stdio.write_out("$text\n")
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.os.Libc, std.os.Argv } {
+        let args = std.os.args()
+        inspect(args.view_of())
+    }
+}
+
+test "quoted keys, duplicate columns and inconsistent widths" {
+    let data = std.bytes.of_str("id,x\r\n\"a,b\",1\r\nc,2\r\n\"a,b\",3")
+    assert groups(data.view_of(), "id", true) == .Some(r#"[{"label":"a,b","count":2}]"#)
+    assert groups(std.bytes.of_str("id,id\na,b").view_of(), "id", false) is .None
+    assert groups(std.bytes.of_str("id,x\na").view_of(), "id", false) is .None
+    assert image(data.view_of()) is .None
+}

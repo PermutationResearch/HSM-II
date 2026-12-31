@@ -60,9 +60,18 @@ test("agent login and logout hand over to the program of each", async (t) => {
   assert.match(l.run(["logout", "omp"]).stderr, /from its own chat/);
 });
 
-test("agent login alone tells who is signed in", async (t) => {
+test("piped login lists local choices without launching account probes", async (t) => {
   const l = await signers(t);
-  const { stdout } = l.run(["login"]);
+  const { stdout, status } = l.run(["login"]);
+  assert.equal(status, 0);
+  assert.match(stdout, /codex.+installed/);
+  assert.equal(existsSync(join(l.root, "did")), false);
+  assert.doesNotMatch(stdout, /✓/);
+});
+
+test("explicit login --status asks vendor clients who is signed in", async (t) => {
+  const l = await signers(t);
+  const { stdout } = l.run(["login", "--status"]);
   assert.match(stdout, /· claude: agent login claude/);
   assert.match(stdout, /✓ codex\n/);
   assert.doesNotMatch(stdout, /✓ (bedrock|vertex)/);
@@ -94,7 +103,8 @@ test("/login gives the terminal to it and comes back", async (t) => {
   const s = await typing(t, l, "chat", l.src, "--url", l.url, "--model", "m");
   await s.see(/›/);
   s.type("/login codex\r");
-  await s.see(/codex has the terminal/);
+  // The child prints before exiting. Wait for Agent to reclaim the PTY.
+  await s.see(/codex has the terminal[\s\S]*›/);
   s.type("hello\r");
   await s.see(/ok/);
   assert.deepEqual(l.did(), ["codex login"]);

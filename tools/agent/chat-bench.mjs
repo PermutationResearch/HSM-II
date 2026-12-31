@@ -41,7 +41,9 @@ export async function lab(t, steps) {
   // Terminal fixtures display the branch before the first commit.
   fixtureGit(src, "init", "-q", "-b", "main");
   const asked = [];
+  const requests = [];
   const server = createServer(async (req, res) => {
+    requests.push([req.method, req.url]);
     if (req.url.endsWith("/key")) return res.end(JSON.stringify(steps.key ?? {}));
     if (req.url.endsWith("/models"))
       return res.end(JSON.stringify({ data: [{ id: "m" }, { id: "m-large" }] }));
@@ -176,6 +178,7 @@ export async function lab(t, steps) {
     url,
     env,
     asked,
+    requests,
     pipe,
     type,
     state,

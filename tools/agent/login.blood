@@ -49,6 +49,7 @@ priv fn sign_words(name: str, what: str) -> Option<Vec<str>> needs { Machine } f
 priv fn Provider.subscription_id(p: Provider) -> str {
     let base = "provider:${p.name}:${p.url}"
     if p.oauth_client.client_id.is_empty() { return base }
+    if p.device_login { base.push(":device") }
     // A different issuer, client or scope needs its own consent.
     "$base:${id_of("public-client", p.url, std.json.encode(p.oauth_client))}"
 }
@@ -85,7 +86,7 @@ fn login_choices(what: str) -> Vec<LoginChoice> needs { Machine } fails { Failed
                 break
             }
             let ready = subscription_signed(p)
-            let flow = if p.oauth_client.client_id.is_empty() { "OAuth discovery" } else { "OAuth public client" }
+            let flow = if p.device_login { "OAuth device code" } else if p.oauth_client.client_id.is_empty() { "OAuth discovery" } else { "OAuth public client" }
             choices.push(LoginChoice { name: name.clone(), detail: "$flow · ${if ready { "session stored" } else { "browser sign-in" }}", active: ready, oauth: true })
             custom = true
             break
@@ -128,10 +129,15 @@ priv const SIGNERS: str = "claude, codex, omp, omp:PROVIDER, openrouter, vertex 
 
 /// `agent login` and `agent logout`.
 pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
+    if what == "status" && !name.is_empty() { fail Failed { why: "use login --status without a provider" } }
     if name.is_empty() {
         if what == "logout" { fail Failed { why: "say of what: $SIGNERS" } }
-        if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) {
+        if what == "login" {
             let choices = login_choices("login")?
+            if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+                for choice in choices { std.sys.Stdio.write_out("${plain(choice.name)}   ${choice.detail}\n")? }
+                return 0
+            }
             let rows: Vec<str> = []
             for choice in choices { rows.push("${plain(choice.name)}   ${choice.detail}") }
             std.sys.Stdio.write_out("Sign in to a provider · number or name · Enter cancels\n")?
@@ -174,7 +180,7 @@ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, s
             secret_drop(VAULT, p.subscription_id())?
             std.sys.Stdio.write_out("signed out of $name\n")?
         } else {
-            sign_in_here(p.url, p.subscription_id(), p.oauth_client)?
+            sign_in_here(p.url, p.subscription_id(), p.oauth_client, p.device_login)?
             std.sys.Stdio.write_out("signed in to $name\n")?
         }
         return 0

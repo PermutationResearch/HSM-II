@@ -402,11 +402,17 @@ priv fn bt_plugin_run(mut app: BtApp, win_id: u64, which: str, more: [str], mux:
     let (dir, entry, p) = bt_plugin_part(which)?
     for c in p.commands {
         if c.name != entry { continue }
-        let line: str = "export HSM_BTERM=${desk.quoted(bt_myself())}; ${bt_plugin_line(dir, c.run.view_of(), more)}"
+        let native = c.run.len() >= 5u64 && (c.run[1u64] == "ui-block" || c.run[1u64] == "ui-service")
+        let mount = if native { " BTERM_UI_SURFACE=1" } else { "" }
+        let line: str = "export HSM_BTERM=${desk.quoted(bt_myself())}$mount; ${bt_plugin_line(dir, c.run.view_of(), more)}"
         if c.place == "quiet" { return bt_budgeted(which, line, BT_COMMAND_MS) }
         let words: str = bt_login_line(["/bin/sh", "-c", line])
         if c.place == "tab" { bt_open_tab(mut app, win_id, dir, words, mux, now_ns) }
-        else { let _ = bt_run_beside(mut app, win_id, words, true, mux, now_ns) }
+        else if bt_run_beside(mut app, win_id, words, true, mux, now_ns) is .Some(_) && native {
+            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) && bt_active_index(app, wi) is .Some(pi) {
+                app.wins[wi].model.panes[pi].state.term.sink.tsp_listen(true)
+            }
+        }
         return .Ok(bt_focused_text(app, win_id))
     }
     // A command that the window entry makes itself.

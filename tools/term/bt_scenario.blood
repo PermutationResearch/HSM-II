@@ -4,7 +4,7 @@ namespace bterm
 
 priv const BT_SCENARIO_HELP: str = "bterm shot FILE.txt... [--out DIR] [--flat] [--size WxH[@S]] [--theme light|dark|both] [--prelude FILE]
 bterm film --run SCRIPT.lua [ARGS...]
-bterm film PROJECT.lua|PLAN.json|SESSION.cast [--plan NEW.json] [--from BEAT] [--to BEAT] [--mute] [--cache DIR] [--fresh | --recut]
+bterm film PROJECT.lua|PLAN.json|SESSION.cast|take.bin [--plan NEW.json] [--from BEAT] [--to BEAT] [--mute] [--cache DIR] [--fresh | --recut]
 bterm film FILE.txt --out FILE.mp4 [--fps N] [--still NAME | --sheet NAME,NAME...] [--audio FILE.wav]
 Use record SECONDS in a movie, or record start NAME [fps N] [speed X], record speed X and record stop during shot. Pass --lua for a trusted Lua program that prints scenario lines.
 bterm serve [--control SOCKET] [--out DIR]
@@ -162,6 +162,7 @@ priv struct BtScript {
     beats: str = "",
     cache: str = "",
     cache_mode: str = "auto",
+    capture: Vec<str> = [],
     take: u64 = 0u64,
     audio: str = "",
     still: str = "",
@@ -347,6 +348,13 @@ priv fn bt_script_session(play: BtScript, file: str, body: str, setup: str, dir:
     defer { let _ = try std.sys.Fs.remove_tree(work) }
     let script = play.clone()
     script.work = work.clone()
+    if !play.capture.is_empty() {
+        let meta = bt_over_local(["python3", "-I", "-c", BT_TERN_TAKE, file.clone(), work.clone(), play.capture[0].clone(), play.capture[1].clone(), play.capture[2].clone()])?
+        let cut = std.text.find(meta, "\n") ?? return bt_refuse("missing Tern capture metadata")
+        script.frames = bt_number(meta[0u64..cut].clone()) ?? return bt_refuse("invalid Tern frame count")
+        script.edits = meta[cut+1u64..meta.len()].clone()
+        return bt_script_film(script)
+    }
     if !play.cache.is_empty() {
         let inputs: Vec<str> = ["frames-v1", setup.clone(), body.clone()]
         let key = std.json.encode(inputs)
@@ -453,7 +461,13 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
     let recut = film && bt_flag(mut args, "--recut")
     if fresh && recut { return bt_refuse("choose --fresh or --recut") }
     let cache = if film { bt_flag_value(mut args, "--cache") ?? (if fresh || recut { ".bterm-film" } else { "" }) } else { "" }
-    if film && !lua && !args.is_empty() && (args.contains("--plan") || args[0u64].ends_with(".lua") || args[0u64].ends_with(".json") || args[0u64].ends_with(".cast")) {
+    let capture: Vec<str> = []
+    if film && !lua && !args.is_empty() && args[0u64].ends_with(".bin") {
+        if args.contains("--plan") || !cache.is_empty() { return bt_refuse("take.bin is already a raw capture. Use --from, --to, --still or --sheet") }
+        capture.push(fps.clone())
+        capture.push(bt_flag_value(mut args, "--from") ?? "")
+        capture.push(bt_flag_value(mut args, "--to") ?? "")
+    } else if film && !lua && !args.is_empty() && (args.contains("--plan") || args[0u64].ends_with(".lua") || args[0u64].ends_with(".json") || args[0u64].ends_with(".cast")) {
         let dest = bt_flag_value(mut args, "--plan") ?? ""
         let start = bt_flag_value(mut args, "--from") ?? ""
         let stop = bt_flag_value(mut args, "--to") ?? ""
@@ -495,7 +509,8 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
             if !(std.sys.Fs.exists(play.audio) ?? false) { return bt_refuse("missing audio: ${play.audio}") }
         }
         if mute { play.audio = "" }
-        play.timeline = !timeline.is_empty()
+        play.capture = move capture
+        play.timeline = !timeline.is_empty() || !play.capture.is_empty()
         play.edits = edits.clone()
         // Named stills keep their existing scenario semantics. Numeric beats
         // sample the edited timeline after camera moves and transitions.
@@ -511,6 +526,7 @@ priv fn bt_script_execute(words: [str]) -> Result<str, str> needs { std.sys.Proc
                 play.sheet = []
             }
         }
+        if !play.capture.is_empty() && (!play.still.is_empty() || !play.sheet.is_empty()) { return bt_refuse("use numeric timestamps for a Tern capture") }
         if !cache.is_empty() {
             if !play.timeline || !play.still.is_empty() || !play.sheet.is_empty() { return bt_refuse("the film cache requires a timeline and numeric beats") }
             play.cache = cache.clone()

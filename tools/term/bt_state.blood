@@ -13,7 +13,6 @@ priv struct BtExtra {
     dropping: Option<PaneId> = .None,
     /// When the remote is next asked for something newer, and what was last told of.
     update_ns: u64 = 0u64,
-    omp_check_ns: u64 = 0u64,
     hibernate_ns: u64 = 0u64,
     idle_panes: Vec<BtIdlePane> = [],
     awake: Vec<str> = [],
@@ -71,6 +70,7 @@ priv struct BtExtra {
     /// When the widgets that run a program are next looked up, and what they said.
     widgets_ns: u64 = 0,
     usage_ns: u64 = 0,
+    usage_lines: Vec<str> = [],
     clock: str = "",
     cpu: str = "",
     memory: str = "",

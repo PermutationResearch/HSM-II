@@ -72,12 +72,3 @@ priv fn bt_ctl_omp(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.s
     if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return 1u8 }
     if bt_update_run(dir, ["/bin/sh", "-c", BT_OMP, "bterm-omp", ".", what]) { 0u8 } else { 1u8 }
 }
-
-priv fn bt_omp_watch(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let now = std.sys.Clock.now()
-    if now < app.extra.omp_check_ns { return }
-    app.extra.omp_check_ns = now.saturating_add(21_600_000_000_000u64)
-    if std.sys.Fs.exists(std.path.join(bt_omp_bin(), "omp")) ?? false {
-        bt_in_background(BT_OMP, ["bterm-omp", bt_omp_dir(), "check"])
-    }
-}

@@ -186,7 +186,7 @@ priv fn bt_system_tick(mut app: BtApp) needs { web.Web, ui.WindowHost, std.sys.F
 }
 
 /// The lines under the side list, as `widgets` names them. What takes a program
-/// to find out is found out every ten seconds; the agent's usage every five minutes.
+/// to find out is found out every ten seconds. Quotas come only from local files and environment values.
 priv fn bt_refresh_widgets(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     bt_log(std.mem.replace(mut app.extra.unlogged, Vec.new<str>()).view_of())
     bt_update_watch(mut app)
@@ -210,10 +210,11 @@ priv fn bt_refresh_widgets(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.
         app.extra.plugin_lines = bt_plugin_widgets()
         app.extra.plugin_buttons = bt_plugin_buttons()
     }
-    let usage_file: str = std.path.join(app.extra.dir, "usage.txt")
-    if now >= app.extra.usage_ns && wanted.contains("usage") {
-        app.extra.usage_ns = now.saturating_add(300_000_000_000u64)
-        bt_in_background(r##""${CODE_AGENT_BIN:-code-agent}" usage > "$0".new && mv "$0".new "$0""##, [usage_file.clone()])
+    // The Agent usage command can contact a broker or a model provider.
+    // Share one local snapshot across all windows, even with the bar open.
+    if wanted.contains("usage") && now >= app.extra.usage_ns {
+        app.extra.usage_ns = now.saturating_add(10_000_000_000u64)
+        app.extra.usage_lines = bt_usage_lines()
     }
     for i in 0u64..app.wins.len() {
         let cwd: str = match ly_active_pane(app.wins[i].model.ws) {
@@ -229,11 +230,7 @@ priv fn bt_refresh_widgets(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.
                 "load" => lines.push(app.extra.load.clone()),
                 "cpu" => lines.push(app.extra.cpu.clone()),
                 "memory" => lines.push(app.extra.memory.clone()),
-                "usage" => {
-                    let said: Option<str> = try std.sys.Fs.read_text(usage_file)
-                    if said is .Some(text) { for l in std.text.split(text, "\n") { if !l.trim().is_empty() { lines.push(l.clone()) } } }
-                    for l in bt_usage_lines() { lines.push(l.clone()) }
-                },
+                "usage" => { for l in app.extra.usage_lines { lines.push(l.clone()) } },
                 _ => {},
             }
         }

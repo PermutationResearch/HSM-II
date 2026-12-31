@@ -10,7 +10,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 # Known relay protocol, environment flags and launcher layout. A guard
 # update needs review before the native bootstrap can be used with it.
-GUARD = "d90bf0f692512cf458488195182ac3be1aa7d5fe862b2df472e0520296df8cfd"
+# This version also denies the Codex metrics destination ab.chatgpt.com.
+GUARD = "67cbf43965caab65a21d74e845bc196bcbecd51726f460a25e9902dc2d6bad6d"
 
 
 def build(guard, output):

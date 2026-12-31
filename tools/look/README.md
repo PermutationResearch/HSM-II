@@ -265,6 +265,15 @@ Open it with `look chat-link URL`. Inside Blood Terminal this focuses the
 running chat by its Keep handle, even after a move. A closed chat resumes
 through the agent's session loader.
 
+`look roam [NAME]` opens [Pi Roam with Blood Agent](../roam/README.md). Use Ctrl-L between turns for another model or `look chat-link bterm://chat/roam-agent/NAME` to reopen a saved profile.
+
+`look chat roam --load PROFILE` follows a [Pi Roam conversation](../roam/README.md).
+Open the same pane with `look chat-link bterm://chat/roam/PROFILE`. Only the
+profile name travels in the link. Use Tab to target the agent or people,
+Ctrl-T for shared terminals, Ctrl-G for requests and Ctrl-Q to detach.
+For a Blood-owned conversation, use `look chat roam-local --load ID` or
+`bterm://chat/roam-local/ID`. This launches Blood Agent on the pane's TTY.
+
 `look chat omp` starts an installed omp with a fresh `--session-id` and prints
 its link. `look chat omp --load ID` resumes it with `omp --resume ID`. An
 explicit omp ACP command in the agents file takes precedence. Tern documents

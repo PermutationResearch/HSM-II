@@ -639,7 +639,9 @@ priv fn Talk.newer(mut t: Talk, hello: view std.json.Value) needs { Disk } {
 pub fn chat(name: str, load: str, assistant: bool) -> u8 needs { All } fails { Failed, std.sys.IoError } {
     if !load.is_empty() && !assistant && focus_chat(name, load) { return 0u8 }
     let command = agent_command(name)
-    if name == "omp" && command.is_empty() && !assistant { return omp_chat(load)? }
+    if name == "roam-agent" && !assistant { return roam_saved(load)? }
+    if name == "roam" && command.is_empty() && !assistant { return roam_chat(load)? }
+    if (name == "omp" || name == "roam-local") && command.is_empty() && !assistant { return native_chat(name, load)? }
     if command.is_empty() { fail Failed { why: "no agent is called $name; add it to ~/.config/look/agents as `$name = command`" } }
     let tty: std.os.Fd = std.os.from_raw(0i32)
     defer { let _ = std.os.into_raw(move tty) }

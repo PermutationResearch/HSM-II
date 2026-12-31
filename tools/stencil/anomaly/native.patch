@@ -1,0 +1,800 @@
+--- a/tools/agent/asked.blood
++++ b/tools/agent/asked.blood
+@@ -98,16 +98,23 @@
+ }
+ 
+ /// Pictures that came with a message, as files the model can look at.
+-pub fn Talk.pictures_of(t: Talk, m: std.json.Value) -> str needs { Machine } fails { Failed } {
++pub fn Talk.pictures_of(mut t: Talk, m: std.json.Value) -> str needs { Machine } fails { Failed } {
+     let out: str = ""
+     let n: u64 = 0
++    t.shop.message_pictures = []
++    let pictures: Vec<(str, str)> = []
+     for p in parts_of(dig(m, ["images"])) {
+         n += 1
+         let kind = match text_at(p, "type") { "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", "image/webp" => "webp", other => fail Failed { why: "a picture is image/png, image/jpeg, image/gif or image/webp, not $other" } }
+         let raw = std.enc.base64_decode_vec(std.bytes.of_str(text_at(p, "data")), .Standard) ?? fail Failed { why: "picture $n is not base64" }
+         let path = std.path.join(t.shop.scratch, "sent-${std.sys.Clock.wall().ns}-$n.$kind")
+         try { std.sys.Fs.write_atomic(path, raw)? } catch { std.sys.IoError { kind: k, .. } => fail Failed { why: "cannot write $path: ${k.message()}" } }
++        if guarded_files() {
++            let mime = text_at(p, "type")
++            pictures.push((path.clone(), "${PICTURE}$mime ${std.enc.base64_str(raw, .Standard)}"))
++        }
+         out.push(" @$path")
+     }
++    t.shop.message_pictures = pictures
+     out
+ }
+--- a/tools/agent/chat.blood
++++ b/tools/agent/chat.blood
+@@ -127,6 +127,7 @@
+ 
+ /// A chat that is going on.
+ pub struct Talk {
++    roaming: str = ""
+     lease_fd: i32 = -1
+     knowledge_pin: str = ""
+     knowledge_pin_group: str = ""
+@@ -322,6 +323,9 @@
+ 
+ priv fn omp_returns_to_editor(text: str) -> bool {
+     let command = std.text.trim(text)
++    if command == "/site" || command.starts_with("/site ") { return true }
++    if command == "/roam" || command.starts_with("/roam ") { return true }
++    if command.starts_with("/model ") && command != "/model roles" { return true }
+     command == "/project" || command.starts_with("/project ") ||
+     command == "/knowledge" || command.starts_with("/knowledge ") ||
+     command == "/live" || command == "/model" || command == "/model pick" || command == "/login" || command == "/think next" || command == "/model next" || command == "/model prev"
+@@ -402,6 +406,8 @@
+     for c in ext_named(t.mind.desk, "commands") { commands.push("/${text_at(c, "name")} ") }
+     if t.set.on_or("skills", "enableSkillCommands", true) { for x in t.skills { commands.push("/${x.name} ") } }
+     for x in knows_of(t.kept.root).sayings() { commands.push("/${x.name} ") }
++    let roam = RoamLink {}
++    defer roam_drop(move roam)
+     let line = Line.with(past)
+     defer { line.close_dock() }
+     let native = v.screen && !full.on && !t.set.yes("startup", "quiet") && native_omp()
+@@ -553,6 +559,35 @@
+         v.full = line.full.clone()
+         if !unfolded { v.full.thoughts = v.thoughts }
+         v.seen = 0
++        // Only direct input may connect or speak as a person. Neither
++        // extension output nor a scheduled task can turn on sharing.
++        let site = words == "/site" || words.starts_with("/site ")
++        if from_editor && (site || words == "/roam" || words.starts_with("/roam ")) {
++            let rest = std.text.trim(words[5..words.len()])
++            Halt.rearm()
++            if !site && roam.run.is_empty() && (rest.is_empty() || rest == "on" || rest.starts_with("join ")) {
++                if native && line.dock_seq > 0 {
++                    line.show_dock(OmpDock { text: "", cursor: 0, ghost: "", chat: true, busy: true, choices: [], selected: 0, hints: [] })?
++                } else if v.screen { v.say("Connecting to Pi Roam…\n")? }
++            }
++            let result = if site { try t.site_order(rest, v.screen) } else { try t.roam_order(mut roam, rest) }
++            if roam.run.is_empty() { t.roaming = "" }
++            let report = match result { .Ok(value) => value.clone(), .Err(e) => plain(e.why) }
++            if native && line.dock_seq > 0 {
++                let label = if site { "/site" } else if rest.starts_with("say ") { "/roam say" } else { plain(words) }
++                line.events.push(OmpEventBlock { kind: "user", text: label, state: "done" })
++                line.events.push(OmpEventBlock { kind: "status", text: report.clone(), state: "done" })
++                line.home = true
++                line.conversation = true
++                surface = "active"
++            } else {
++                line.home = false
++                v.say("$report\n")?
++            }
++            if v.screen { t.tell_bar(surface); foot = t.foot() }
++            continue
++        }
++        let roam_text = if from_editor && t.roaming == "local" && !words.starts_with("/") { text.clone() } else { "" }
+         text = t.ext_input(text, v)? ?? continue
+         words = std.text.trim(text)
+         if words.is_empty() { continue }
+@@ -622,6 +657,15 @@
+                 if pinned && t.kept.engine is .Omp && !t.broke { t.knowledge_pin = ""; t.knowledge_pin_group = "" }
+                 if (try knowledge_receipt(mut t, knowledge, before, v.knowledge_sample)) is .Err(e) { v.say("Feedback unavailable: ${plain(e.why)}\n")? }
+             } else { t.turn(text, mut v)? }
++            if !roam_text.is_empty() && !t.broke && !v.last.is_empty() && !Halt.asked() {
++                let veil = veil_of(t.kept.root)
++                if (try roam.call("turn", veil.hide(roam_text), veil.hide(v.last))) is .Err(e) {
++                    t.roaming = ""
++                    if v.dock_seq > 0 {
++                        v.events.push(OmpEventBlock { kind: "error", text: plain(e.why), state: "error" })
++                    } else { v.say("\n${plain(e.why)}\n")? }
++                }
++            }
+             t.follow(mut v)?
+             if v.dock_seq > 0 {
+                 if t.broke && !v.trouble.is_empty() && (v.events.is_empty() || v.events[v.events.len() - 1].kind != "error") {
+@@ -881,8 +925,6 @@
+     }
+     prompt = veil.hide(prompt)
+     if v.screen && at == 1 { prompt.push(picture_invitations(t.set)) }
+-    let (began, paid_before) = (std.sys.Clock.wall().ns, t.paid())
+-    let asked_of = t.mind.model.clone()
+     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
+     t.mind = mind
+     t.messages[0] = system
+@@ -894,7 +936,6 @@
+         t.goal_changed(v)?
+         v.say("${DIM}goal paused; /goal resume goes on with it$OFF\n")?
+     }
+-    start_otel(t.kept.root, asked_of, t.paid() - paid_before, t.broke, began)
+     if ext_hears(t.mind.desk, "agent_end") {
+         let all: Vec<str> = [std.json.encode(m) for m in t.messages[1..t.messages.len()]]
+         let _ = ext_emit(t.mind.desk, "agent_end", "{\"messages\":[${std.text.join(all, ",")}]}")?
+--- a/tools/agent/composer_bar.blood
++++ b/tools/agent/composer_bar.blood
+@@ -79,6 +79,7 @@
+     let ours = (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"
+     if status == "off" || !ours && status != "on" || !std.sys.Stdio.is_tty(2) { return }
+     let lines = t.bar_lines(t.branch_line())
++    if !t.roaming.is_empty() { lines.push("collab\tRoam · ${t.roaming}") }
+     // Display metadata for the native model chip. Keep the actual model
+     // identifier in the normal report for routing and older terminals.
+     let window = 0u64
+--- a/tools/agent/confine.blood
++++ b/tools/agent/confine.blood
+@@ -98,6 +98,8 @@
+     pub root: str
+     /// Temporary files of the commands. These may be changed too.
+     pub scratch: str
++    // Only the current RPC message. Never trust a scratch file as an upload.
++    pub message_pictures: Vec<(str, str)> = []
+     /// Ghidra rejects a project path with any hidden ancestor.
+     pub ghidra_project: bool = false
+     pub network: Network
+--- a/tools/agent/guarded_files.blood
++++ b/tools/agent/guarded_files.blood
+@@ -40,7 +40,7 @@
+ import ctypes, json, os, stat, sys, unicodedata
+ 
+ def deny():
+-    sys.exit('access denied by the workspace file policy')
++    sys.exit('access denied by the workspace file policy (not permitted)')
+ 
+ def key(path):
+     return unicodedata.normalize('NFD', os.path.normpath(path)).casefold()
+@@ -54,7 +54,7 @@
+     root = req['root']
+     path = req['path']
+     op = req['op']
+-    if op not in ('read', 'before', 'write') or not os.path.isabs(root) or root == '/':
++    if op not in ('read', 'before', 'write', 'list') or not os.path.isabs(root) or root == '/':
+         deny()
+     if os.path.isabs(path):
+         if not path.startswith(root.rstrip('/') + '/'):
+@@ -89,6 +89,25 @@
+         os.close(parent)
+         parent = next_dir
+     name = parts[-1]
++    if op == 'list':
++        # Only immediate visible names inside the same descriptor walk.
++        directory = os.open(name, flags, dir_fd=parent)
++        closed = {key(p) for p in req['closed']}
++        rows = []
++        for child in sorted(os.listdir(directory)):
++            if child.startswith('.') or key(child) == 'keychains' or not child.isprintable():
++                continue
++            if key(os.path.join(target, child)) in closed:
++                continue
++            info = os.stat(child, dir_fd=directory, follow_symlinks=False)
++            if stat.S_ISDIR(info.st_mode):
++                rows.append(child + '/')
++            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
++                rows.append(child)
++            if len(rows) >= 500:
++                break
++        print('\n'.join(rows))
++        return
+     def regular(info):
+         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+             deny()
+--- a/tools/agent/helpers.blood
++++ b/tools/agent/helpers.blood
+@@ -64,11 +64,9 @@
+         if cost > 0.0 { std.sys.Stdio.eprintln("cost: $$${std.text.fmt_f64_fixed(cost, 3)}") }
+         return 0
+     }
+-    let began = std.sys.Clock.wall().ns
+     let went = try a.mind.any_turn(a.shop, question, "", limits.budget, limits.minutes * 60)
+     a.end()
+     let turn = went?
+-    start_otel(a.shop.root, a.mind.model, turn.cost, !turn.trouble.is_empty(), began)
+     if json {
+         std.sys.Stdio.write_out("${std.json.encode(Told { answer: turn.said.clone(), cost: turn.cost, trouble: turn.trouble.clone() })}\n")?
+         return 0
+--- a/tools/agent/jobs.blood
++++ b/tools/agent/jobs.blood
+@@ -277,7 +277,12 @@
+     let again: u64 = 0
+     let quick: u64 = 0
+     while true {
+-        let cmd = s.confined(shell_words(command), terminal)
++        // The managed launcher can take longer to start than a person takes
++        // to type. Do not send queued keys until the PTY has turned off echo.
++        let private_keys = terminal && guarded_files()
++        let input_ready = !private_keys
++        let run = if private_keys { "stty -echo && printf '\\001' || exit 1; $command" } else { command.clone() }
++        let cmd = s.confined(shell_words(run), terminal)
+         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
+         let since = std.sys.Clock.wall().ns
+         let pid = child.pid().to_u64()
+@@ -291,7 +296,9 @@
+             let got = try child.read_stdout_within(mut out, if terminal { 20_000_000 } else { 100_000_000 })
+             if out.len() > 0 {
+                 wrote += out.len()
+-                let text = std.text.from_utf8_lossy(out.view_of())
++                let start: u64 = 0
++                if !input_ready && out.view_of()[0] == 1 { input_ready = true; start = 1 }
++                let text = std.text.from_utf8_lossy(out.view_of()[start..out.len()])
+                 if wrote <= MOST_LOG {
+                     pending.push(text)
+                     let cut = pending.len() - veil.unfinished(pending)
+@@ -309,7 +316,7 @@
+                 out.clear()
+             }
+             let text: std.Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read("$base.in-$given")
+-            if text is .Ok(keys) {
++            if input_ready && text is .Ok(keys) {
+                 let _ = try std.sys.Fs.remove("$base.in-$given")
+                 given += 1
+                 let _ = try child.write_all(keys)
+--- a/tools/agent/keys.blood
++++ b/tools/agent/keys.blood
+@@ -30,7 +30,7 @@
+ priv fn command_choices(word: str, commands: [str], limit: u64) -> Vec<str> {
+     if word != "/" { return like_most(limit, [c.clone() for c in commands], word) }
+     let choices: Vec<str> = []
+-    for c in ["/model ", "/login ", "/settings ", "/plan ", "/goal ", "/resume ", "/git ", "/help "] {
++    for c in ["/model ", "/login ", "/settings ", "/plan ", "/roam ", "/site ", "/goal ", "/resume ", "/git ", "/help "] {
+         if choices.len() < limit && one_of(commands, c) { choices.push(c.clone()) }
+     }
+     choices
+@@ -39,6 +39,8 @@
+ /// Shorten the most common commands and use the full help for others.
+ priv fn menu_summary(name: str) -> str {
+     match name {
++        "/site" => "Preview a private Blood Web page",
++        "/roam" => "Connect this chat to Pi Roam",
+         "/model" => "Switch the model for this chat",
+         "/modelpreset" => "Save or switch a set of models",
+         "/settings" => "Open settings",
+--- a/tools/agent/login.blood
++++ b/tools/agent/login.blood
+@@ -49,6 +49,7 @@
+ priv fn Provider.subscription_id(p: Provider) -> str {
+     let base = "provider:${p.name}:${p.url}"
+     if p.oauth_client.client_id.is_empty() { return base }
++    if p.device_login { base.push(":device") }
+     // A different issuer, client or scope needs its own consent.
+     "$base:${id_of("public-client", p.url, std.json.encode(p.oauth_client))}"
+ }
+@@ -85,7 +86,7 @@
+                 break
+             }
+             let ready = subscription_signed(p)
+-            let flow = if p.oauth_client.client_id.is_empty() { "OAuth discovery" } else { "OAuth public client" }
++            let flow = if p.device_login { "OAuth device code" } else if p.oauth_client.client_id.is_empty() { "OAuth discovery" } else { "OAuth public client" }
+             choices.push(LoginChoice { name: name.clone(), detail: "$flow · ${if ready { "session stored" } else { "browser sign-in" }}", active: ready, oauth: true })
+             custom = true
+             break
+@@ -128,10 +129,15 @@
+ 
+ /// `agent login` and `agent logout`.
+ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
++    if what == "status" && !name.is_empty() { fail Failed { why: "use login --status without a provider" } }
+     if name.is_empty() {
+         if what == "logout" { fail Failed { why: "say of what: $SIGNERS" } }
+-        if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) {
++        if what == "login" {
+             let choices = login_choices("login")?
++            if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
++                for choice in choices { std.sys.Stdio.write_out("${plain(choice.name)}   ${choice.detail}\n")? }
++                return 0
++            }
+             let rows: Vec<str> = []
+             for choice in choices { rows.push("${plain(choice.name)}   ${choice.detail}") }
+             std.sys.Stdio.write_out("Sign in to a provider · number or name · Enter cancels\n")?
+@@ -174,7 +180,7 @@
+             secret_drop(VAULT, p.subscription_id())?
+             std.sys.Stdio.write_out("signed out of $name\n")?
+         } else {
+-            sign_in_here(p.url, p.subscription_id(), p.oauth_client)?
++            sign_in_here(p.url, p.subscription_id(), p.oauth_client, p.device_login)?
+             std.sys.Stdio.write_out("signed in to $name\n")?
+         }
+         return 0
+--- a/tools/agent/main.blood
++++ b/tools/agent/main.blood
+@@ -443,9 +443,9 @@
+         @cli.Command(short: "o", help: "Write a WAV file instead of playing it")
+         out: str = "",
+     },
+-    /// Signs in through the vendor's own program: claude, codex, omp, vertex, bedrock
++    /// Sign in or list local providers. --status queries vendor clients.
+     Login {
+-        @cli.Command(positional: true, help: "Where; without it, who is signed in")
++        @cli.Command(positional: true, help: "Provider name")
+         name: str = "",
+     },
+     /// Signs out again
+@@ -1248,7 +1248,7 @@
+ 
+ pub fn main() -> u8 needs { std.sys.Host } {
+     let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
+-    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else if toks_asked(start.words)? is .Some(a) { toks_run(a)? } else if setup_asked(start.words)? is .Some(a) { setup(a.0, a.1, a.2)? } else if gallery_asked(start.words)? is .Some(a) { gallery_run(a, me)? } else if play_asked(start.words)? is .Some(a) { play_run(a)? } else if spot_asked(start.words)? is .Some(a) { spot_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
++    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if start.words.len() == 2 && start.words[0] == "login" && start.words[1] == "--status" { vendor_sign("status", "")? } else if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else if toks_asked(start.words)? is .Some(a) { toks_run(a)? } else if setup_asked(start.words)? is .Some(a) { setup(a.0, a.1, a.2)? } else if gallery_asked(start.words)? is .Some(a) { gallery_run(a, me)? } else if play_asked(start.words)? is .Some(a) { play_run(a)? } else if spot_asked(start.words)? is .Some(a) { spot_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
+         Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
+         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
+         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("agent: ${kind.message()}"); 1 },
+--- a/tools/agent/orders.blood
++++ b/tools/agent/orders.blood
+@@ -1,10 +1,12 @@
+ namespace agent
+ 
+-priv const ORDERS: [(str, str); 97] = [
++priv const ORDERS: [(str, str); 99] = [
+     ("/name", "the same as /title"),
+     ("/reload", "the same as /restart"),
+     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
+     ("/ultrafast", "like /fast, asking for the fastest tier there is"),
++    ("/site", "open a private web snapshot · last, chat, project, knowledge /route or clear"),
++    ("/roam", "connect this chat to Pi Roam · status, history, say TEXT, join PROFILE or off"),
+     ("/model", "what this server offers; with a name, use that model"),
+     ("/think", "how much to think, such as low or high"),
+     ("/plan", "look and plan, with the files locked; /go ends it"),
+--- a/tools/agent/package.blood
++++ b/tools/agent/package.blood
+@@ -2,13 +2,12 @@
+ Package {
+     name: "agent"
+     version: "0.1.0"
+-    toolchain: "0.0.26"
+     entry: "agent.main"
+     deps: [
+-        Dep { name: "regex", source: .Blood }
+-        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+-        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
++        Dep { name: "web" }
++        Dep { name: "regex" }
++        Dep { name: "sql", caps: [.Clock] }
++        Dep { name: "sql.sqlite", caps: [.Clock, .Fs, .Stdio] }
+     ]
+-    grants: [Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }]
+     ffi: Ffi { symbols: ["getppid", "getpid", "kill", "fork", "wait4", "signal", "getpgrp", "tcsetpgrp"] }
+ }
+--- a/tools/agent/panel.blood
++++ b/tools/agent/panel.blood
+@@ -125,6 +125,7 @@
+ /// The line below the text: what one wants to know before asking.
+ pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
+     let out = t.own_foot()
++    if !t.roaming.is_empty() { out = "Roam · ${t.roaming}  $out" }
+     // Once, where the `status` segment does not already hold them.
+     let placed = t.set.list("statusLine", "leftSegments").contains("status") || t.set.list("statusLine", "rightSegments").contains("status")
+     for x in if placed || (t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true)) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
+--- a/tools/agent/places.blood
++++ b/tools/agent/places.blood
+@@ -14,6 +14,7 @@
+     /// Sign in with OAuth discovery and PKCE instead of a static API key.
+     oauth: bool = false
+     /// Optional public native client registered with this provider.
++    device_login: bool = false
+     oauth_client: OAuthClient = OAuthClient {}
+     /// The environment variable with its key.
+     env: str = ""
+@@ -142,6 +143,9 @@
+             if client.issuer.is_empty() || client.client_id.is_empty() {
+                 fail Failed { why: "$name needs oauth.issuer and oauth.client_id, or oauth: true for dynamic registration" }
+             }
++            let flow = text_at(oauth, "flow")
++            if !flow.is_empty() && flow != "device" && flow != "pkce" { fail Failed { why: "$name needs oauth.flow pkce or device" } }
++            base.device_login = flow == "device"
+             base.oauth_client = client
+             base.oauth = true
+         }
+--- a/tools/agent/project.blood
++++ b/tools/agent/project.blood
+@@ -7,7 +7,7 @@
+ 
+ // Inspect each component without traversing a project-provided link. An
+ // unreadable path is not evidence that the project has no launch hooks.
+-priv fn surface_kind(root: str, relative: str) -> str needs { std.sys.Fs } {
++pub fn surface_kind(root: str, relative: str) -> str needs { std.sys.Fs } {
+     let path = root.clone()
+     for name in std.text.split(relative, "/") {
+         path = std.path.join(path, name)
+@@ -54,7 +54,7 @@
+ 
+ // A report belongs only to the operator, never to a bot or a model turn.
+ // Use the native reader unless a trusted helper has been selected explicitly.
+-priv fn knowledge_report(dir: str, route: str) -> str needs { Machine } fails { Failed } {
++pub fn knowledge_report(dir: str, route: str) -> str needs { Machine } fails { Failed } {
+     if isolated_project() { fail Failed { why: "knowledge is disabled for isolated jobs" } }
+     let url = std.sys.Env.var_non_empty("BLOOD_KNOWLEDGE_URL") ?? fail Failed { why: "set BLOOD_KNOWLEDGE_URL to the local blood-knowledge snapshot" }
+     if !url.starts_with("http://127.0.0.1:") { fail Failed { why: "expected a local blood-knowledge snapshot" } }
+--- a/tools/agent/reading.blood
++++ b/tools/agent/reading.blood
+@@ -159,7 +159,12 @@
+     let resolved: str = ""
+     // A managed Mac reads the selected text in one confined operation.
+     let guarded = guarded_files()
+-    if guarded { p = picked(a.path) }
++    if guarded {
++        for upload in s.message_pictures {
++            if a.path == upload.0 { return upload.1.clone() }
++        }
++        p = picked(a.path)
++    }
+     else if !s.there(a.path)? {
+         p = picked(a.path)
+         let colon = place(a.path, ":", 0) ?? a.path.len()
+@@ -178,6 +183,9 @@
+         }
+     }
+     if p.conflicts { return s.conflicts("{\"path\":${std.json.encode(p.path)}}")? }
++    if guarded && surface_kind(s.root, p.path) == "directory" {
++        return s.guarded_file("list", p.path)?
++    }
+     let whole = if guarded { s.text_of(p.path)? } else {
+         if s.special(p.path)? is .Some(kind) { fail Failed { why: "Cannot read '${p.path}': it is $kind, not a regular file or directory." } }
+         s.read_any(p.path)?
+--- /dev/null
++++ b/tools/agent/roam.blood
+@@ -0,0 +1,91 @@
++namespace agent
++
++// A private Pi connection belongs to this open chat. The worker cannot
++// start a model, invoke a tool or grant approvals.
++pub struct RoamLink { pub run: Vec<Peer> = [] }
++
++pub fn roam_drop(move r: RoamLink) needs { Machine } {
++    let link = move r
++    link.close()
++    let RoamLink { run } = move link
++    for peer in move run { peer.end() }
++}
++
++pub fn RoamLink.close(mut r: RoamLink) needs { Machine } {
++    if (try r.run.pop()) is .Ok(peer) {
++        if (try peer.say("{\"op\":\"close\"}")) is .Ok(_) {
++            let _ = try peer.next(5_000_000_000)
++        }
++        peer.end()
++    }
++}
++
++pub fn RoamLink.call(mut r: RoamLink, op: str, text: str = "", answer: str = "") -> str needs { Machine } fails { Failed } {
++    if r.run.is_empty() { fail Failed { why: "Start Pi Roam with /roam first." } }
++    let request = "{\"op\":${std.json.encode(op)},\"text\":${std.json.encode(text)},\"answer\":${std.json.encode(answer)}}"
++    if (try r.run[0].say(request)) is .Ok(_) {
++        let wait: i64 = if op == "open" { 110_000_000_000 } else { 22_000_000_000 }
++        if (try r.run[0].next(wait)) is .Ok(.Some(reply)) {
++            if text_at(reply, "status") == "ok" { return plain(text_at(reply, "text")) }
++        }
++    }
++    r.close()
++    fail Failed { why: "Pi Roam disconnected. Use /roam to reconnect. No model call will be retried." }
++}
++
++pub fn RoamLink.open(mut r: RoamLink, chat: str, profile: str) -> str needs { Machine } fails { Failed } {
++    let home = std.sys.Env.var_non_empty("HOME") ?? fail Failed { why: "Pi Roam requires a home directory." }
++    let contents = std.path.join(home, "Applications/Blood Terminal.app/Contents")
++    let node = std.path.join(contents, "MacOS/roam-node")
++    let bridge = std.path.join(contents, "Resources/roam/native.mjs")
++    if !(std.sys.Fs.exists(bridge) ?? false) || !(std.sys.Fs.exists(node) ?? false) {
++        fail Failed { why: "Install Blood Terminal with the Pi Roam runtime first." }
++    }
++    let cmd = std.sys.command(node)
++    let env: Vec<str> = ["HOME=$home", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8", "OTEL_SDK_DISABLED=true"]
++    if !profile.is_empty() {
++        for key in ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"] {
++            if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
++        }
++    }
++    cmd.env = .Some(env)
++    std.sys.in_dir(mut cmd, "/")
++    std.sys.arg(mut cmd, bridge)
++    std.sys.arg(mut cmd, chat)
++    std.sys.arg(mut cmd, profile)
++    if guarded_files() {
++        let me = std.sys.Process.self_path() ?? fail Failed { why: "Missing Agent path." }
++        let base = std.path.parent(std.path.parent(me) ?? "") ?? fail Failed { why: "Missing guard." }
++        std.sys.arg(mut cmd, std.path.join(base, "policy-marker"))
++    }
++    r.run.push(peer_of("Pi Roam", cmd)?)
++    r.call("open")?
++}
++
++pub fn Talk.roam_order(mut t: Talk, mut r: RoamLink, rest: str) -> str needs { Machine } fails { Failed } {
++    let usage = "/roam on · status · history · say TEXT · join PROFILE · off"
++    if rest == "help" { return "$usage\nLocal mode records new text turns in private Pi. /model and tool approvals stay with this chat. Joining a paired profile only reads its chat unless you use /roam say." }
++    if rest == "off" {
++        r.close()
++        t.roaming = ""
++        return "Pi Roam off. This Blood chat continues."
++    }
++    if rest == "status" {
++        if r.run.is_empty() { return "Pi Roam off. $usage" }
++        let mode = if t.shop.looking { "plan mode" } else { "Blood permissions" }
++        return "${r.call("status")?} · ${engine_word(t.kept.engine)} ${t.kept.model} · $mode"
++    }
++    if rest == "history" { return r.call("history")? }
++    if rest.starts_with("say ") {
++        let message = veil_of(t.kept.root).hide(std.text.trim(rest[4..rest.len()]))
++        return r.call("say", message)?
++    }
++    let joining = rest.starts_with("join ")
++    if !rest.is_empty() && rest != "on" && !joining { fail Failed { why: usage } }
++    if t.fleeting { fail Failed { why: "Pi Roam keeps a transcript. Use a saved chat." } }
++    if !r.run.is_empty() { return "${r.call("status")?} · /roam off before changing sessions" }
++    let profile = if joining { std.text.trim(rest[5..rest.len()]) } else { "" }
++    let ready = r.open(t.name, profile)?
++    t.roaming = if joining { "paired" } else { "local" }
++    "$ready\n$usage"
++}
+--- a/tools/agent/signin.blood
++++ b/tools/agent/signin.blood
+@@ -113,7 +113,7 @@
+     if lend_sign(url, secret_get(VAULT, url))? { let _gone: Option<()> = try secret_drop(VAULT, url) }
+ }
+ 
+-pub fn sign_in_here(url: str, account: str = "", client: OAuthClient = OAuthClient {}) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
++pub fn sign_in_here(url: str, account: str = "", client: OAuthClient = OAuthClient {}, device: bool = false) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+     if !url.starts_with("https://") && !on_this_mac(url) { fail Failed { why: "sign-in requires HTTPS or a loopback URL" } }
+     let about: std.json.Value = .Null
+     let issuer = client.issuer.clone()
+@@ -135,11 +135,12 @@
+     let doors: std.json.Value = .Null
+     for at in ["$base/.well-known/oauth-authorization-server$tail", "$root/.well-known/openid-configuration"] {
+         doors = std.json.Value.parse(ask_web(at, "") ?? "") ?? continue
+-        if !text_at(doors, "authorization_endpoint").is_empty() { break }
++        if !text_at(doors, if device { "device_authorization_endpoint" } else { "authorization_endpoint" }).is_empty() { break }
+     }
+     if (!client.client_id.is_empty() || !text_at(doors, "issuer").is_empty()) && text_at(doors, "issuer") != issuer {
+         fail Failed { why: "OAuth metadata does not match the configured issuer" }
+     }
++    if device { return device_sign_in(doors, account, client)? }
+     let start = text_at(doors, "authorization_endpoint")
+     let give = text_at(doors, "token_endpoint")
+     for x in [start.clone(), give.clone()] { if !x.starts_with("https://") && !on_this_mac(x) { fail Failed { why: "$url does not say where to sign in" } } }
+@@ -289,3 +290,45 @@
+ }
+ 
+ priv fn nibble(b: u8) -> u8 { if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { 255u8 } }
++
++/// RFC 8628 for registered subscription clients on a headless terminal.
++/// Only the human code is displayed. The device code travels over stdin.
++priv fn device_sign_in(doors: std.json.Value, account: str, client: OAuthClient) needs { Machine, std.sys.Stdio } fails { Failed } {
++    let device = text_at(doors, "device_authorization_endpoint")
++    let give = text_at(doors, "token_endpoint")
++    for url in [device.clone(), give.clone()] {
++        if !url.starts_with("https://") && !on_this_mac(url) { fail Failed { why: "no secure device sign-in endpoint" } }
++    }
++    let id = web_quoted(client.client_id)
++    let scope = if client.scope.is_empty() { "" } else { "&scope=${web_quoted(client.scope)}" }
++    let response = ask_web(device, "data = \"client_id=$id$scope\"\n")?
++    let auth = std.json.Value.parse(response) ?? fail Failed { why: "invalid device authorization response" }
++    let page = text_at(auth, "verification_uri")
++    let user = text_at(auth, "user_code")
++    let code = text_at(auth, "device_code")
++    let life = dig(auth, ["expires_in"]).as_i64() ?? 0
++    let interval = dig(auth, ["interval"]).as_i64() ?? 5
++    if (!page.starts_with("https://") && !on_this_mac(page)) || code.is_empty() || user.is_empty() || life <= 0 || interval < 1 {
++        fail Failed { why: "incomplete device authorization response" }
++    }
++    std.sys.Stdio.eprintln("Open ${plain(page)} and enter ${plain(user)}. Ctrl-C cancels.")
++    let until = std.sys.Clock.wall().ns + std.num.min(life, 3600) * 1_000_000_000
++    let form = "grant_type=urn:ietf:params:oauth:grant-type:device_code&client_id=$id&device_code=${web_quoted(code)}"
++    while !Halt.asked() {
++        if interval > 3600 { break }
++        let next = std.sys.Clock.wall().ns + interval * 1_000_000_000
++        if next >= until { break }
++        while std.sys.Clock.wall().ns < next && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(100)) }
++        if Halt.asked() || std.sys.Clock.wall().ns >= until { break }
++        let got = std.json.Value.parse(ask_web(give, "data = \"$form\"\n")?) ?? std.json.Value.Null
++        let cause = text_at(got, "error")
++        if cause == "authorization_pending" { continue }
++        if cause == "slow_down" { interval += 5; continue }
++        if !cause.is_empty() || text_at(got, "access_token").is_empty() { fail Failed { why: "device sign-in refused or expired" } }
++        let now = std.sys.Clock.wall().ns / 1_000_000_000
++        let expires = if dig(got, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }
++        secret_put(VAULT, account, std.json.encode(Signed { access_token: text_at(got, "access_token"), refresh_token: text_at(got, "refresh_token"), expires_at: expires, client_id: client.client_id.clone(), token_endpoint: give, minted: now }))?
++        return
++    }
++    fail Failed { why: "device sign-in cancelled or expired" }
++}
+--- /dev/null
++++ b/tools/agent/site.blood
+@@ -0,0 +1,128 @@
++namespace agent
++
++// Render only explicitly selected text. The Anomaly web package has no capabilities.
++priv const SITE_STYLE: str = r#"
++:root{color-scheme:light dark;--bg:#f8f9fb;--ink:#17212c;--muted:#52616f;--line:#d5dce1;--accent:#006855}
++@media(prefers-color-scheme:dark){:root{--bg:#10141c;--ink:#e6ecf2;--muted:#a5b1c2;--line:#303b48;--accent:#73dec0}}
++*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.58 -apple-system,BlinkMacSystemFont,sans-serif}
++main{max-width:52rem;margin:auto;padding:clamp(18px,5vw,54px);overflow-wrap:anywhere}
++header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-bottom:14px;border-bottom:1px solid var(--line)}
++header,h2,footer,.meta{font:500 12px/1.5 ui-monospace,monospace;color:var(--muted)}
++header span:first-child,h2{color:var(--accent);letter-spacing:.09em;text-transform:uppercase}
++h1{font-size:clamp(1.8rem,5vw,2.75rem);font-weight:620;letter-spacing:-.04em;line-height:1.14;margin:1em 0 .35em}
++p{margin:0;white-space:pre-wrap;tab-size:4}.meta{margin-bottom:28px}
++section,footer{border-top:1px solid var(--line);padding:20px 0}h2{margin:0 0 10px}
++@media print{:root{--bg:#fff;--ink:#111;--muted:#333;--accent:#174d47}h2{break-after:avoid}}
++"#
++
++priv struct SiteRow { label: str, body: str }
++
++priv fn site_page(sheet: str, title: str, model: str, mode: str, rows: [SiteRow]) -> str {
++    let head = web.Head {
++        title: title, noindex: true,
++        more: [
++            web.Head.Tag { kind: "meta", attrs: [("http-equiv", "Content-Security-Policy"), ("content", "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'")] },
++            web.Head.Tag.meta("referrer", "no-referrer"),
++            web.Head.Tag.link("stylesheet", sheet)
++        ],
++    }
++    web.page(head) { v =>
++        v.main { v =>
++            v.header { v =>
++                v.span { v => v.text("Blood Agent") }
++                v.span { v => v.text("Local snapshot") }
++            }
++            v.h1 { v => v.text(title) }
++            v.p(class: "meta") { v => v.text(model); v.text("  /  "); v.text(mode) }
++            for row in rows {
++                v.section { v =>
++                    v.h2 { v => v.text(row.label) }
++                    v.p { v => v.text(row.body) }
++                }
++            }
++            v.el("footer") { v => v.text("Anomaly Blood Web · Remove this snapshot with /site clear.") }
++        }
++    }
++}
++
++pub fn Talk.site_order(t: Talk, rest: str, screen: bool) -> str needs { Machine } fails { Failed } {
++    let usage = "/site · project · last · chat · knowledge /route · clear"
++    if rest == "help" { return "$usage\nEach preview replaces the previous HTML file in this saved chat. No model call or web server." }
++    if isolated_project() || t.fleeting { fail Failed { why: "Use /site in a saved interactive chat." } }
++    let folder = std.path.join(t.mind.desk, "site")
++    let file = std.path.join(folder, "index.html")
++    let kind = surface_kind(t.mind.desk, "site")
++    if !kind.is_empty() && kind != "directory" { fail Failed { why: "Invalid preview folder." } }
++    if rest == "clear" {
++        if std.sys.Fs.exists(file) ?? false {
++            if (try std.sys.Fs.remove(file)) is .Err(_) { fail Failed { why: "Cannot remove the snapshot." } }
++        }
++        return "Local snapshot removed. Close any open copy in the browser."
++    }
++    let veil = veil_of(t.kept.root)
++    let rows: Vec<SiteRow> = []
++    let title = "Workspace"
++    if rest.is_empty() {
++        let state = if t.roaming.is_empty() { "Off" } else { t.roaming.clone() }
++        rows.push(SiteRow { label: "Pi Roam", body: state })
++        rows.push(SiteRow { label: "Project", body: "Use /site project for the current project report." })
++        rows.push(SiteRow { label: "Conversation", body: "Use /site last for the latest answer or /site chat for all saved text turns." })
++        rows.push(SiteRow { label: "Knowledge", body: "Use /site knowledge /route for a page selected in your local SlashML snapshot." })
++    } else if rest == "project" {
++        title = "Project report"
++        rows.push(SiteRow { label: "Project inputs", body: veil.hide(project_report(t.kept.root, false)?) })
++    } else if rest.starts_with("knowledge ") {
++        let route = std.text.trim(rest[10..rest.len()])
++        let page = knowledge_report(t.kept.root, route)?
++        title = "Knowledge"
++        rows.push(SiteRow { label: veil.hide(route), body: veil.hide(page) })
++    } else if rest == "last" || rest == "chat" {
++        let turns = exchanges(t.name)
++        if turns.is_empty() { fail Failed { why: "No saved answers yet." } }
++        title = if rest == "last" { "Latest answer" } else { "Conversation" }
++        let first = if rest == "last" { turns.len() - 1 } else { 0u64 }
++        for i in first..turns.len() {
++            if rest == "chat" { rows.push(SiteRow { label: "You", body: veil.hide(turns[i].asked) }) }
++            rows.push(SiteRow { label: "Agent", body: veil.hide(turns[i].said) })
++        }
++    } else { fail Failed { why: usage } }
++    let mode = if t.shop.looking { "Plan mode" } else { "Blood permissions" }
++    let hash = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(SITE_STYLE)))
++    let sheet = "reader-$hash.css"
++    let css = std.path.join(folder, sheet)
++    let html = site_page(sheet, title, veil.hide("${engine_word(t.kept.engine)} · ${t.kept.model}"), mode, rows)
++    if kind.is_empty() && (try std.sys.Fs.create_dir_mode(folder, 448)) is .Err(_) { fail Failed { why: "Cannot create the private preview folder." } }
++    // Only public presentation bytes have an immutable, content-addressed name.
++    let kind_css = surface_kind(folder, sheet)
++    if !kind_css.is_empty() && kind_css != "file" { fail Failed { why: "Invalid stylesheet." } }
++    if kind_css.is_empty() || (std.sys.Fs.read_text(css) ?? "") != SITE_STYLE {
++        if (try std.sys.Fs.write_atomic(css, SITE_STYLE)) is .Err(_) { fail Failed { why: "Cannot save the stylesheet." } }
++    }
++    let kind_page = surface_kind(folder, "index.html")
++    if !kind_page.is_empty() && kind_page != "file" { fail Failed { why: "Invalid preview file." } }
++    if kind_page.is_empty() || (std.sys.Fs.read_text(file) ?? "") != html {
++        if (try std.sys.Fs.write_atomic(file, html)) is .Err(_) { fail Failed { why: "Cannot save the local snapshot." } }
++    }
++    if screen && std.sys.Env.var("TERM_PROGRAM") == .Some("BloodTerminal") && std.sys.Env.var("AGENT_BROWSER_TERN") != .Some("0") {
++        let bin = std.sys.Env.var_non_empty("HSM_BTERM") ?? std.path.join(std.sys.Env.var("HOME") ?? "", "Applications/Blood Terminal.app/Contents/MacOS/bterm")
++        if std.sys.Fs.exists(bin) ?? false {
++            let url = "file://$file"
++            // Reload only an active preview of this chat. Leave unrelated tabs alone.
++            let panes = desk_plain([bin.clone(), "ctl", "browser", "ls"]) ?? ""
++            for row in std.text.split(panes, "\n") {
++                if !row.contains(url) { continue }
++                let cols = std.text.split_whitespace(row)
++                if cols.len() < 2 || !cols[1].ends_with("*") { continue }
++                let current = desk_plain([bin.clone(), "ctl", "browser", "url", cols[0].clone()]) ?? ""
++                if std.text.trim(current) == url && (try desk_plain([bin.clone(), "ctl", "browser", "reload", cols[0].clone()])) is .Ok(_) {
++                    return "$title updated in Blood Terminal. $usage"
++                }
++            }
++            if (try desk_plain([bin, "ctl", "browser", "open", url, "--no-focus"])) is .Ok(_) {
++                return "$title opened in Blood Terminal. $usage"
++            }
++        }
++    }
++    "$title saved locally at $file\n$usage"
++}
++
+--- a/tools/agent/start_otel.blood
++++ /dev/null
+@@ -1,48 +0,0 @@
+-namespace agent
+-
+-// `telemetry.otlpExportEnabled`: for each answered question a span, two
+-// metrics and a log record, sent as OTLP over HTTP in JSON to where the `OTEL_*`
+-// variables say. Nothing is sent unless an address is set, and the words of the
+-// talk are never in them.
+-
+-/// Where one kind of signal goes, or nowhere.
+-priv fn start_otel_url(signal: str) -> str needs { std.sys.Env } {
+-    let own = std.sys.Env.var("OTEL_EXPORTER_OTLP_${std.text.upper(signal)}_ENDPOINT") ?? ""
+-    if !own.is_empty() { return own.clone() }
+-    let base = std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT") ?? ""
+-    if base.is_empty() { "" } else { "${std.text.trim_matches(base, "/")}/v1/$signal" }
+-}
+-
+-priv fn start_otel_send(url: str, body: str) needs { Machine } {
+-    // Headers may hold a key, so they go in as input and not as words.
+-    let how: str = "url = ${std.json.encode(url)}\nheader = \"Content-Type: application/json\"\ndata-raw = ${std.json.encode(body)}\n"
+-    for one in std.text.split(std.sys.Env.var("OTEL_EXPORTER_OTLP_HEADERS") ?? "", ",") {
+-        if place(one, "=", 0) is .Some(k) { how.push("header = ${std.json.encode("${std.text.trim(one[0..k])}: ${web_unquoted(one[k + 1..one.len()].clone())}")}\n") }
+-    }
+-    let curl = std.sys.command("/usr/bin/curl")
+-    for w in ["-s", "-o", "/dev/null", "-m", "5", "-K", "-"] { std.sys.arg(mut curl, w) }
+-    let _ = try talk(curl, how)
+-}
+-
+-pub fn start_otel(root: str, model: str, cost: f64, failed: bool, began: i64) needs { Machine } {
+-    let (traces, metrics, logs) = (start_otel_url("traces"), start_otel_url("metrics"), start_otel_url("logs"))
+-    if traces.is_empty() && metrics.is_empty() && logs.is_empty() { return }
+-    if std.sys.Env.var("OTEL_SDK_DISABLED") == .Some("true") || !knob_on(root, "telemetry", "otlpExportEnabled", true) { return }
+-    let now = std.sys.Clock.wall().ns
+-    let id = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$now ${Posix.pid()} $model")))
+-    let service = std.sys.Env.var("OTEL_SERVICE_NAME") ?? "agent"
+-    let resource: str = "\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":${std.json.encode(service)}}}]}"
+-    let model_is: str = "{\"key\":\"gen_ai.request.model\",\"value\":{\"stringValue\":${std.json.encode(model)}}}"
+-    let status: str = if failed { "2" } else { "1" }
+-    let span = "{\"resourceSpans\":[{$resource,\"scopeSpans\":[{\"scope\":{\"name\":\"agent\"},\"spans\":[{\"traceId\":\"${id[0..32]}\",\"spanId\":\"${id[32..48]}\",\"name\":\"chat\",\"kind\":3,\"startTimeUnixNano\":\"$began\",\"endTimeUnixNano\":\"$now\",\"attributes\":[{\"key\":\"gen_ai.request.model\",\"value\":{\"stringValue\":${std.json.encode(model)}}},{\"key\":\"agent.cost_usd\",\"value\":{\"doubleValue\":$cost}}],\"status\":{\"code\":$status}}]}]}]}"
+-    if !traces.is_empty() { start_otel_send(traces, span) }
+-    if !metrics.is_empty() {
+-        let point: str = "\"startTimeUnixNano\":\"$began\",\"timeUnixNano\":\"$now\",\"attributes\":[$model_is]"
+-        let counted: str = "\"aggregationTemporality\":1,\"isMonotonic\":true"
+-        start_otel_send(metrics, "{\"resourceMetrics\":[{$resource,\"scopeMetrics\":[{\"scope\":{\"name\":\"agent\"},\"metrics\":[{\"name\":\"agent.turns\",\"sum\":{$counted,\"dataPoints\":[{$point,\"asInt\":\"1\"}]}},{\"name\":\"agent.cost_usd\",\"sum\":{$counted,\"dataPoints\":[{$point,\"asDouble\":$cost}]}}]}]}]}")
+-    }
+-    if !logs.is_empty() {
+-        let (level, said): (str, str) = if failed { ("ERROR", "the question was not answered") } else { ("INFO", "the question was answered") }
+-        start_otel_send(logs, "{\"resourceLogs\":[{$resource,\"scopeLogs\":[{\"scope\":{\"name\":\"agent\"},\"logRecords\":[{\"timeUnixNano\":\"$now\",\"severityText\":\"$level\",\"body\":{\"stringValue\":\"$said\"},\"attributes\":[$model_is],\"traceId\":\"${id[0..32]}\",\"spanId\":\"${id[32..48]}\"}]}]}]}")
+-    }
+-}
+--- a/tools/agent/start_usual.blood
++++ b/tools/agent/start_usual.blood
+@@ -3,7 +3,7 @@
+ // What holds for omp's names when nothing sets them, and `config get`.
+ // The table is written by a script from omp's own list and what the readers do.
+ 
+-priv const START_USUAL: str = "{\"act.enabled\":\"auto\",\"advisor.continueSeverity\":\"concern\",\"advisor.enabled\":false,\"advisor.evictStaleResults\":true,\"advisor.immuneTurns\":3,\"advisor.maxNotesPerUpdate\":4,\"advisor.reviewInterval\":1,\"advisor.reviewMode\":\"turn\",\"advisor.syncBacklog\":\"strict\",\"archive.enabled\":false,\"ask.enabled\":true,\"ask.notify\":\"on\",\"ask.timeout\":0,\"astEdit.enabled\":true,\"astGrep.enabled\":false,\"async.maxJobs\":100,\"async.printWake\":true,\"async.widgets\":false,\"auth.accountPolicies\":[],\"autoResume\":false,\"autocompleteMaxVisible\":10,\"autolearn.autoContinue\":false,\"autolearn.enabled\":false,\"autolearn.maxTurns\":10,\"autolearn.minToolCalls\":5,\"bash.allowCompoundCommands\":false,\"bash.allowedEnvVars\":[],\"bash.direnv\":\"auto\",\"bash.direnvLoadTimeoutMs\":30000,\"bash.enabled\":true,\"bash.gitGuard\":false,\"bash.patterns\":[],\"bashInterceptor.enabled\":false,\"bashInterceptor.patterns\":[{\"message\":\"Use the `read` tool instead of cat/head/tail. It provides better context and handles binary files.\",\"pattern\":\"^\\\\s*(?:(?:head|tail|less|more)\\\\s+|cat\\\\s+(?!\\\\s|(?:[02-9]>{1,2}\\\\|?\\\\s*[^\\\\s>|]\\\\S*\\\\s+)*(?:<<|1?>(?!&)|&>)))\",\"tool\":\"read\"},{\"message\":\"Use the `grep` tool instead of grep/rg. It respects .gitignore and provides structured output.\",\"pattern\":\"^\\\\s*(grep|rg|ripgrep|ag|ack)\\\\s+\",\"tool\":\"grep\"},{\"message\":\"Use the `glob` tool instead of find/fd. It respects .gitignore and is faster for glob patterns.\",\"pattern\":\"^\\\\s*(find|fd|locate)\\\\s+.*(-name|-iname|-type|--type|-glob)\",\"tool\":\"glob\"},{\"message\":\"Use the `edit` tool instead of sed -i. It provides diff preview and fuzzy matching.\",\"pattern\":\"^\\\\s*sed\\\\s+(-i|--in-place)\",\"tool\":\"edit\"},{\"message\":\"Use the `edit` tool instead of perl -i. It provides diff preview and fuzzy matching.\",\"pattern\":\"^[ \\\\t]*perl[ \\\\t]+(?:-(?=[^ \\\\t\\\\r\\\\n-])(?:[0-7acfglnpSstTuUwWX]|d(?!t?[:=])|V(?!:))*(?:[eEImM](?:(?:[^ \\\\t\\\\r\\\\n;|&<>()'\\\"\\\\\\\\]|\\\\\\\\[^\\\\n]|'[^']*'|\\\"(?:[^\\\"\\\\\\\\]|\\\\\\\\[\\\\s\\\\S])*\\\")+|[ \\\\t]+(?!#)(?:[^ \\\\t\\\\r\\\\n;|&<>()'\\\"\\\\\\\\]|\\\\\\\\[^\\\\n]|'[^']*'|\\\"(?:[^\\\"\\\\\\\\]|\\\\\\\\[\\\\s\\\\S])*\\\")+)|(?:[CDFx]|dt?[:=]|V:)(?:(?:[^ \\\\t\\\\r\\\\n;|&<>()'\\\"\\\\\\\\]|\\\\\\\\[^\\\\n]|'[^']*'|\\\"(?:[^\\\"\\\\\\\\]|\\\\\\\\[\\\\s\\\\S])*\\\")+)?)?[ \\\\t]+)*-(?:[0-7acfglnpSstTuUwWX]|d(?!t?[:=])|V(?!:))*i\",\"tool\":\"edit\"},{\"message\":\"Use the `edit` tool instead of awk -i inplace. It provides diff preview and fuzzy matching.\",\"pattern\":\"^\\\\s*awk\\\\s+.*-i\\\\s+inplace\",\"tool\":\"edit\"},{\"message\":\"Use the `write` tool instead of echo/cat redirection. It handles encoding and provides confirmation. `write` replaces the whole file; to append to an existing file, use `edit` to insert after its last line.\",\"pattern\":\"^\\\\s*(?:(?:echo|printf)\\\\s+|cat\\\\s*<<|cat(?=\\\\s+(?:\\\\d+|&)?>)\\\\s+)(?:(?:\\\\\\\\[\\\\s\\\\S]|\\\\$$\\\\((?:[^()\\\"'`]|\\\"[^\\\"]*\\\"|'[^']*'|`[^`]*`|\\\\([^()]*\\\\))*\\\\)|\\\\$$\\\\{[^{}]*\\\\}|`[^`]*`|\\\\$$(?!\\\\((?:[^()\\\"'`]|\\\"[^\\\"]*\\\"|'[^']*'|`[^`]*`|\\\\([^()]*\\\\))*\\\\)|\\\\{[^{}]*\\\\})|`(?![^`]*`)|[^\\\"'>;&|\\\\n\\\\\\\\$$`]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=(?:^|\\\\s)[02-9])>{1,2}\\\\|?|\\\"[^\\\"]*\\\"|'[^']*')|(?<!\\\\||>|(?:^|\\\\s)[02-9])>{1,2}\\\\|?\\\\s*(?:\\\"/dev/(?:null|tty|stdout|stderr)\\\"|'/dev/(?:null|tty|stdout|stderr)'|/dev/(?:null|tty|stdout|stderr))(?=[\\\\s;&|]|$$))*(?<!\\\\||>|(?:^|\\\\s)[02-9])>{1,2}\\\\|?\\\\s*(?!(?:\\\"/dev/(?:null|tty|stdout|stderr)\\\"|'/dev/(?:null|tty|stdout|stderr)'|/dev/(?:null|tty|stdout|stderr))(?:[\\\\s;&|]|$$))[$$\\\\w./~\\\"'-]\",\"tool\":\"write\"},{\"message\":\"Use `bash` with `name` for services, watchers, and debuggers; inspect with `read proc://<name>`.\",\"pattern\":\"^\\\\s*(?:(?:bun|npm|pnpm|yarn)\\\\s+(?:run\\\\s+)?(?:dev|start)(?:\\\\s|$$)|(?:vite|next\\\\s+dev|nuxt\\\\s+dev|nodemon|lldb|gdb|tail\\\\s+-f)(?:\\\\s|$$)|docker\\\\s+compose\\\\s+up(?!.*(?:\\\\s-d(?:\\\\s|$$)|--detach))(?:\\\\s|$$))\",\"tool\":\"bash\"},{\"message\":\"Use `bash` with `name` for watch mode so its output, input, and lifecycle stay managed.\",\"pattern\":\"^\\\\s*(?:(?:bun|npm|pnpm|yarn)\\\\s+(?:run\\\\s+)?\\\\S+|cargo\\\\s+watch|watchexec|pytest|vitest|jest|tsc)(?:.|\\\\n)*(?:--watch|-w)(?:\\\\s|$$)\",\"tool\":\"bash\"}],\"binja.installDir\":\"\",\"binja.python\":\"\",\"branchSummary.enabled\":false,\"branchSummary.reserveTokens\":16384,\"browser.cmux\":false,\"browser.enabled\":true,\"browser.freezeOnTurnEnd\":true,\"browser.headless\":true,\"browser.idleCloseSec\":1800,\"browser.relay\":false,\"browser.relayBrowser\":\"auto\",\"browser.tern\":true,\"browser.webkit\":false,\"btw.inject\":true,\"checkpoint.enabled\":false,\"collab.autoStart\":\"off\",\"collab.displayName\":\"\",\"collab.webUrl\":\"\",\"colorBlindMode\":false,\"commands.enableClaudeProject\":true,\"commands.enableOpencodeProject\":true,\"commit.cacheEnabled\":true,\"commit.cacheTtlDays\":14,\"commit.changelogMaxDiffChars\":120000,\"commit.enabled\":true,\"commit.mapBatchTokenBudget\":16000,\"commit.mapReduceEnabled\":true,\"commit.mapReduceThreshold\":5000,\"compaction.asyncEnabled\":false,\"compaction.autoContinue\":false,\"compaction.dropUseless\":true,\"compaction.enabled\":true,\"compaction.experimentalContextManagement\":false,\"compaction.handoffSaveToDisk\":false,\"compaction.handoffTimeoutSeconds\":0,\"compaction.idleEnabled\":true,\"compaction.idleMethodOrder\":[\"spotlight\",\"shake\"],\"compaction.idleThresholdTokens\":200000,\"compaction.idleTimeoutSeconds\":300,\"compaction.keepRecentTokens\":20000,\"compaction.methodOrder\":[\"remote\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"],\"compaction.midTurnEnabled\":true,\"compaction.modelThresholds\":{},\"compaction.modelThresholdsEnabled\":true,\"compaction.remoteStreamingV2Enabled\":true,\"compaction.supersedeReads\":true,\"compaction.thresholdPercent\":-1,\"compaction.thresholdTokens\":-1,\"compaction.v2RetainedMessageBudget\":64000,\"completion.notify\":\"on\",\"composer.bar\":[\"mode\",\"path\",\"git\",\"pr\",\"collab\",\"stream\",\"cost\"],\"composer.predictionAlternatives\":false,\"composer.predictionTimeoutMs\":15000,\"composer.predictions\":false,\"composer.providerIcon\":false,\"composer.recallClearedDrafts\":true,\"composer.tokenRate\":false,\"computer.display\":\"active\",\"computer.enabled\":false,\"computer.takeover\":\"fallback\",\"context.applyToolChangesImmediately\":false,\"contextFiles.extra\":[],\"contextPromotion.enabled\":false,\"cycleOrder\":[\"smol\",\"default\",\"slow\"],\"debug.enabled\":true,\"dev.autoqa\":false,\"dev.autoqaConsent\":\"unset\",\"dev.autoqaPush.endpoint\":\"https://qa.omp.sh/v1/grievances\",\"dev.perfSampling\":false,\"disabledExtensions\":[],\"disabledProviders\":[],\"disassembler.backend\":\"auto\",\"disassembler.idleCloseSec\":900,\"disassembler.maxOpen\":4,\"display.advisorCollapsedLines\":0,\"display.cacheMissMarker\":false,\"display.collapseCompacted\":true,\"display.pinnedAgents\":\"collapsed\",\"display.requestStatusDelaySeconds\":60,\"display.shellVisualization\":true,\"display.shimmer\":\"classic\",\"display.smoothStreaming\":true,\"display.stepSummaries\":false,\"display.subagentLivePreview\":false,\"display.toolActivity\":\"detailed\",\"display.usage.enabled\":true,\"display.usage.items\":[\"turn.time\",\"turn.tokens\",\"turn.cost\"],\"doubleEscapeAction\":\"rewind\",\"edit.autoRepair.enabled\":false,\"edit.blackbox.enabled\":false,\"edit.blockAutoGenerated\":true,\"edit.enforceSeenLines\":true,\"edit.fuzzyMatch\":true,\"edit.fuzzyThreshold\":0.95,\"edit.mode\":\"sloppy\",\"edit.modelVariants\":{},\"edit.recoverInlineEdits\":true,\"edit.streamingAbort\":false,\"emojiAutocomplete\":true,\"enabledExtensions\":[],\"enabledModels\":[],\"error.notify\":\"off\",\"eval.autoProvision\":true,\"eval.envPassthrough.names\":[],\"eval.envPassthrough.prefixes\":[],\"eval.js\":true,\"eval.py\":true,\"eval.tools.enabled\":false,\"eval.workpool.freshAgents\":false,\"exa.enabled\":true,\"exa.searchDelayMs\":1000,\"exa.searchMode\":\"lite\",\"expandThinkingBlocks\":false,\"extendedContext\":false,\"extensionHandlers.modeControl\":true,\"extensionHandlers.toolCallTimeoutMs\":30000,\"extensionRenderers.assistantText\":false,\"extensionRenderers.transcriptPresenters\":false,\"extensions\":[],\"externalThinking\":false,\"features.unexpectedStopDetection\":\"off\",\"fetch.enabled\":true,\"find.enabled\":\"auto\",\"find.timeoutMs\":20000,\"followUpMode\":\"one-at-a-time\",\"gc.archive\":true,\"gc.autoCompress\":false,\"gc.blobs\":true,\"gc.coldArchiveAfterDays\":30,\"gc.compress\":false,\"gc.compressAfterDays\":7,\"gc.retainNewestGlobal\":20,\"gc.retainNewestPerCwd\":10,\"gc.stale\":false,\"gc.staleRetainDays\":30,\"gc.staleRetainNewest\":20,\"gc.strip\":false,\"gc.stripAfterDays\":30,\"gc.wal\":true,\"generate_image.enabled\":false,\"ghidra.installDir\":\"\",\"ghidra.python\":\"\",\"git.childRepoDiscovery\":true,\"git.enabled\":true,\"github.cache.enabled\":true,\"github.cache.hardTtlSec\":604800,\"github.cache.softTtlSec\":300,\"github.enabled\":false,\"gitlab.enabled\":false,\"glob.enabled\":true,\"goal.continuationModes\":[\"interactive\"],\"goal.enabled\":true,\"goal.statusInFooter\":true,\"grep.contextAfter\":0,\"grep.contextBefore\":0,\"grep.enabled\":true,\"hideThinkingBlock\":false,\"hindsight.apiUrl\":\"http://localhost:8888\",\"hindsight.autoRecall\":true,\"hindsight.autoRetain\":true,\"hindsight.bankId\":\"agent\",\"hindsight.conversationTags\":[],\"hindsight.debug\":false,\"hindsight.globalScope\":false,\"hindsight.mentalModelAutoSeed\":false,\"hindsight.mentalModelMaxRenderChars\":16000,\"hindsight.mentalModelMaxTokens\":4096,\"hindsight.mentalModelsEnabled\":true,\"hindsight.recallBudget\":\"mid\",\"hindsight.recallContextTurns\":1,\"hindsight.recallMaxQueryChars\":800,\"hindsight.recallMaxTokens\":1024,\"hindsight.recallTimeoutMs\":30000,\"hindsight.reflectTimeoutMs\":120000,\"hindsight.requestTimeoutMs\":30000,\"hindsight.retainContext\":\"agent\",\"hindsight.retainEveryNTurns\":3,\"hindsight.retainMode\":\"full-session\",\"hindsight.retainOverlapTurns\":2,\"hindsight.retainTimeoutMs\":60000,\"hindsight.scoping\":\"both\",\"ida.installDir\":\"\",\"ida.python\":\"\",\"images.blockImages\":false,\"images.describeForTextModels\":false,\"images.evictionStep\":25,\"images.noAutoResize\":false,\"images.questionRouting\":\"auto\",\"images.questionTimeoutMs\":300000,\"images.urls.backends\":[\"provider-files\",\"tailscale\",\"cloudflared\",\"litterbox\"],\"images.urls.bindHost\":\"127.0.0.1\",\"images.urls.enabled\":false,\"images.urls.options\":{},\"images.urls.sshRemotePort\":8787,\"images.urls.ttlHours\":72,\"includeModelInPrompt\":true,\"includeWorkspaceTree\":false,\"inlineToolDescriptors\":\"off\",\"input.bareExitOnEmptySession\":true,\"input.bareSlashCommands\":false,\"input.confirmClear\":\"off\",\"input.confirmExit\":\"off\",\"input.confirmInterrupt\":false,\"input.continueShortcuts\":[\".\",\"c\"],\"interruptMode\":\"immediate\",\"isolation.backend\":\"auto\",\"judgment.attemptTimeoutMs\":3000,\"launch.enabled\":true,\"launch.ownerNotifications\":true,\"launch.persist\":false,\"live.autoGain\":true,\"live.echoCancellation\":true,\"live.idleStopMinutes\":10,\"live.model\":\"openai/gpt-live-1.1\",\"live.noiseSuppression\":true,\"live.provider\":\"auto\",\"live.sleepPrevention\":\"off\",\"live.voice\":\"\",\"loop.conditionTimeoutMs\":30000,\"loop.mode\":\"prompt\",\"lsp.diagnosticsDeduplicate\":true,\"lsp.diagnosticsOnEdit\":false,\"lsp.diagnosticsOnWrite\":true,\"lsp.enabled\":true,\"lsp.formatOnWrite\":false,\"lsp.lazy\":true,\"lsp.localBinaries\":true,\"lsp.projectConfig\":true,\"lsp.requestTimeout\":10,\"lsp.shared\":true,\"lsp.workspaceDiagnostics\":true,\"magicKeywords.chillax\":true,\"magicKeywords.enabled\":true,\"magicKeywords.jevify\":true,\"magicKeywords.orchestrate\":true,\"magicKeywords.ultrathink\":true,\"magicKeywords.workflow\":true,\"marketplace.autoUpdate\":\"notify\",\"mcp.acpServers\":[],\"mcp.allowedServers\":[],\"mcp.builtinTransforms\":true,\"mcp.enableProjectConfig\":true,\"mcp.evalNamespaces\":false,\"mcp.idleStopMinutes\":5,\"mcp.namespaceThreshold\":12,\"mcp.notificationDebounceMs\":500,\"mcp.notifications\":false,\"mcp.renderMarkdownResults\":true,\"mcp.shared\":true,\"mcp.startupTimeoutMs\":250,\"memories.enabled\":false,\"memories.fallbackTokenLimit\":16000,\"memories.maxRawMemoriesForGlobal\":200,\"memories.maxRolloutAgeDays\":30,\"memories.maxRolloutsPerStartup\":64,\"memories.minRolloutIdleHours\":12,\"memories.phase1InputTokenLimit\":4000,\"memories.phase2HeartbeatSeconds\":30,\"memories.phase2LeaseSeconds\":180,\"memories.phase2RetryDelaySeconds\":180,\"memories.rolloutPayloadPercent\":0.7,\"memories.stage1Concurrency\":8,\"memories.stage1LeaseSeconds\":330,\"memories.stage1RetryDelaySeconds\":120,\"memories.summaryInjectionTokenLimit\":5000,\"memories.threadScanLimit\":300,\"memory.backend\":\"plain\",\"minP\":-1,\"mnemopi.autoRecall\":true,\"mnemopi.autoRetain\":true,\"mnemopi.bank\":\"default\",\"mnemopi.debug\":false,\"mnemopi.embeddingInputType\":false,\"mnemopi.embeddingVariant\":\"en\",\"mnemopi.enhancedRecall\":false,\"mnemopi.injectionTokenLimit\":5000,\"mnemopi.llmMode\":\"online\",\"mnemopi.noEmbeddings\":false,\"mnemopi.polyphonicRecall\":false,\"mnemopi.proactiveLinking\":false,\"mnemopi.recallContextTurns\":3,\"mnemopi.recallLimit\":8,\"mnemopi.recallMaxQueryChars\":4000,\"mnemopi.recallRelevance\":\"off\",\"mnemopi.retainEveryNTurns\":4,\"mnemopi.scoping\":\"project\",\"model.loopGuard.checkAssistantContent\":true,\"model.loopGuard.enabled\":true,\"model.loopGuard.toolCallReminder\":true,\"model.toolCallLoopGuard.enabled\":true,\"model.toolCallLoopGuard.exemptTools\":[\"wait\",\"vibe_wait\"],\"model.toolCallLoopGuard.threshold\":5,\"modelPresets\":{},\"modelProviderOrder\":[],\"modelRoleStorage\":\"global\",\"modelRoles\":{},\"modelTags\":{},\"models.noJudge\":false,\"models.offline\":false,\"omitThinking\":false,\"paste.autoFileThreshold\":2000,\"paste.largeMenuThreshold\":100,\"personality\":\"default\",\"plan.autosave\":false,\"plan.defaultOnStartup\":false,\"plan.enabled\":true,\"power.sleepPrevention\":\"idle\",\"presencePenalty\":-1,\"prewalk.auto\":\"off\",\"prewalk.autoTarget\":\"@smol\",\"prewalk.enabled\":false,\"prewalk.escalateTimeoutMs\":1000,\"prewalk.from\":\"@default\",\"prewalk.into\":\"@smol\",\"proseOnlyThinking\":true,\"providers.anthropic.cacheKeepalive\":true,\"providers.anthropic.dumpRefusals\":false,\"providers.anthropic.serverSideFallback\":false,\"providers.anthropic.slowMode\":\"off\",\"providers.antigravity-cli.conversationSweep\":true,\"providers.autoThinkingMaxEffort\":\"xhigh\",\"providers.cacheRetention\":\"auto\",\"providers.cacheWarming\":\"off\",\"providers.cacheWarmingCompactPercent\":60,\"providers.cacheWarmingCompactTokens\":150000,\"providers.cacheWarmingStrategy\":\"auto\",\"providers.fetch\":\"auto\",\"providers.fireworksTier\":\"standard\",\"providers.geminiStreamToolArguments\":false,\"providers.kimiApiFormat\":\"auto\",\"providers.maxInFlightRequests\":{},\"providers.muse-code.storeResponses\":false,\"providers.ollama-cloud.maxConcurrency\":3,\"providers.openai-codex.daybreak\":true,\"providers.openaiExternalWebAccess\":true,\"providers.openaiLiveSteering\":false,\"providers.openaiResponsesWebsockets\":false,\"providers.openrouterVariant\":\"default\",\"providers.streamFirstEventTimeoutSeconds\":0,\"providers.streamIdleTimeoutSeconds\":0,\"providers.tinyModelDevice\":\"default\",\"providers.tinyModelDtype\":\"default\",\"providers.webKeyless\":true,\"providers.webSearchProviderChoice\":false,\"providers.webSearchTimeoutSeconds\":60,\"pty.notify\":\"on\",\"python.interpreter\":\"\",\"python.kernelMode\":\"session\",\"ratchet.enabled\":false,\"read.defaultLimit\":300,\"read.renderMarkdown\":false,\"read.summarize.enabled\":true,\"read.summarize.minBodyLines\":4,\"read.summarize.minCommentLines\":6,\"read.summarize.minTotalLines\":100,\"read.summarize.prose\":false,\"read.summarize.unfoldLimit\":100,\"read.summarize.unfoldUntil\":50,\"read.toolResultPreview\":false,\"recap.enabled\":false,\"recap.idleSeconds\":240,\"repetitionPenalty\":-1,\"retry.baseDelayMs\":500,\"retry.enabled\":true,\"retry.fallbackChains\":{},\"retry.fallbackOn\":\"any\",\"retry.fallbackRevertPolicy\":\"cooldown-expiry\",\"retry.maxDelayMs\":300000,\"retry.maxRetries\":10,\"retry.modelFallback\":true,\"retry.rateLimitWalksChain\":false,\"retry.usageAwareFallback\":false,\"retry.usageReservePct\":10,\"retry.usageReservePolicy\":\"confirm\",\"retry.waitForUsageReset\":false,\"secrets.enabled\":\"auto\",\"security.enabled\":false,\"session.maxCost\":5,\"session.warnCost\":0,\"session.worktreeScope\":\"repo\",\"share.redactSecrets\":true,\"sharpshooter.injectionTokenLimit\":15000,\"sharpshooter.intervalMinutes\":5,\"sharpshooter.minPromptLength\":16,\"shellMinimizer.enabled\":true,\"shellMinimizer.except\":[],\"shellMinimizer.maxCaptureBytes\":4194304,\"shellMinimizer.only\":[],\"shellMinimizer.sourceOutlineLevel\":\"default\",\"showHardwareCursor\":true,\"skillful\":true,\"skills.customDirectories\":[],\"skills.enableAgentsProject\":true,\"skills.enableAgentsUser\":true,\"skills.enableClaudeProject\":true,\"skills.enablePiProject\":true,\"skills.enablePiUser\":true,\"skills.enableSkillCommands\":true,\"skills.enabled\":true,\"skills.ignoredSkills\":[],\"skills.includeSkills\":[],\"skills.manualSkills\":[],\"snapcompact.shape\":\"auto\",\"snapcompact.systemPrompt\":\"none\",\"snapcompact.toolResults\":false,\"speech.cloud\":false,\"speech.enabled\":false,\"speech.enhanced\":false,\"speech.mode\":\"assistant\",\"speech.speed\":1,\"speechgen.enabled\":false,\"spelling.autocomplete\":\"auto\",\"spelling.autocorrect\":false,\"spelling.typoDetection\":true,\"ssh.multiplexing\":true,\"startup.changelogMode\":\"summary\",\"startup.checkUpdate\":false,\"startup.modelScopeNotice\":false,\"startup.quiet\":false,\"startup.setupWizard\":true,\"startup.showSplash\":false,\"statusLine.compactThinkingLevel\":true,\"statusLine.preset\":\"default\",\"statusLine.segmentOptions\":{},\"statusLine.separator\":\"powerline-thin\",\"statusLine.sessionAccent\":true,\"statusLine.showHookStatus\":true,\"statusLine.transparent\":false,\"steeringMode\":\"one-at-a-time\",\"steeringTarget\":\"steer\",\"stream.redactPatterns\":[],\"stt.enabled\":true,\"stt.language\":\"en\",\"stt.submitTrigger\":\"never\",\"symbolPreset\":\"unicode\",\"systemPromptTemplates\":{},\"task.agentAccountPools\":{},\"task.agentAdvisor\":{},\"task.agentCacheRetentionOverrides\":{},\"task.agentCompactionThresholdOverrides\":{},\"task.agentIdleTtlMs\":420000,\"task.agentMcp\":{},\"task.agentModelOverrides\":{},\"task.agentPrewalk\":{},\"task.agentPrewalkAuto\":{},\"task.agentServiceTierOverrides\":{},\"task.agentSoftRequestBudget\":{},\"task.autoParallel\":\"off\",\"task.batch\":true,\"task.capEffortAtParent\":true,\"task.completionProbe\":true,\"task.crossInstance\":false,\"task.disabledAgents\":[],\"task.eager\":\"default\",\"task.enableEffort\":false,\"task.enableLsp\":false,\"task.isolation.apply\":true,\"task.isolation.commits\":\"generic\",\"task.isolation.enabled\":true,\"task.isolation.merge\":\"patch\",\"task.maxConcurrency\":32,\"task.maxEffort\":\"max\",\"task.maxEffortByModel\":{},\"task.maxIdleAgents\":16,\"task.maxRecursionDepth\":1,\"task.maxRuntimeMs\":0,\"task.pendingJobs\":\"handoff\",\"task.perCallModel\":\"off\",\"task.perCallModelAllow\":[],\"task.prewalk\":false,\"task.promptCacheFanout\":false,\"task.showResolvedModelBadge\":false,\"task.softRequestBudget\":200,\"task.softRequestBudgetNotice\":true,\"task.speculativeLaunch\":true,\"task.steps\":false,\"task.structured\":false,\"task.workerThreads\":4,\"tasks.todoClearDelay\":60,\"telemetry.otlpExportEnabled\":true,\"temperature\":-1,\"terminal.programStatus\":true,\"terminal.showImages\":true,\"terminal.showProgress\":false,\"theme.dark\":\"titanium\",\"theme.light\":\"light\",\"thinkingBudgets.high\":16384,\"thinkingBudgets.low\":2048,\"thinkingBudgets.max\":32768,\"thinkingBudgets.medium\":8192,\"thinkingBudgets.minimal\":1024,\"thinkingBudgets.xhigh\":32768,\"thinkingProgressUpdates\":false,\"thinkingTitles\":false,\"tier.advisor\":\"none\",\"tier.anthropic\":\"none\",\"tier.devin\":\"none\",\"tier.google\":\"none\",\"tier.openai\":\"none\",\"tier.subagent\":\"inherit\",\"title.generator\":\"false\",\"title.icons\":\"boring\",\"title.refreshAfterPrompts\":0,\"title.refreshOnReplan\":true,\"todo.backend\":\"native\",\"todo.eager\":\"default\",\"todo.enabled\":true,\"todo.midRunNudges\":\"capped\",\"todo.reminders\":false,\"todo.remindersMax\":3,\"toolInterceptor.enabled\":false,\"toolInterceptor.rules\":[{\"message\":\"Do not call dedicated session tools (read, write, edit, grep, glob, bash) through `eval`'s tool bridge when a direct tool call suffices; invoke the tool directly.\",\"pattern\":\"\\\\btool\\\\.(?:read|write|edit|apply_patch|grep|glob|bash)\\\\s*\\\\(\",\"question\":\"Is this code merely wrapping one or a few direct session tool calls (`tool.<name>(...)`) that could be invoked directly as tool calls, rather than orchestrating them inside a programmatic loop or reusable `@tool` definition?\",\"tools\":[\"eval\"]},{\"message\":\"Do not use `eval` to run standalone shell commands; use the `bash` tool directly.\",\"pattern\":\"(?:^|[^\\\\w.])sh\\\\s*(?:\\\\(|`)|\\\\bsubprocess\\\\.|\\\\bos\\\\.(?:system|popen)\\\\s*\\\\(|\\\\bBun\\\\.(?:spawn(?:Sync)?|\\\\$$)|\\\\bchild_process\\\\b|\\\\bexec(?:File)?(?:Sync)?\\\\s*\\\\(\",\"question\":\"Is this code merely running one or a few shell commands that could be executed directly with the bash tool (rather than programmatically parsing or aggregating command output, looping over dynamic inputs, or driving a benchmark or test harness)?\",\"suggestedTool\":\"bash\",\"tools\":[\"eval\"]},{\"message\":\"Do not use `eval` to parse or filter a single JSON file or local:// artifact; use the `read` tool with a jq query selector (e.g. path: 'file.json?q=<filter>' or 'local://<N>.log?q=<filter>').\",\"pattern\":\"^(?=[\\\\s\\\\S]*(?:\\\\bjson\\\\s*\\\\.\\\\s*loads?\\\\s*\\\\(|\\\\bJSON\\\\s*\\\\.\\\\s*parse\\\\s*\\\\(|\\\\bBun\\\\.JSONL\\\\b))(?=[\\\\s\\\\S]*(?:(?:^|[^\\\\w.])(?:read|output|(?:io\\\\.)?open)\\\\s*\\\\(|\\\\.\\\\s*read_(?:text|bytes)\\\\s*\\\\(|\\\\bBun\\\\.file\\\\s*\\\\(|\\\\breadFile(?:Sync)?\\\\s*\\\\())\",\"question\":\"Is this code only reading a single JSON or JSONL file or local:// artifact to extract, filter, or inspect fields—without joining multiple sources, computing statistical aggregations, or mutating persistent kernel state—such that a single read tool call with a ?q=<jq filter> selector handles it directly?\",\"suggestedTool\":\"read\",\"tools\":[\"eval\"]},{\"message\":\"Do not use `eval` to read or slice a file; use the `read` tool (with line selectors or query selectors) instead.\",\"pattern\":\"(?:^|[^\\\\w.])read\\\\s*\\\\(|(?:^|[^\\\\w.])(?:io\\\\.)?open\\\\s*\\\\(|\\\\.\\\\s*read_(?:text|bytes)\\\\s*\\\\(|\\\\bBun\\\\.file\\\\s*\\\\(|\\\\breadFile(?:Sync)?\\\\s*\\\\(\",\"question\":\"Is this code merely reading, slicing, or printing a file's contents without performing non-trivial computation, statistical aggregation, cross-file analysis, or testing that the read tool cannot do?\",\"suggestedTool\":\"read\",\"tools\":[\"eval\"]},{\"message\":\"Use the `glob` tool instead of listing or walking directories in `eval`.\",\"pattern\":\"\\\\bglob\\\\.i?glob\\\\s*\\\\(|\\\\bos\\\\.(?:walk|listdir|scandir)\\\\s*\\\\(|\\\\.\\\\s*(?:r?glob|iterdir)\\\\s*\\\\(|\\\\bnew\\\\s+Bun\\\\.Glob\\\\s*\\\\(|\\\\breaddir(?:Sync)?\\\\s*\\\\(\",\"question\":\"Is this code merely listing or walking directories to find file paths that the glob tool could find (rather than reading and analyzing or aggregating the contents of many files in bulk)?\",\"suggestedTool\":\"glob\",\"tools\":[\"eval\"]},{\"message\":\"Use the `write` or `edit` tool instead of writing or modifying workspace text files in `eval`.\",\"pattern\":\"(?:^|[^\\\\w.])write\\\\s*\\\\(|\\\\.\\\\s*write_(?:text|bytes)\\\\s*\\\\(|(?:^|[^\\\\w.])(?:io\\\\.)?open\\\\s*\\\\([^()\\\\n]*,\\\\s*(?:mode\\\\s*=\\\\s*)?(?:[\\\"'][waxWAX][^\\\"']*[\\\"']|[\\\"'][^\\\"']*\\\\+[^\\\"']*[\\\"'])|\\\\bBun\\\\.write\\\\s*\\\\(|\\\\b(?:writeFile|appendFile)(?:Sync)?\\\\s*\\\\(\",\"question\":\"Is this code writing or modifying text files in the project or workspace that should be written with the write or edit tool (rather than writing to an internal URL such as local:// or agent://, generating binary/plot/image data, or creating an isolated temporary test fixture)?\",\"suggestedTool\":\"write\",\"tools\":[\"eval\"]}],\"tools.abortOnFabricatedResult\":true,\"tools.agentCursorStyle\":\"raster\",\"tools.approval\":{},\"tools.approvalKeys\":\"default\",\"tools.approvalMode\":\"yolo\",\"tools.artifactHeadBytes\":20,\"tools.artifactMaxBytes\":16,\"tools.artifactSpillThreshold\":50,\"tools.artifactTailBytes\":20,\"tools.artifactTailLines\":500,\"tools.commandDocs\":\"catalog\",\"tools.commandInline\":[],\"tools.commandNotices\":false,\"tools.commands\":true,\"tools.format\":\"auto\",\"tools.intentTracing\":true,\"tools.maxTimeout\":0,\"tools.outputMaxColumns\":768,\"tools.restrictedFolders\":[],\"tools.textToolCalls\":true,\"topK\":-1,\"topP\":-1,\"treeFilterMode\":\"branches\",\"tts.localSpeed\":1,\"ttsr.builtinRules\":false,\"ttsr.contextMode\":\"discard\",\"ttsr.disabledRules\":[],\"ttsr.enabled\":true,\"ttsr.interruptMode\":\"always\",\"ttsr.judge\":\"auto\",\"ttsr.repeatGap\":10,\"ttsr.repeatMode\":\"once\",\"tui.autoGraph\":\"auto\",\"tui.codeFrame\":false,\"tui.colorfulMarkdown\":true,\"tui.copyOnSelect\":true,\"tui.exitTranscript\":true,\"tui.fullscreenMouse\":true,\"tui.hyperlinks\":\"auto\",\"tui.imeSafeCursor\":false,\"tui.maxFps\":30,\"tui.maxInlineImageColumns\":100,\"tui.maxInlineImageRows\":20,\"tui.maxInlineImages\":8,\"tui.motion\":\"full\",\"tui.mouse\":false,\"tui.reactions\":false,\"tui.renderEmbeds\":true,\"tui.renderMermaid\":true,\"tui.renderSvg\":true,\"tui.screen\":\"inline\",\"tui.scrollbar\":true,\"tui.showLinkUrl\":true,\"tui.textSizing\":false,\"tui.tight\":false,\"tui.titlePrefix\":\"\",\"tui.titleSpinner\":\"centered\",\"tui.titleState\":true,\"tui.vimMode\":false,\"tui.vimModeDisplay\":\"text\",\"tui.vimShowCommand\":true,\"tui.vimStartMode\":\"insert\",\"tui.vimYankToClipboard\":false,\"tui.wheelLines\":3,\"update.auto\":false,\"update.channel\":\"stable\",\"usage.refreshInterval\":\"5m\",\"vault.enabled\":false,\"wait.idleTimeout\":\"ladder\",\"web_search.enabled\":true,\"workspace.additionalDirectories\":[],\"worktree.cleanSource\":false,\"worktree.clone\":false,\"worktree.onExit\":\"keep\",\"worktree.onStart\":\"off\"}"
++priv const START_USUAL: str = "{\"act.enabled\":\"auto\",\"advisor.continueSeverity\":\"concern\",\"advisor.enabled\":false,\"advisor.evictStaleResults\":true,\"advisor.immuneTurns\":3,\"advisor.maxNotesPerUpdate\":4,\"advisor.reviewInterval\":1,\"advisor.reviewMode\":\"turn\",\"advisor.syncBacklog\":\"strict\",\"archive.enabled\":false,\"ask.enabled\":true,\"ask.notify\":\"on\",\"ask.timeout\":0,\"astEdit.enabled\":true,\"astGrep.enabled\":false,\"async.maxJobs\":100,\"async.printWake\":true,\"async.widgets\":false,\"auth.accountPolicies\":[],\"autoResume\":false,\"autocompleteMaxVisible\":10,\"autolearn.autoContinue\":false,\"autolearn.enabled\":false,\"autolearn.maxTurns\":10,\"autolearn.minToolCalls\":5,\"bash.allowCompoundCommands\":false,\"bash.allowedEnvVars\":[],\"bash.direnv\":\"auto\",\"bash.direnvLoadTimeoutMs\":30000,\"bash.enabled\":true,\"bash.gitGuard\":false,\"bash.patterns\":[],\"bashInterceptor.enabled\":false,\"bashInterceptor.patterns\":[{\"message\":\"Use the `read` tool instead of cat/head/tail. It provides better context and handles binary files.\",\"pattern\":\"^\\\\s*(?:(?:head|tail|less|more)\\\\s+|cat\\\\s+(?!\\\\s|(?:[02-9]>{1,2}\\\\|?\\\\s*[^\\\\s>|]\\\\S*\\\\s+)*(?:<<|1?>(?!&)|&>)))\",\"tool\":\"read\"},{\"message\":\"Use the `grep` tool instead of grep/rg. It respects .gitignore and provides structured output.\",\"pattern\":\"^\\\\s*(grep|rg|ripgrep|ag|ack)\\\\s+\",\"tool\":\"grep\"},{\"message\":\"Use the `glob` tool instead of find/fd. It respects .gitignore and is faster for glob patterns.\",\"pattern\":\"^\\\\s*(find|fd|locate)\\\\s+.*(-name|-iname|-type|--type|-glob)\",\"tool\":\"glob\"},{\"message\":\"Use the `edit` tool instead of sed -i. It provides diff preview and fuzzy matching.\",\"pattern\":\"^\\\\s*sed\\\\s+(-i|--in-place)\",\"tool\":\"edit\"},{\"message\":\"Use the `edit` tool instead of perl -i. It provides diff preview and fuzzy matching.\",\"pattern\":\"^[ \\\\t]*perl[ \\\\t]+(?:-(?=[^ \\\\t\\\\r\\\\n-])(?:[0-7acfglnpSstTuUwWX]|d(?!t?[:=])|V(?!:))*(?:[eEImM](?:(?:[^ \\\\t\\\\r\\\\n;|&<>()'\\\"\\\\\\\\]|\\\\\\\\[^\\\\n]|'[^']*'|\\\"(?:[^\\\"\\\\\\\\]|\\\\\\\\[\\\\s\\\\S])*\\\")+|[ \\\\t]+(?!#)(?:[^ \\\\t\\\\r\\\\n;|&<>()'\\\"\\\\\\\\]|\\\\\\\\[^\\\\n]|'[^']*'|\\\"(?:[^\\\"\\\\\\\\]|\\\\\\\\[\\\\s\\\\S])*\\\")+)|(?:[CDFx]|dt?[:=]|V:)(?:(?:[^ \\\\t\\\\r\\\\n;|&<>()'\\\"\\\\\\\\]|\\\\\\\\[^\\\\n]|'[^']*'|\\\"(?:[^\\\"\\\\\\\\]|\\\\\\\\[\\\\s\\\\S])*\\\")+)?)?[ \\\\t]+)*-(?:[0-7acfglnpSstTuUwWX]|d(?!t?[:=])|V(?!:))*i\",\"tool\":\"edit\"},{\"message\":\"Use the `edit` tool instead of awk -i inplace. It provides diff preview and fuzzy matching.\",\"pattern\":\"^\\\\s*awk\\\\s+.*-i\\\\s+inplace\",\"tool\":\"edit\"},{\"message\":\"Use the `write` tool instead of echo/cat redirection. It handles encoding and provides confirmation. `write` replaces the whole file; to append to an existing file, use `edit` to insert after its last line.\",\"pattern\":\"^\\\\s*(?:(?:echo|printf)\\\\s+|cat\\\\s*<<|cat(?=\\\\s+(?:\\\\d+|&)?>)\\\\s+)(?:(?:\\\\\\\\[\\\\s\\\\S]|\\\\$$\\\\((?:[^()\\\"'`]|\\\"[^\\\"]*\\\"|'[^']*'|`[^`]*`|\\\\([^()]*\\\\))*\\\\)|\\\\$$\\\\{[^{}]*\\\\}|`[^`]*`|\\\\$$(?!\\\\((?:[^()\\\"'`]|\\\"[^\\\"]*\\\"|'[^']*'|`[^`]*`|\\\\([^()]*\\\\))*\\\\)|\\\\{[^{}]*\\\\})|`(?![^`]*`)|[^\\\"'>;&|\\\\n\\\\\\\\$$`]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=(?:^|\\\\s)[02-9])>{1,2}\\\\|?|\\\"[^\\\"]*\\\"|'[^']*')|(?<!\\\\||>|(?:^|\\\\s)[02-9])>{1,2}\\\\|?\\\\s*(?:\\\"/dev/(?:null|tty|stdout|stderr)\\\"|'/dev/(?:null|tty|stdout|stderr)'|/dev/(?:null|tty|stdout|stderr))(?=[\\\\s;&|]|$$))*(?<!\\\\||>|(?:^|\\\\s)[02-9])>{1,2}\\\\|?\\\\s*(?!(?:\\\"/dev/(?:null|tty|stdout|stderr)\\\"|'/dev/(?:null|tty|stdout|stderr)'|/dev/(?:null|tty|stdout|stderr))(?:[\\\\s;&|]|$$))[$$\\\\w./~\\\"'-]\",\"tool\":\"write\"},{\"message\":\"Use `bash` with `name` for services, watchers, and debuggers; inspect with `read proc://<name>`.\",\"pattern\":\"^\\\\s*(?:(?:bun|npm|pnpm|yarn)\\\\s+(?:run\\\\s+)?(?:dev|start)(?:\\\\s|$$)|(?:vite|next\\\\s+dev|nuxt\\\\s+dev|nodemon|lldb|gdb|tail\\\\s+-f)(?:\\\\s|$$)|docker\\\\s+compose\\\\s+up(?!.*(?:\\\\s-d(?:\\\\s|$$)|--detach))(?:\\\\s|$$))\",\"tool\":\"bash\"},{\"message\":\"Use `bash` with `name` for watch mode so its output, input, and lifecycle stay managed.\",\"pattern\":\"^\\\\s*(?:(?:bun|npm|pnpm|yarn)\\\\s+(?:run\\\\s+)?\\\\S+|cargo\\\\s+watch|watchexec|pytest|vitest|jest|tsc)(?:.|\\\\n)*(?:--watch|-w)(?:\\\\s|$$)\",\"tool\":\"bash\"}],\"binja.installDir\":\"\",\"binja.python\":\"\",\"branchSummary.enabled\":false,\"branchSummary.reserveTokens\":16384,\"browser.cmux\":false,\"browser.enabled\":true,\"browser.freezeOnTurnEnd\":true,\"browser.headless\":true,\"browser.idleCloseSec\":1800,\"browser.relay\":false,\"browser.relayBrowser\":\"auto\",\"browser.tern\":true,\"browser.webkit\":false,\"btw.inject\":true,\"checkpoint.enabled\":false,\"collab.autoStart\":\"off\",\"collab.displayName\":\"\",\"collab.webUrl\":\"\",\"colorBlindMode\":false,\"commands.enableClaudeProject\":true,\"commands.enableOpencodeProject\":true,\"commit.cacheEnabled\":true,\"commit.cacheTtlDays\":14,\"commit.changelogMaxDiffChars\":120000,\"commit.enabled\":true,\"commit.mapBatchTokenBudget\":16000,\"commit.mapReduceEnabled\":true,\"commit.mapReduceThreshold\":5000,\"compaction.asyncEnabled\":false,\"compaction.autoContinue\":false,\"compaction.dropUseless\":true,\"compaction.enabled\":true,\"compaction.experimentalContextManagement\":false,\"compaction.handoffSaveToDisk\":false,\"compaction.handoffTimeoutSeconds\":0,\"compaction.idleEnabled\":true,\"compaction.idleMethodOrder\":[\"spotlight\",\"shake\"],\"compaction.idleThresholdTokens\":200000,\"compaction.idleTimeoutSeconds\":300,\"compaction.keepRecentTokens\":20000,\"compaction.methodOrder\":[\"remote\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"],\"compaction.midTurnEnabled\":true,\"compaction.modelThresholds\":{},\"compaction.modelThresholdsEnabled\":true,\"compaction.remoteStreamingV2Enabled\":true,\"compaction.supersedeReads\":true,\"compaction.thresholdPercent\":-1,\"compaction.thresholdTokens\":-1,\"compaction.v2RetainedMessageBudget\":64000,\"completion.notify\":\"on\",\"composer.bar\":[\"mode\",\"path\",\"git\",\"pr\",\"collab\",\"stream\",\"cost\"],\"composer.predictionAlternatives\":false,\"composer.predictionTimeoutMs\":15000,\"composer.predictions\":false,\"composer.providerIcon\":false,\"composer.recallClearedDrafts\":true,\"composer.tokenRate\":false,\"computer.display\":\"active\",\"computer.enabled\":false,\"computer.takeover\":\"fallback\",\"context.applyToolChangesImmediately\":false,\"contextFiles.extra\":[],\"contextPromotion.enabled\":false,\"cycleOrder\":[\"smol\",\"default\",\"slow\"],\"debug.enabled\":true,\"dev.autoqa\":false,\"dev.autoqaConsent\":\"unset\",\"dev.autoqaPush.endpoint\":\"https://qa.omp.sh/v1/grievances\",\"dev.perfSampling\":false,\"disabledExtensions\":[],\"disabledProviders\":[],\"disassembler.backend\":\"auto\",\"disassembler.idleCloseSec\":900,\"disassembler.maxOpen\":4,\"display.advisorCollapsedLines\":0,\"display.cacheMissMarker\":false,\"display.collapseCompacted\":true,\"display.pinnedAgents\":\"collapsed\",\"display.requestStatusDelaySeconds\":60,\"display.shellVisualization\":true,\"display.shimmer\":\"classic\",\"display.smoothStreaming\":true,\"display.stepSummaries\":false,\"display.subagentLivePreview\":false,\"display.toolActivity\":\"detailed\",\"display.usage.enabled\":true,\"display.usage.items\":[\"turn.time\",\"turn.tokens\",\"turn.cost\"],\"doubleEscapeAction\":\"rewind\",\"edit.autoRepair.enabled\":false,\"edit.blackbox.enabled\":false,\"edit.blockAutoGenerated\":true,\"edit.enforceSeenLines\":true,\"edit.fuzzyMatch\":true,\"edit.fuzzyThreshold\":0.95,\"edit.mode\":\"sloppy\",\"edit.modelVariants\":{},\"edit.recoverInlineEdits\":true,\"edit.streamingAbort\":false,\"emojiAutocomplete\":true,\"enabledExtensions\":[],\"enabledModels\":[],\"error.notify\":\"off\",\"eval.autoProvision\":true,\"eval.envPassthrough.names\":[],\"eval.envPassthrough.prefixes\":[],\"eval.js\":true,\"eval.py\":true,\"eval.tools.enabled\":false,\"eval.workpool.freshAgents\":false,\"exa.enabled\":true,\"exa.searchDelayMs\":1000,\"exa.searchMode\":\"lite\",\"expandThinkingBlocks\":false,\"extendedContext\":false,\"extensionHandlers.modeControl\":true,\"extensionHandlers.toolCallTimeoutMs\":30000,\"extensionRenderers.assistantText\":false,\"extensionRenderers.transcriptPresenters\":false,\"extensions\":[],\"externalThinking\":false,\"features.unexpectedStopDetection\":\"off\",\"fetch.enabled\":true,\"find.enabled\":\"auto\",\"find.timeoutMs\":20000,\"followUpMode\":\"one-at-a-time\",\"gc.archive\":true,\"gc.autoCompress\":false,\"gc.blobs\":true,\"gc.coldArchiveAfterDays\":30,\"gc.compress\":false,\"gc.compressAfterDays\":7,\"gc.retainNewestGlobal\":20,\"gc.retainNewestPerCwd\":10,\"gc.stale\":false,\"gc.staleRetainDays\":30,\"gc.staleRetainNewest\":20,\"gc.strip\":false,\"gc.stripAfterDays\":30,\"gc.wal\":true,\"generate_image.enabled\":false,\"ghidra.installDir\":\"\",\"ghidra.python\":\"\",\"git.childRepoDiscovery\":true,\"git.enabled\":true,\"github.cache.enabled\":true,\"github.cache.hardTtlSec\":604800,\"github.cache.softTtlSec\":300,\"github.enabled\":false,\"gitlab.enabled\":false,\"glob.enabled\":true,\"goal.continuationModes\":[\"interactive\"],\"goal.enabled\":true,\"goal.statusInFooter\":true,\"grep.contextAfter\":0,\"grep.contextBefore\":0,\"grep.enabled\":true,\"hideThinkingBlock\":false,\"hindsight.apiUrl\":\"http://localhost:8888\",\"hindsight.autoRecall\":true,\"hindsight.autoRetain\":true,\"hindsight.bankId\":\"agent\",\"hindsight.conversationTags\":[],\"hindsight.debug\":false,\"hindsight.globalScope\":false,\"hindsight.mentalModelAutoSeed\":false,\"hindsight.mentalModelMaxRenderChars\":16000,\"hindsight.mentalModelMaxTokens\":4096,\"hindsight.mentalModelsEnabled\":true,\"hindsight.recallBudget\":\"mid\",\"hindsight.recallContextTurns\":1,\"hindsight.recallMaxQueryChars\":800,\"hindsight.recallMaxTokens\":1024,\"hindsight.recallTimeoutMs\":30000,\"hindsight.reflectTimeoutMs\":120000,\"hindsight.requestTimeoutMs\":30000,\"hindsight.retainContext\":\"agent\",\"hindsight.retainEveryNTurns\":3,\"hindsight.retainMode\":\"full-session\",\"hindsight.retainOverlapTurns\":2,\"hindsight.retainTimeoutMs\":60000,\"hindsight.scoping\":\"both\",\"ida.installDir\":\"\",\"ida.python\":\"\",\"images.blockImages\":false,\"images.describeForTextModels\":false,\"images.evictionStep\":25,\"images.noAutoResize\":false,\"images.questionRouting\":\"auto\",\"images.questionTimeoutMs\":300000,\"images.urls.backends\":[\"provider-files\",\"tailscale\",\"cloudflared\",\"litterbox\"],\"images.urls.bindHost\":\"127.0.0.1\",\"images.urls.enabled\":false,\"images.urls.options\":{},\"images.urls.sshRemotePort\":8787,\"images.urls.ttlHours\":72,\"includeModelInPrompt\":true,\"includeWorkspaceTree\":false,\"inlineToolDescriptors\":\"off\",\"input.bareExitOnEmptySession\":true,\"input.bareSlashCommands\":false,\"input.confirmClear\":\"off\",\"input.confirmExit\":\"off\",\"input.confirmInterrupt\":false,\"input.continueShortcuts\":[\".\",\"c\"],\"interruptMode\":\"immediate\",\"isolation.backend\":\"auto\",\"judgment.attemptTimeoutMs\":3000,\"launch.enabled\":true,\"launch.ownerNotifications\":true,\"launch.persist\":false,\"live.autoGain\":true,\"live.echoCancellation\":true,\"live.idleStopMinutes\":10,\"live.model\":\"openai/gpt-live-1.1\",\"live.noiseSuppression\":true,\"live.provider\":\"auto\",\"live.sleepPrevention\":\"off\",\"live.voice\":\"\",\"loop.conditionTimeoutMs\":30000,\"loop.mode\":\"prompt\",\"lsp.diagnosticsDeduplicate\":true,\"lsp.diagnosticsOnEdit\":false,\"lsp.diagnosticsOnWrite\":true,\"lsp.enabled\":true,\"lsp.formatOnWrite\":false,\"lsp.lazy\":true,\"lsp.localBinaries\":true,\"lsp.projectConfig\":true,\"lsp.requestTimeout\":10,\"lsp.shared\":true,\"lsp.workspaceDiagnostics\":true,\"magicKeywords.chillax\":true,\"magicKeywords.enabled\":true,\"magicKeywords.jevify\":true,\"magicKeywords.orchestrate\":true,\"magicKeywords.ultrathink\":true,\"magicKeywords.workflow\":true,\"marketplace.autoUpdate\":\"notify\",\"mcp.acpServers\":[],\"mcp.allowedServers\":[],\"mcp.builtinTransforms\":true,\"mcp.enableProjectConfig\":true,\"mcp.evalNamespaces\":false,\"mcp.idleStopMinutes\":5,\"mcp.namespaceThreshold\":12,\"mcp.notificationDebounceMs\":500,\"mcp.notifications\":false,\"mcp.renderMarkdownResults\":true,\"mcp.shared\":true,\"mcp.startupTimeoutMs\":250,\"memories.enabled\":false,\"memories.fallbackTokenLimit\":16000,\"memories.maxRawMemoriesForGlobal\":200,\"memories.maxRolloutAgeDays\":30,\"memories.maxRolloutsPerStartup\":64,\"memories.minRolloutIdleHours\":12,\"memories.phase1InputTokenLimit\":4000,\"memories.phase2HeartbeatSeconds\":30,\"memories.phase2LeaseSeconds\":180,\"memories.phase2RetryDelaySeconds\":180,\"memories.rolloutPayloadPercent\":0.7,\"memories.stage1Concurrency\":8,\"memories.stage1LeaseSeconds\":330,\"memories.stage1RetryDelaySeconds\":120,\"memories.summaryInjectionTokenLimit\":5000,\"memories.threadScanLimit\":300,\"memory.backend\":\"plain\",\"minP\":-1,\"mnemopi.autoRecall\":true,\"mnemopi.autoRetain\":true,\"mnemopi.bank\":\"default\",\"mnemopi.debug\":false,\"mnemopi.embeddingInputType\":false,\"mnemopi.embeddingVariant\":\"en\",\"mnemopi.enhancedRecall\":false,\"mnemopi.injectionTokenLimit\":5000,\"mnemopi.llmMode\":\"online\",\"mnemopi.noEmbeddings\":false,\"mnemopi.polyphonicRecall\":false,\"mnemopi.proactiveLinking\":false,\"mnemopi.recallContextTurns\":3,\"mnemopi.recallLimit\":8,\"mnemopi.recallMaxQueryChars\":4000,\"mnemopi.recallRelevance\":\"off\",\"mnemopi.retainEveryNTurns\":4,\"mnemopi.scoping\":\"project\",\"model.loopGuard.checkAssistantContent\":true,\"model.loopGuard.enabled\":true,\"model.loopGuard.toolCallReminder\":true,\"model.toolCallLoopGuard.enabled\":true,\"model.toolCallLoopGuard.exemptTools\":[\"wait\",\"vibe_wait\"],\"model.toolCallLoopGuard.threshold\":5,\"modelPresets\":{},\"modelProviderOrder\":[],\"modelRoleStorage\":\"global\",\"modelRoles\":{},\"modelTags\":{},\"models.noJudge\":false,\"models.offline\":false,\"omitThinking\":false,\"paste.autoFileThreshold\":2000,\"paste.largeMenuThreshold\":100,\"personality\":\"default\",\"plan.autosave\":false,\"plan.defaultOnStartup\":false,\"plan.enabled\":true,\"power.sleepPrevention\":\"idle\",\"presencePenalty\":-1,\"prewalk.auto\":\"off\",\"prewalk.autoTarget\":\"@smol\",\"prewalk.enabled\":false,\"prewalk.escalateTimeoutMs\":1000,\"prewalk.from\":\"@default\",\"prewalk.into\":\"@smol\",\"proseOnlyThinking\":true,\"providers.anthropic.cacheKeepalive\":true,\"providers.anthropic.dumpRefusals\":false,\"providers.anthropic.serverSideFallback\":false,\"providers.anthropic.slowMode\":\"off\",\"providers.antigravity-cli.conversationSweep\":true,\"providers.autoThinkingMaxEffort\":\"xhigh\",\"providers.cacheRetention\":\"auto\",\"providers.cacheWarming\":\"off\",\"providers.cacheWarmingCompactPercent\":60,\"providers.cacheWarmingCompactTokens\":150000,\"providers.cacheWarmingStrategy\":\"auto\",\"providers.fetch\":\"auto\",\"providers.fireworksTier\":\"standard\",\"providers.geminiStreamToolArguments\":false,\"providers.kimiApiFormat\":\"auto\",\"providers.maxInFlightRequests\":{},\"providers.muse-code.storeResponses\":false,\"providers.ollama-cloud.maxConcurrency\":3,\"providers.openai-codex.daybreak\":true,\"providers.openaiExternalWebAccess\":true,\"providers.openaiLiveSteering\":false,\"providers.openaiResponsesWebsockets\":false,\"providers.openrouterVariant\":\"default\",\"providers.streamFirstEventTimeoutSeconds\":0,\"providers.streamIdleTimeoutSeconds\":0,\"providers.tinyModelDevice\":\"default\",\"providers.tinyModelDtype\":\"default\",\"providers.webKeyless\":true,\"providers.webSearchProviderChoice\":false,\"providers.webSearchTimeoutSeconds\":60,\"pty.notify\":\"on\",\"python.interpreter\":\"\",\"python.kernelMode\":\"session\",\"ratchet.enabled\":false,\"read.defaultLimit\":300,\"read.renderMarkdown\":false,\"read.summarize.enabled\":true,\"read.summarize.minBodyLines\":4,\"read.summarize.minCommentLines\":6,\"read.summarize.minTotalLines\":100,\"read.summarize.prose\":false,\"read.summarize.unfoldLimit\":100,\"read.summarize.unfoldUntil\":50,\"read.toolResultPreview\":false,\"recap.enabled\":false,\"recap.idleSeconds\":240,\"repetitionPenalty\":-1,\"retry.baseDelayMs\":500,\"retry.enabled\":true,\"retry.fallbackChains\":{},\"retry.fallbackOn\":\"any\",\"retry.fallbackRevertPolicy\":\"cooldown-expiry\",\"retry.maxDelayMs\":300000,\"retry.maxRetries\":10,\"retry.modelFallback\":true,\"retry.rateLimitWalksChain\":false,\"retry.usageAwareFallback\":false,\"retry.usageReservePct\":10,\"retry.usageReservePolicy\":\"confirm\",\"retry.waitForUsageReset\":false,\"secrets.enabled\":\"auto\",\"security.enabled\":false,\"session.maxCost\":5,\"session.warnCost\":0,\"session.worktreeScope\":\"repo\",\"share.redactSecrets\":true,\"sharpshooter.injectionTokenLimit\":15000,\"sharpshooter.intervalMinutes\":5,\"sharpshooter.minPromptLength\":16,\"shellMinimizer.enabled\":true,\"shellMinimizer.except\":[],\"shellMinimizer.maxCaptureBytes\":4194304,\"shellMinimizer.only\":[],\"shellMinimizer.sourceOutlineLevel\":\"default\",\"showHardwareCursor\":true,\"skillful\":true,\"skills.customDirectories\":[],\"skills.enableAgentsProject\":true,\"skills.enableAgentsUser\":true,\"skills.enableClaudeProject\":true,\"skills.enablePiProject\":true,\"skills.enablePiUser\":true,\"skills.enableSkillCommands\":true,\"skills.enabled\":true,\"skills.ignoredSkills\":[],\"skills.includeSkills\":[],\"skills.manualSkills\":[],\"snapcompact.shape\":\"auto\",\"snapcompact.systemPrompt\":\"none\",\"snapcompact.toolResults\":false,\"speech.cloud\":false,\"speech.enabled\":false,\"speech.enhanced\":false,\"speech.mode\":\"assistant\",\"speech.speed\":1,\"speechgen.enabled\":false,\"spelling.autocomplete\":\"auto\",\"spelling.autocorrect\":false,\"spelling.typoDetection\":true,\"ssh.multiplexing\":true,\"startup.changelogMode\":\"summary\",\"startup.checkUpdate\":false,\"startup.modelScopeNotice\":false,\"startup.quiet\":false,\"startup.setupWizard\":true,\"startup.showSplash\":false,\"statusLine.compactThinkingLevel\":true,\"statusLine.preset\":\"default\",\"statusLine.segmentOptions\":{},\"statusLine.separator\":\"powerline-thin\",\"statusLine.sessionAccent\":true,\"statusLine.showHookStatus\":true,\"statusLine.transparent\":false,\"steeringMode\":\"one-at-a-time\",\"steeringTarget\":\"steer\",\"stream.redactPatterns\":[],\"stt.enabled\":true,\"stt.language\":\"en\",\"stt.submitTrigger\":\"never\",\"symbolPreset\":\"unicode\",\"systemPromptTemplates\":{},\"task.agentAccountPools\":{},\"task.agentAdvisor\":{},\"task.agentCacheRetentionOverrides\":{},\"task.agentCompactionThresholdOverrides\":{},\"task.agentIdleTtlMs\":420000,\"task.agentMcp\":{},\"task.agentModelOverrides\":{},\"task.agentPrewalk\":{},\"task.agentPrewalkAuto\":{},\"task.agentServiceTierOverrides\":{},\"task.agentSoftRequestBudget\":{},\"task.autoParallel\":\"off\",\"task.batch\":true,\"task.capEffortAtParent\":true,\"task.completionProbe\":true,\"task.crossInstance\":false,\"task.disabledAgents\":[],\"task.eager\":\"default\",\"task.enableEffort\":false,\"task.enableLsp\":false,\"task.isolation.apply\":true,\"task.isolation.commits\":\"generic\",\"task.isolation.enabled\":true,\"task.isolation.merge\":\"patch\",\"task.maxConcurrency\":32,\"task.maxEffort\":\"max\",\"task.maxEffortByModel\":{},\"task.maxIdleAgents\":16,\"task.maxRecursionDepth\":1,\"task.maxRuntimeMs\":0,\"task.pendingJobs\":\"handoff\",\"task.perCallModel\":\"off\",\"task.perCallModelAllow\":[],\"task.prewalk\":false,\"task.promptCacheFanout\":false,\"task.showResolvedModelBadge\":false,\"task.softRequestBudget\":200,\"task.softRequestBudgetNotice\":true,\"task.speculativeLaunch\":true,\"task.steps\":false,\"task.structured\":false,\"task.workerThreads\":4,\"tasks.todoClearDelay\":60,\"telemetry.otlpExportEnabled\":false,\"temperature\":-1,\"terminal.programStatus\":true,\"terminal.showImages\":true,\"terminal.showProgress\":false,\"theme.dark\":\"titanium\",\"theme.light\":\"light\",\"thinkingBudgets.high\":16384,\"thinkingBudgets.low\":2048,\"thinkingBudgets.max\":32768,\"thinkingBudgets.medium\":8192,\"thinkingBudgets.minimal\":1024,\"thinkingBudgets.xhigh\":32768,\"thinkingProgressUpdates\":false,\"thinkingTitles\":false,\"tier.advisor\":\"none\",\"tier.anthropic\":\"none\",\"tier.devin\":\"none\",\"tier.google\":\"none\",\"tier.openai\":\"none\",\"tier.subagent\":\"inherit\",\"title.generator\":\"false\",\"title.icons\":\"boring\",\"title.refreshAfterPrompts\":0,\"title.refreshOnReplan\":true,\"todo.backend\":\"native\",\"todo.eager\":\"default\",\"todo.enabled\":true,\"todo.midRunNudges\":\"capped\",\"todo.reminders\":false,\"todo.remindersMax\":3,\"toolInterceptor.enabled\":false,\"toolInterceptor.rules\":[{\"message\":\"Do not call dedicated session tools (read, write, edit, grep, glob, bash) through `eval`'s tool bridge when a direct tool call suffices; invoke the tool directly.\",\"pattern\":\"\\\\btool\\\\.(?:read|write|edit|apply_patch|grep|glob|bash)\\\\s*\\\\(\",\"question\":\"Is this code merely wrapping one or a few direct session tool calls (`tool.<name>(...)`) that could be invoked directly as tool calls, rather than orchestrating them inside a programmatic loop or reusable `@tool` definition?\",\"tools\":[\"eval\"]},{\"message\":\"Do not use `eval` to run standalone shell commands; use the `bash` tool directly.\",\"pattern\":\"(?:^|[^\\\\w.])sh\\\\s*(?:\\\\(|`)|\\\\bsubprocess\\\\.|\\\\bos\\\\.(?:system|popen)\\\\s*\\\\(|\\\\bBun\\\\.(?:spawn(?:Sync)?|\\\\$$)|\\\\bchild_process\\\\b|\\\\bexec(?:File)?(?:Sync)?\\\\s*\\\\(\",\"question\":\"Is this code merely running one or a few shell commands that could be executed directly with the bash tool (rather than programmatically parsing or aggregating command output, looping over dynamic inputs, or driving a benchmark or test harness)?\",\"suggestedTool\":\"bash\",\"tools\":[\"eval\"]},{\"message\":\"Do not use `eval` to parse or filter a single JSON file or local:// artifact; use the `read` tool with a jq query selector (e.g. path: 'file.json?q=<filter>' or 'local://<N>.log?q=<filter>').\",\"pattern\":\"^(?=[\\\\s\\\\S]*(?:\\\\bjson\\\\s*\\\\.\\\\s*loads?\\\\s*\\\\(|\\\\bJSON\\\\s*\\\\.\\\\s*parse\\\\s*\\\\(|\\\\bBun\\\\.JSONL\\\\b))(?=[\\\\s\\\\S]*(?:(?:^|[^\\\\w.])(?:read|output|(?:io\\\\.)?open)\\\\s*\\\\(|\\\\.\\\\s*read_(?:text|bytes)\\\\s*\\\\(|\\\\bBun\\\\.file\\\\s*\\\\(|\\\\breadFile(?:Sync)?\\\\s*\\\\())\",\"question\":\"Is this code only reading a single JSON or JSONL file or local:// artifact to extract, filter, or inspect fields—without joining multiple sources, computing statistical aggregations, or mutating persistent kernel state—such that a single read tool call with a ?q=<jq filter> selector handles it directly?\",\"suggestedTool\":\"read\",\"tools\":[\"eval\"]},{\"message\":\"Do not use `eval` to read or slice a file; use the `read` tool (with line selectors or query selectors) instead.\",\"pattern\":\"(?:^|[^\\\\w.])read\\\\s*\\\\(|(?:^|[^\\\\w.])(?:io\\\\.)?open\\\\s*\\\\(|\\\\.\\\\s*read_(?:text|bytes)\\\\s*\\\\(|\\\\bBun\\\\.file\\\\s*\\\\(|\\\\breadFile(?:Sync)?\\\\s*\\\\(\",\"question\":\"Is this code merely reading, slicing, or printing a file's contents without performing non-trivial computation, statistical aggregation, cross-file analysis, or testing that the read tool cannot do?\",\"suggestedTool\":\"read\",\"tools\":[\"eval\"]},{\"message\":\"Use the `glob` tool instead of listing or walking directories in `eval`.\",\"pattern\":\"\\\\bglob\\\\.i?glob\\\\s*\\\\(|\\\\bos\\\\.(?:walk|listdir|scandir)\\\\s*\\\\(|\\\\.\\\\s*(?:r?glob|iterdir)\\\\s*\\\\(|\\\\bnew\\\\s+Bun\\\\.Glob\\\\s*\\\\(|\\\\breaddir(?:Sync)?\\\\s*\\\\(\",\"question\":\"Is this code merely listing or walking directories to find file paths that the glob tool could find (rather than reading and analyzing or aggregating the contents of many files in bulk)?\",\"suggestedTool\":\"glob\",\"tools\":[\"eval\"]},{\"message\":\"Use the `write` or `edit` tool instead of writing or modifying workspace text files in `eval`.\",\"pattern\":\"(?:^|[^\\\\w.])write\\\\s*\\\\(|\\\\.\\\\s*write_(?:text|bytes)\\\\s*\\\\(|(?:^|[^\\\\w.])(?:io\\\\.)?open\\\\s*\\\\([^()\\\\n]*,\\\\s*(?:mode\\\\s*=\\\\s*)?(?:[\\\"'][waxWAX][^\\\"']*[\\\"']|[\\\"'][^\\\"']*\\\\+[^\\\"']*[\\\"'])|\\\\bBun\\\\.write\\\\s*\\\\(|\\\\b(?:writeFile|appendFile)(?:Sync)?\\\\s*\\\\(\",\"question\":\"Is this code writing or modifying text files in the project or workspace that should be written with the write or edit tool (rather than writing to an internal URL such as local:// or agent://, generating binary/plot/image data, or creating an isolated temporary test fixture)?\",\"suggestedTool\":\"write\",\"tools\":[\"eval\"]}],\"tools.abortOnFabricatedResult\":true,\"tools.agentCursorStyle\":\"raster\",\"tools.approval\":{},\"tools.approvalKeys\":\"default\",\"tools.approvalMode\":\"yolo\",\"tools.artifactHeadBytes\":20,\"tools.artifactMaxBytes\":16,\"tools.artifactSpillThreshold\":50,\"tools.artifactTailBytes\":20,\"tools.artifactTailLines\":500,\"tools.commandDocs\":\"catalog\",\"tools.commandInline\":[],\"tools.commandNotices\":false,\"tools.commands\":true,\"tools.format\":\"auto\",\"tools.intentTracing\":true,\"tools.maxTimeout\":0,\"tools.outputMaxColumns\":768,\"tools.restrictedFolders\":[],\"tools.textToolCalls\":true,\"topK\":-1,\"topP\":-1,\"treeFilterMode\":\"branches\",\"tts.localSpeed\":1,\"ttsr.builtinRules\":false,\"ttsr.contextMode\":\"discard\",\"ttsr.disabledRules\":[],\"ttsr.enabled\":true,\"ttsr.interruptMode\":\"always\",\"ttsr.judge\":\"auto\",\"ttsr.repeatGap\":10,\"ttsr.repeatMode\":\"once\",\"tui.autoGraph\":\"auto\",\"tui.codeFrame\":false,\"tui.colorfulMarkdown\":true,\"tui.copyOnSelect\":true,\"tui.exitTranscript\":true,\"tui.fullscreenMouse\":true,\"tui.hyperlinks\":\"auto\",\"tui.imeSafeCursor\":false,\"tui.maxFps\":30,\"tui.maxInlineImageColumns\":100,\"tui.maxInlineImageRows\":20,\"tui.maxInlineImages\":8,\"tui.motion\":\"full\",\"tui.mouse\":false,\"tui.reactions\":false,\"tui.renderEmbeds\":true,\"tui.renderMermaid\":true,\"tui.renderSvg\":true,\"tui.screen\":\"inline\",\"tui.scrollbar\":true,\"tui.showLinkUrl\":true,\"tui.textSizing\":false,\"tui.tight\":false,\"tui.titlePrefix\":\"\",\"tui.titleSpinner\":\"centered\",\"tui.titleState\":true,\"tui.vimMode\":false,\"tui.vimModeDisplay\":\"text\",\"tui.vimShowCommand\":true,\"tui.vimStartMode\":\"insert\",\"tui.vimYankToClipboard\":false,\"tui.wheelLines\":3,\"update.auto\":false,\"update.channel\":\"stable\",\"usage.refreshInterval\":\"5m\",\"vault.enabled\":false,\"wait.idleTimeout\":\"ladder\",\"web_search.enabled\":true,\"workspace.additionalDirectories\":[],\"worktree.cleanSource\":false,\"worktree.clone\":false,\"worktree.onExit\":\"keep\",\"worktree.onStart\":\"off\"}"
+ 
+ /// Settings that an environment variable of their own goes before.
+ priv fn start_from_env(part: str, key: str) -> str needs { std.sys.Env } {

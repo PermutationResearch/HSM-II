@@ -1,10 +1,11 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 95] = [
+priv const ORDERS: [(str, str); 96] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
     ("/ultrafast", "like /fast, asking for the fastest tier there is"),
+    ("/roam", "connect this chat to Pi Roam · status, history, say TEXT, join PROFILE or off"),
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),

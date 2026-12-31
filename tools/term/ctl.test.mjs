@@ -2110,9 +2110,13 @@ read -r answer
   },
 );
 
-test("widgets are lines under the side list", { skip }, async (t) => {
+test("widgets are lines under the side list without polling the provider", { skip }, async (t) => {
   const m = machine(t);
-  agent(m);
+  const marker = path.join(m.root, "agent-called");
+  m.env.CODE_AGENT_BIN = path.join(m.root, "agent");
+  writeFileSync(m.env.CODE_AGENT_BIN, '#!/bin/sh\ntouch "$HOME/agent-called"\n', { mode: 0o700 });
+  m.env.USAGE_OPENAI_USED = "8";
+  m.env.USAGE_OPENAI_LIMIT = "12";
   mkdirSync(path.join(m.root, ".git"));
   writeFileSync(path.join(m.root, ".git/HEAD"), "ref: refs/heads/plum\n");
   await m.start();
@@ -2120,7 +2124,9 @@ test("widgets are lines under the side list", { skip }, async (t) => {
   m.ok("set", "widgets", "branch clock usage");
   await run(m, "1.1", `cd '${m.root}'; printf '\\033]7;file://%s\\007' "$PWD"`, "$");
   await until(() => m.ok("side").includes("⎇ plum"), `the branch in ${m.ok("side")}`);
-  await until(() => m.ok("side").includes("agent usage"), "the usage");
+  await until(() => m.ok("side").includes("openai 8/12 req"), "local quota");
+  await sleep(1100);
+  assert.equal(existsSync(marker), false, "the usage widget must not launch Agent");
   assert.match(m.ok("side"), /\d\d:\d\d/);
 });
 
@@ -2322,7 +2328,9 @@ process.stdin.on("data", (d) => {
 `,
   );
   mkdirSync(path.join(m.root, ".config/look"), { recursive: true });
-  writeFileSync(path.join(m.root, ".config/look/agents"), `claude = ${process.execPath} ${file}\n`);
+  // Look passes ACP commands to sh. The bundled Node path contains spaces.
+  const quote = word => "'" + word.replaceAll("'", "'\\''") + "'";
+  writeFileSync(path.join(m.root, ".config/look/agents"), `claude = ${quote(process.execPath)} ${quote(file)}\n`);
 }
 
 test("copy-link reads only the focused chat and validates its session ID", { skip }, async (t) => {
@@ -3617,6 +3625,25 @@ test("an agent's composer bar lies under its pane, and Send types Enter", { skip
   await until(() => m.ok("bar", "1.1") === "", "no bar");
 });
 
+test("managed omp starts without an automatic download", { skip }, async (t) => {
+  const m = machine(t);
+  const base = path.join(m.env.HSM_TERM_DIR, "omp");
+  const marker = path.join(m.root, "requested");
+  mkdirSync(path.join(base, "bin"), { recursive: true });
+  writeFileSync(path.join(base, "bin", "omp"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  writeFileSync(path.join(base, "version"), "v0.0.1\n");
+  const bin = path.join(m.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "curl"), '#!/bin/sh\ntouch "$HOME/requested"\nexit 1\n', { mode: 0o700 });
+  m.env.PATH = bin + ":" + m.env.PATH;
+  await m.start();
+  assert.equal(m.ok("omp", "status"), "v0.0.1");
+  await sleep(1000);
+  assert.equal(existsSync(marker), false);
+  assert.notEqual(m.ctl("omp", "check").status, 0);
+  assert.equal(existsSync(marker), true, "the explicit check exercised the stub");
+});
+
 test("updates from the owner's checkout, only after a yes, and goes back", { skip }, async (t) => {
   const m = machine(t);
   const at = (name) => path.join(m.root, name);
@@ -3679,6 +3706,13 @@ test("updates from the owner's checkout, only after a yes, and goes back", { ski
   const rollback = atTerminal(m, ["update", "apply"], "yes");
   assert.match(rollback.stdout, /install failed, previous revision reinstalled/);
   assert.equal(readFileSync(at(".local/bin/code-agent"), "utf8"), "two");
+  // A terminal update must leave the managed network guard intact.
+  mkdirSync(at(".local/share/omp-blood-privacy"), { recursive: true });
+  writeFileSync(at(".local/bin/code-agent"), "managed-launcher");
+  release("four");
+  atTerminal(m, ["update", "apply"], "yes");
+  assert.match(readFileSync(at("installed"), "utf8"), /four --install/);
+  assert.equal(readFileSync(at(".local/bin/code-agent"), "utf8"), "managed-launcher");
   m.ok("update", "from", "off");
   assert.match(m.ctl("update").stderr, /updates are off/);
 });

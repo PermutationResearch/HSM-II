@@ -1,0 +1,241 @@
+/// A native Pi Roam pane. Only the adapter handles credentials.
+namespace look
+
+@derive(std.Json)
+priv struct RoamView {
+    state: str, lines: Vec<str>, mode: str = "chat", channel: str = "",
+    send: bool = false, stop: bool = false, request: str = "", grant: bool = false,
+    question: bool = false, pending: bool = false, item: u64 = 0, queued: u64 = 0,
+    receipt: u64 = 0, accepted: bool = false, draft: str = "", notice: str = "",
+    here: u64 = 0, conversation: str = "", model: str = "",
+}
+
+priv fn roam_frame(seq: u64, body: str, editor: str) -> str {
+    // TSP labels are single lines limited to 256 bytes. Each row below
+    // has at most 64 Unicode scalars, including four-byte characters.
+    let children: Vec<str> = []
+    for row in std.text.lines(body) {
+        let text = std.json.encode(row.clone())
+        let i = children.len()
+        children.push("{\"id\":\"r$i\",\"k\":\"text\",\"p\":{\"text\":$text}}")
+    }
+    let dock = "{\"id\":\"dock\",\"k\":\"col\",\"c\":[$editor]}"
+    // In TSP v1 replacing main clears every region. Restore the dock
+    // in the same frame so a revoked editor disappears atomically.
+    let compose = "[\"add\",\"dock\",\"roam\",null,$dock]"
+    let focus = if editor.is_empty() { "" } else { ",[\"focus\",\"input\"]" }
+    let parts = std.text.join(children, ",")
+    let main = "{\"id\":\"main\",\"k\":\"col\",\"c\":[$parts]}"
+    let open = if seq == 1 { "\x1b_tsp;o;{\"id\":\"roam\",\"mode\":\"inline\",\"listen\":false}\x1b\\" } else { "" }
+    let op = if seq == 1 { "[\"add\",\"main\",\"roam\",null,$main]" } else { "[\"replace\",\"main\",$main]" }
+    "$open\x1b_tsp;f;{\"sf\":\"roam\",\"s\":$seq,\"ops\":[$op,$compose$focus]}\x1b\\"
+}
+
+/// Replace the entire projection, including when the server withdraws access.
+priv fn roam_take(bytes: [u8], mut current: RoamView) -> std.bytes.Bytes {
+    let start = 0u64
+    for i in 0u64..bytes.len() {
+        if bytes[i] != 10u8 { continue }
+        let line = std.text.from_utf8_lossy(bytes[start..i])
+        current = std.json.decode<RoamView>(line) ?? RoamView { state: "failed", lines: ["Invalid Roam response"] }
+        start = i + 1
+    }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(bytes[start..bytes.len()])
+    rest
+}
+
+priv fn roam_loop(mut child: std.sys.IoChild, tty: std.os.Fd, id: str, pane: str, native: bool, name: str) -> u8 needs { All } fails { std.sys.IoError } {
+    let current = RoamView { state: "working", lines: ["Connecting to Pi Roam…"] }
+    let draft = RoamDraft {}
+    let input = ""
+    let pending = std.bytes.Bytes.new()
+    let last = ""
+    let state = ""
+    let seq = 0u64
+    let scroll = 0u64
+    let ended = false
+    let width = 0u64
+    let lines: Vec<(u64, str)> = []
+    loop {
+        if !ended {
+            let n = try child.read_stdout_within(mut pending, 35_000_000)
+            if n is .Ok(count) {
+                width = 0u64
+                if count == 0 { ended = true }
+                else { pending = roam_take(pending.view_of(), mut current) }
+            }
+            if n is .Err(e) && !(e.kind is .TimedOut) { ended = true; width = 0u64 }
+            if ended && current.state != "failed" { current = RoamView { state: "failed", lines: ["Roam disconnected. Reopen the link to reconnect."] } }
+        }
+        roam_sync(mut draft, current)
+        if state != current.state {
+            state = match current.state { "working" => "working", "idle" => "idle", "blocked" => "blocked", _ => "failed" }
+            report(state, "")
+            if !pane.is_empty() {
+                let live = Live { name: name.clone(), session: id.clone(), pane: pane.clone(), state: state.clone() }
+                let _ = try std.sys.Fs.write(chat_record(name, id), std.bytes.of_str(std.json.encode(live)))
+            }
+        }
+        let rows = 15u64
+        let cols = 64u64
+        if (try std.sys.Tty.winsize(tty)) is .Ok(s) {
+            rows = std.num.max(1u64, std.num.min(48u64, s.rows.to_u64().saturating_sub(8u64)))
+            cols = std.num.max(8u64, std.num.min(64u64, s.cols.to_u64().saturating_sub(2u64)))
+        }
+        if width != cols {
+            width = cols
+            lines.clear()
+            for line in current.lines { wrapped(plain(line), cols, mut lines, 0) }
+        }
+        scroll = std.num.min(scroll, lines.len().saturating_sub(rows))
+        let end = lines.len() - scroll
+        let here = if current.here > 0 { "  ·  ${current.here} here" } else { "" }
+        let text: Vec<str> = [cut("Pi Roam   $state$here   ·   $id #${current.conversation}", 64u64), ""]
+        for i in end.saturating_sub(rows)..end { text.push(lines[i].1.clone()) }
+        text.push("")
+        if name == "roam-agent" {
+            text.push(cut("Ctrl-L model  ·  ${plain(current.model)}", 64u64))
+        }
+        if !current.notice.is_empty() { text.push(cut(plain(current.notice), 64u64)) }
+        if current.mode == "chat" && current.state != "failed" {
+            text.push("Ctrl-P people  ·  Ctrl-O history  ·  Ctrl-T terminals")
+            text.push(if current.send { "Ctrl-B conversations  ·  Ctrl-F attach  ·  Ctrl-C stop" } else { "Ctrl-B conversations" })
+            if !current.request.is_empty() { text.push("Ctrl-G review request") }
+            if current.item > 0 { text.push("Ctrl-U recover stopped message") }
+            if current.queued > 0 { text.push("Ctrl-W withdraw queued message") }
+        }
+        text.push(if draft.waiting { "Sending…" } else { roam_label(draft, current) })
+        let (field, caret) = roam_field(draft)
+        let props = std.json.encode(field.clone())
+        let editor = if roam_can_type(current) {
+            "{\"id\":\"input\",\"k\":\"editor\",\"p\":{\"text\":$props,\"cursor\":$caret,\"maxLines\":1,\"nowrap\":true}}"
+        } else { "" }
+        if !native && !editor.is_empty() { text.push("> $field") }
+        let body = std.text.join(text, "\n")
+        let signature = "$body$editor"
+        if last != signature {
+            seq += 1
+            let raw = body.replace("\n", "\r\n")
+            let frame = if native { roam_frame(seq, body, editor) } else { "\x1b[H\x1b[2J$raw" }
+            std.sys.Stdio.write_out(frame)?
+            last = signature
+        }
+        if !typed(if ended { 200 } else { 20 }) { continue }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { return 0u8 }
+        for key in roam_presses(mut input, std.text.from_utf8_lossy(into.view_of())) {
+            if name == "roam-agent" && draft.words.is_empty() && !draft.waiting && current.mode == "chat" && !current.pending && current.state != "working" {
+                if key is .Ctrl(b) { if b == 12 { return 75u8 } }
+            }
+            if !roam_key(mut draft, key, current, mut child, mut scroll) { return 0u8 }
+        }
+    }
+}
+
+/// The macOS app carries both its adapter and its private Node runtime.
+priv fn roam_runtime() -> (str, str) needs { All } {
+    let bin = std.path.parent(std.os.self_path() ?? "") ?? ""
+    let bundled = std.path.join(bin, "../Resources/roam")
+    let local = std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/blood-roam")
+    let app = !bin.is_empty() && (std.sys.Fs.exists(std.path.join(bundled, "adapter.mjs")) ?? false)
+    if app { return (bundled, std.path.join(bin, "roam-node")) }
+    (std.sys.Env.var("BLOOD_ROAM_DIR") ?? local, std.sys.Env.var("BLOOD_ROAM_NODE") ?? "node")
+}
+
+// The bridge needs its own device profile, not the launching shell's model
+// keys, Node preloads or tracing settings. Preserve intentional TLS and proxy
+// configuration for networks that require it.
+priv fn roam_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["OTEL_SDK_DISABLED=true", "PI_AUTO_QA=0", "PI_AUTO_QA_PUSH=0", "PI_PERF_SAMPLING=0"]
+    for name in ["HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "NODE_EXTRA_CA_CERTS",
+                 "NODE_USE_SYSTEM_CA", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                 "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) { env.push("$name=$value") }
+    }
+    env
+}
+
+priv fn roam_pair(id: str, session: str, key: str, clipboard: bool) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    if !chat_identifier(id) || id.len() > 80 { fail Failed { why: "expected a local Roam profile name" } }
+    let (dir, node) = roam_runtime()
+    let cmd = std.sys.command(node)
+    cmd.env = .Some(roam_env())
+    for arg in [std.path.join(dir, "pair.mjs"), id.clone(), session.clone(), key.clone()] { std.sys.arg(mut cmd, arg) }
+    if clipboard { std.sys.arg(mut cmd, "--clipboard") }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.wait()? { .Code { code } => code, _ => 1 }
+}
+
+priv fn roam_ask(prompt: str) -> str needs { All } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(prompt)?
+    let input = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut input)?
+    std.text.trim(std.text.from_utf8_lossy(input.view_of())).clone()
+}
+
+priv fn roam_pick() -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    let folder = std.path.join(std.sys.Env.var("HOME") ?? "", ".config/blood-roam")
+    loop {
+        std.sys.Stdio.write_out("\nPi Roam\n\n")?
+        for f in std.sys.Fs.list(folder) ?? [] {
+            if f.name.ends_with(".json") && chat_identifier(f.name) {
+                let name = f.name[0u64..f.name.len() - 5].clone()
+                std.sys.Stdio.write_out("  $name\n")?
+            }
+        }
+        let pick = roam_ask("\nProfile name, + to pair, * for Blood Agent, or Enter to close > ")?
+        if pick == "*" { return roam_agent([])? }
+        if pick.is_empty() { return 0u8 }
+        if pick != "+" {
+            if chat_identifier(pick) && pick.len() <= 80 && (std.sys.Fs.exists(std.path.join(folder, "$pick.json")) ?? false) {
+                if focus_chat("roam", pick) { return 0u8 }
+                return roam_chat(pick)?
+            }
+            std.sys.Stdio.write_out("Unknown profile.\n")?
+            continue
+        }
+        let id = roam_ask("New profile name > ")?
+        if !chat_identifier(id) || id.len() > 80 { continue }
+        let session = roam_ask("Pi session ID > ")?
+        if session.is_empty() { continue }
+        let key = roam_ask("Conversation number [1] > ")?
+        let confirm = roam_ask("In Pi, choose Sign in another device and copy its device link.\nType pair to use the clipboard and save this sign-in > ")?
+        if confirm != "pair" { continue }
+        if roam_pair(id, session, if key.is_empty() { "1" } else { key.clone() }, true)? == 0 { return roam_chat(id)? }
+    }
+}
+
+priv fn roam_chat(id: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    if id.is_empty() { return roam_pick()? }
+    if !chat_identifier(id) || id.len() > 80 { fail Failed { why: "use look chat roam --load PROFILE" } }
+    let (dir, node) = roam_runtime()
+    return roam_view("roam", id, dir, node)?
+}
+
+priv fn roam_view(name: str, id: str, dir: str, node: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    let local = name == "roam-agent"
+    let script = std.path.join(dir, if local { "bridge.mjs" } else { "adapter.mjs" })
+    if !(std.sys.Fs.exists(script) ?? false) { fail Failed { why: "Pi Roam adapter missing. See tools/roam/README.md" } }
+    let cmd = std.sys.command(node)
+    cmd.env = .Some(if local { roam_agent_env() } else { roam_env() })
+    std.sys.arg(mut cmd, script)
+    std.sys.arg(mut cmd, id)
+    let tty = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    defer { let _ = try std.sys.Tty.restore(tty, before) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    let pane = chat_pane()
+    if !pane.is_empty() { let _ = try std.sys.Fs.make_dir_all(live_dir()) }
+    let native = !pane.is_empty() || std.sys.Env.var("BTERM_OMP_TSP") == .Some("1")
+    if !native { let _ = try std.sys.Stdio.write_out("\x1b[?1049h") }
+    let _ = try std.sys.Stdio.write_out("\x1b[?2004h")
+    let result = try roam_loop(mut child, tty, id, pane, native, name)
+    std.sys.IoChild.abort(move child)
+    if !pane.is_empty() { let _ = try std.sys.Fs.remove(chat_record(name, id)) }
+    report("clear", "")
+    let _ = try std.sys.Stdio.write_out("\x1b[?2004l")
+    let _ = try std.sys.Stdio.write_out(if native { "\x1b_tsp;x;{\"id\":\"roam\",\"keep\":false}\x1b\\" } else { "\x1b[?1049l" })
+    result?
+}

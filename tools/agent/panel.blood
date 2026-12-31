@@ -125,6 +125,7 @@ pub fn asked_before(root: str) -> Vec<str> needs { Machine } {
 /// The line below the text: what one wants to know before asking.
 pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     let out = t.own_foot()
+    if !t.roaming.is_empty() { out = "Roam · ${t.roaming}  $out" }
     // Once, where the `status` segment does not already hold them.
     let placed = t.set.list("statusLine", "leftSegments").contains("status") || t.set.list("statusLine", "rightSegments").contains("status")
     for x in if placed || (t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true)) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }

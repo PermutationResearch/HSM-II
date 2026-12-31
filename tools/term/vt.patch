@@ -176,6 +176,16 @@ index f11c40f0b..de778e46e 100644
  }
 
  pub fn TermSink.new() -> TermSink {
+@@ -367,6 +370,9 @@ pub fn Terminal.resize_with_pixels(mut t: Terminal, size: GridSize, pixel_size: Option<PixelSize>) {
+     }
+     term_clear_kitty_pending(mut t.sink)
+     t.pixel_size = pixel_size
++    if c != t.primary.cols {
++        for i in 0u64..t.sink.tsp.docs.len() { tsp_reflow(mut t.sink.tsp.docs[i], c) }
++    }
+     if grid_changed {
+         let none_saved: Option<SavedCursor> = .None
+         screen_reflow_resize_with_kitty(mut t.primary, r, c, t.modes, mut none_saved, mut t.sink.kitty)
 diff --git a/table_layout.blood b/table_layout.blood
 new file mode 100644
 index 000000000..318fab719
@@ -217,7 +227,7 @@ new file mode 100644
 index 000000000..293090fc9
 --- /dev/null
 +++ b/tsp.blood
-@@ -0,0 +1,1058 @@
+@@ -0,0 +1,1224 @@
 +/// Tern Surface Protocol. A document lives in a screen buffer. Overlays
 +/// leave both the underlying document and the terminal grid intact.
 +namespace vt
@@ -235,6 +245,7 @@ index 000000000..293090fc9
 +priv struct TspItem {
 +    id: str, kind: str, depth: u64, click: str = "", rows: Vec<TableRow> = [],
 +    value: str = "", top: u64 = 0u64, cap: u64 = 0u64, pinned_top: bool = false, follow: bool = true,
++    logical: Vec<TableRow> = [], starts: Vec<u64> = [], nowrap: bool = false, class_name: str = "",
 +    editor_props: Option<std.json.Value> = .None,
 +    transcript: Vec<TspEvent> = [], running_from: u64 = 0,
 +    editable: bool = false, cursor: u64 = 0u64, anchor: u64 = 0u64,
@@ -245,6 +256,7 @@ index 000000000..293090fc9
 +    id: str = "", mode: str = "flow",
 +    listen: bool = false, closed: bool = false,
 +    seq: u64 = 0u64, focus: str = "",
++    sheets: Vec<(str, str)> = [],
 +    first: Option<u64> = .None,
 +    drag: Option<(str, u64)> = .None,
 +    rows: Vec<TableRow> = [],
@@ -430,7 +442,7 @@ index 000000000..293090fc9
 +                let start = tsp_row_start(doc.items[i], r)
 +                let text = doc.items[i].rows[r].cells[0u64].text
 +                let cursor = doc.items[i].cursor
-+                if cursor >= start && tsp_byte_offset(text, cursor - start) is .Some(end) {
++                if r == tsp_cursor_row(item) && cursor >= start && tsp_byte_offset(text, cursor - start) is .Some(end) {
 +                    let col = std.num.min(snap.size.cols - 1u64, std.text.str_width(text[0u64..end]))
 +                    caret = .Visible { row: y, col, shape: .Bar, blink: false }
 +                }
@@ -580,7 +592,11 @@ index 000000000..293090fc9
 +    let kind = tsp_field(node, "k")
 +    if id.is_empty() || items.len() >= 96u64 || depth > 6u64 { return false }
 +    for item in items { if item.id == id { return false } }
-+    let item = TspItem { id, kind: kind.clone(), depth }
++    let item = TspItem { id, kind: kind.clone(), depth, class_name: tsp_field(node, "class") }
++    if (try node.get("p")) is .Ok(p) {
++        if !tsp_field(p, "class").is_empty() { item.class_name = tsp_field(p, "class") }
++        if (try p.get("nowrap")) is .Ok(flag) { item.nowrap = flag.as_bool() ?? return false }
++    }
 +    if (try node.get("p")) is .Ok(props) && (try props.get("actions")) is .Ok(actions) {
 +        item.click = tsp_field(actions, "click")
 +    }
@@ -655,12 +671,18 @@ index 000000000..293090fc9
 +
 +/// Offsets in edit events include the newlines above the visible row.
 +priv fn tsp_row_start(item: TspItem, row: u64) -> u64 {
++    if row < item.starts.len() { return item.starts[row] }
 +    let pos = 0u64
 +    for i in 0u64..row { pos += tsp_units(item.rows[i].cells[0u64].text) + 1u64 }
 +    pos
 +}
 +
 +priv fn tsp_cursor_row(item: TspItem) -> u64 {
++    if !item.starts.is_empty() {
++        let i = item.starts.len() - 1u64
++        while i > 0u64 && item.starts[i] > item.cursor { i -= 1u64 }
++        return i
++    }
 +    let pos = 0u64
 +    for i in 0u64..item.rows.len() {
 +        pos += tsp_units(item.rows[i].cells[0u64].text)
@@ -739,6 +761,7 @@ index 000000000..293090fc9
 +        item.value = value.clone()
 +        item.cursor = tsp_units(value)
 +    }
++    if (try props.get("nowrap")) is .Ok(flag) { item.nowrap = flag.as_bool() ?? return false }
 +    if (try props.get("cursor")) is .Ok(c) { item.cursor = c.as_u64() ?? return false }
 +    item.anchor = item.cursor
 +    if (try props.get("anchor")) is .Ok(a) && !a.is_null() { item.anchor = a.as_u64() ?? return false }
@@ -1059,13 +1082,133 @@ index 000000000..293090fc9
 +    true
 +}
 +
-+priv fn tsp_live_frame(doc: std.json.Value, mut flow: TspFlow) -> bool {
++/// A visual row is never an edit. Reflow from the program's original cells,
++/// with offsets into the original UTF-16 string, on frame or width changes.
++priv fn tsp_unwrap(mut item: TspItem) {
++    if !item.logical.is_empty() {
++        item.rows = item.logical.clone()
++        item.logical.clear()
++        item.starts.clear()
++    }
++}
++
++priv fn tsp_wrap(mut item: TspItem, width: u64, sheets: [(str, str)]) {
++    if item.kind != "editor" && item.kind != "text" { return }
++    let wrap = !item.nowrap
++    let emphasis = ""
++    let align = ""
++    for sheet in sheets {
++        for rule in std.text.split(sheet.1, "}") {
++            let split = std.text.find(rule, "{") ?? continue
++            let selector = std.text.trim(rule[0..split])
++            if selector != item.kind && selector != "#${item.id}" && (item.class_name.is_empty() || selector != ".${item.class_name}") { continue }
++            for declaration in std.text.split(rule[split + 1..rule.len()].clone(), ";") {
++                let colon = std.text.find(declaration, ":") ?? continue
++                let name = std.text.trim(declaration[0..colon])
++                let value = std.text.trim(declaration[colon+1..declaration.len()])
++                if name == "white-space" { wrap = value != "nowrap" && value != "pre" }
++                if name == "text-align" { align = value.clone() }
++                if name == "font-weight" && (value == "bold" || value == "700") { emphasis.push(" strong") }
++                if name == "font-style" && value == "italic" { emphasis.push(" em") }
++                if name == "color" {
++                    if value == "red" { emphasis.push(" error") }
++                    if value == "green" { emphasis.push(" success") }
++                    if value == "blue" { emphasis.push(" accent") }
++                }
++            }
++        }
++    }
++    let style = tsp_span_style(emphasis)
++    let rows: Vec<TableRow> = []
++    let pos = 0u64
++    for source in item.rows {
++        let row = TableRow {}
++        let col = 0u64
++        item.starts.push(pos)
++        for cell in source.cells {
++            let st = cell.style
++            st.attrs = st.attrs | style.attrs
++            if !style.fg.is_default() { st.fg = style.fg }
++            let from = 0u64
++            let at = 0u64
++            let begin = col
++            for ch: u32 in std.text.chars(cell.text) {
++                let w = ui.tokens.scalar_width(ch)
++                if wrap && w > 0u64 && col > 0u64 && col + w > width {
++                    if at > from { row.cells.push(TableCell { col: begin, text: cell.text[from..at].clone(), style: st, ink: cell.ink }) }
++                    rows.push(move row)
++                    row = TableRow {}
++                    item.starts.push(pos)
++                    from = at
++                    col = 0u64
++                    begin = 0u64
++                }
++                col += w
++                pos += if ch > 65535u32 { 2u64 } else { 1u64 }
++                at += if ch <= 127u32 { 1u64 } else if ch <= 2047u32 { 2u64 } else if ch <= 65535u32 { 3u64 } else { 4u64 }
++            }
++            row.cells.push(TableCell { col: begin, text: cell.text[from..at].clone(), style: st, ink: cell.ink })
++        }
++        rows.push(move row)
++        pos += 1u64
++    }
++    if item.kind == "text" && (align == "right" || align == "center") {
++        for n in 0u64..rows.len() {
++            let used = 0u64
++            for cell in rows[n].cells { used += std.text.str_width(cell.text) }
++            let pad = width.saturating_sub(used) / (if align == "right" { 1u64 } else { 2u64 })
++            for c in 0u64..rows[n].cells.len() { rows[n].cells[c].col += pad }
++        }
++    }
++    item.logical = item.rows.clone()
++    item.rows = move rows
++    if item.kind == "editor" {
++        let height = if item.cap == 0u64 { item.rows.len() } else { std.num.min(item.cap, item.rows.len()) }
++        item.top = std.num.min(item.top, item.rows.len() - height)
++        let anchor = item.anchor
++        let cursor = item.cursor
++        tsp_local_selection(mut item, anchor, cursor)
++    }
++}
++
++priv fn tsp_reflow(mut flow: TspFlow, width: u64) {
++    if flow.items.is_empty() { return }
++    let items = flow.items.clone()
++    for i in 0u64..items.len() { tsp_unwrap(mut items[i]) }
++    let _ = tsp_layout(mut flow, move items, width)
++}
++
++priv fn tsp_sheet(doc: std.json.Value, mut flow: TspFlow, width: u64) {
++    let name = tsp_field(doc, "name")
++    if name.is_empty() || name.len() > 64u64 { return }
++    for c in std.text.chars(name) {
++        if !(std.text.is_alphanumeric(c) || c == '_' || c == '-') { return }
++    }
++    let css = ""
++    if (try doc.get("css")) is .Ok(raw) && !raw.is_null() { css = raw.as_str() ?? return }
++    let next: Vec<(str, str)> = []
++    let replaced = false
++    let total = css.len()
++    for sheet in flow.sheets {
++        if sheet.0 == name {
++            replaced = true
++            if !css.is_empty() { next.push((name.clone(), css.clone())) }
++        } else { total += sheet.1.len(); next.push(sheet.clone()) }
++    }
++    if !replaced && !css.is_empty() { next.push((name.clone(), css.clone())) }
++    if total > 262144u64 || next.len() > 64u64 { return }
++    flow.sheets = move next
++    tsp_reflow(mut flow, width)
++}
++
++priv fn tsp_live_frame(doc: std.json.Value, mut flow: TspFlow, width: u64) -> bool {
 +    if tsp_field(doc, "sf") != flow.id { return false }
 +    let seq = doc.get("s") ?? return false
 +    if seq.as_u64() != .Some(flow.seq + 1u64) { return false }
 +    let ops = doc.get("ops") ?? return false
 +    if !ops.is_array() || ops.len() == 0u64 || ops.len() > 32u64 { return false }
 +    let items = flow.items.clone()
++    for j in 0u64..items.len() { tsp_unwrap(mut items[j]) }
 +    let focus = flow.focus.clone()
 +    for i in 0u64..ops.len() {
 +        let op = ops.at(i) ?? return false
@@ -1076,14 +1219,25 @@ index 000000000..293090fc9
 +            if !focus.is_empty() && tsp_index(items.view_of(), focus) is .None { return false }
 +        } else if !tsp_edit(op, flow.id, mut items) { return false }
 +    }
++    if tsp_index(items.view_of(), focus) is .None { focus = "" }
++    if !tsp_layout(mut flow, move items, width) { return false }
++    flow.focus = move focus
++    flow.seq += 1u64
++    true
++}
++
++priv fn tsp_layout(mut flow: TspFlow, move items: Vec<TspItem>, width: u64) -> bool {
++    let logical = 0u64
 +    let main: Vec<(u64, u64)> = []
 +    let dock: Vec<(u64, u64)> = []
 +    let layer: Vec<(u64, u64)> = []
 +    let rows: Vec<TableRow> = []
 +    let band = ""
 +    for n in 0u64..items.len() {
++        logical += if items[n].cap == 0u64 { items[n].rows.len() } else { std.num.min(items[n].cap, items[n].rows.len()) }
++        if items[n].id == flow.id || logical > 64u64 { return false }
++        tsp_wrap(mut items[n], width, flow.sheets.view_of())
 +        let height = if items[n].cap == 0u64 { items[n].rows.len() } else { std.num.min(items[n].cap, items[n].rows.len()) }
-+        if items[n].id == flow.id || main.len() + dock.len() + layer.len() + height > 64u64 { return false }
 +        if items[n].depth == 0u64 { band = items[n].id.clone() }
 +        for r in items[n].top..items[n].top + height {
 +            if band == "dock" { dock.push((n, r - items[n].top)) }
@@ -1094,14 +1248,24 @@ index 000000000..293090fc9
 +            }
 +        }
 +    }
-+    if tsp_index(items.view_of(), focus) is .None { focus = "" }
-+    flow.focus = move focus
++    // Preserve the first visible child and offset across inserts and resize.
++    if flow.first is .Some(at) && at < flow.main.len() {
++        let (old, offset) = flow.main[at]
++        let id = flow.items[old].id.clone()
++        for j in 0u64..main.len() {
++            let (idx, row) = main[j]
++            if items[idx].id == id {
++                flow.first = .Some(j)
++                if row >= offset { break }
++            }
++        }
++    }
++    if flow.closed { dock.clear(); layer.clear() }
 +    flow.main = move main
 +    flow.dock = move dock
 +    flow.layer = move layer
 +    flow.rows = move rows
 +    flow.items = move items
-+    flow.seq += 1u64
 +    true
 +}
 +
@@ -1210,7 +1374,7 @@ index 000000000..293090fc9
 +        if !sink.tsp.chunks.skipped { tsp_chunk_error(mut sink, "interrupted") }
 +        sink.tsp.chunks = TspChunks {}
 +    }
-+    if verb != 'q' && verb != 'o' && verb != 'f' && verb != 'u' && verb != 'x' { return }
++    if verb != 'q' && verb != 's' && verb != 'o' && verb != 'f' && verb != 'u' && verb != 'x' { return }
 +    let body = payload[start..payload.len()]
 +    if body.len() > 65_536u64 { tsp_drop(mut sink.tsp, "flow"); sink.tsp.chunks = TspChunks {}; return }
 +    if id.is_empty() { tsp_complete(mut s, modes, mut sink, verb, body); return }
@@ -1246,6 +1410,18 @@ index 000000000..293090fc9
 +        return
 +    }
 +    if verb == 'o' { tsp_open(doc, mut sink); return }
++    if verb == 's' {
++        let target = tsp_field(doc, "sf")
++        let active = tsp_active(sink.tsp)
++        for j in 0u64..sink.tsp.docs.len() {
++            if sink.tsp.docs[j].closed { continue }
++            if (target.is_empty() && active == .Some(j)) || target == sink.tsp.docs[j].id {
++                tsp_sheet(doc, mut sink.tsp.docs[j], s.cols)
++                return
++            }
++        }
++        return
++    }
 +    if verb != 'f' && verb != 'u' && verb != 'x' { return }
 +    let id = tsp_field(doc, if verb == 'x' { "id" } else { "sf" })
 +    for i in 0u64..sink.tsp.docs.len() {
@@ -1271,7 +1447,7 @@ index 000000000..293090fc9
 +        }
 +        if listen && sink.tsp_pending.len() >= 32u64 { return }
 +        if verb == 'u' && sink.tsp.docs[i].seq == 0u64 { return }
-+        if !tsp_live_frame(doc, mut sink.tsp.docs[i]) || !listen { return }
++        if !tsp_live_frame(doc, mut sink.tsp.docs[i], s.cols) || !listen { return }
 +        sink.tsp_pending.push(("ack", id.clone(), sink.tsp.docs[i].seq))
 +        return
 +    }

@@ -1,0 +1,91 @@
+namespace agent
+
+// A private Pi connection belongs to this open chat. The worker cannot
+// start a model, invoke a tool or grant approvals.
+pub struct RoamLink { pub run: Vec<Peer> = [] }
+
+pub fn roam_drop(move r: RoamLink) needs { Machine } {
+    let link = move r
+    link.close()
+    let RoamLink { run } = move link
+    for peer in move run { peer.end() }
+}
+
+pub fn RoamLink.close(mut r: RoamLink) needs { Machine } {
+    if (try r.run.pop()) is .Ok(peer) {
+        if (try peer.say("{\"op\":\"close\"}")) is .Ok(_) {
+            let _ = try peer.next(5_000_000_000)
+        }
+        peer.end()
+    }
+}
+
+pub fn RoamLink.call(mut r: RoamLink, op: str, text: str = "", answer: str = "") -> str needs { Machine } fails { Failed } {
+    if r.run.is_empty() { fail Failed { why: "Start Pi Roam with /roam first." } }
+    let request = "{\"op\":${std.json.encode(op)},\"text\":${std.json.encode(text)},\"answer\":${std.json.encode(answer)}}"
+    if (try r.run[0].say(request)) is .Ok(_) {
+        let wait: i64 = if op == "open" { 110_000_000_000 } else { 22_000_000_000 }
+        if (try r.run[0].next(wait)) is .Ok(.Some(reply)) {
+            if text_at(reply, "status") == "ok" { return plain(text_at(reply, "text")) }
+        }
+    }
+    r.close()
+    fail Failed { why: "Pi Roam disconnected. Use /roam to reconnect. No model call will be retried." }
+}
+
+pub fn RoamLink.open(mut r: RoamLink, chat: str, profile: str) -> str needs { Machine } fails { Failed } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail Failed { why: "Pi Roam requires a home directory." }
+    let contents = std.path.join(home, "Applications/Blood Terminal.app/Contents")
+    let node = std.path.join(contents, "MacOS/roam-node")
+    let bridge = std.path.join(contents, "Resources/roam/native.mjs")
+    if !(std.sys.Fs.exists(bridge) ?? false) || !(std.sys.Fs.exists(node) ?? false) {
+        fail Failed { why: "Install Blood Terminal with the Pi Roam runtime first." }
+    }
+    let cmd = std.sys.command(node)
+    let env: Vec<str> = ["HOME=$home", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8", "OTEL_SDK_DISABLED=true"]
+    if !profile.is_empty() {
+        for key in ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"] {
+            if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+        }
+    }
+    cmd.env = .Some(env)
+    std.sys.in_dir(mut cmd, "/")
+    std.sys.arg(mut cmd, bridge)
+    std.sys.arg(mut cmd, chat)
+    std.sys.arg(mut cmd, profile)
+    if guarded_files() {
+        let me = std.sys.Process.self_path() ?? fail Failed { why: "Missing Agent path." }
+        let base = std.path.parent(std.path.parent(me) ?? "") ?? fail Failed { why: "Missing guard." }
+        std.sys.arg(mut cmd, std.path.join(base, "policy-marker"))
+    }
+    r.run.push(peer_of("Pi Roam", cmd)?)
+    r.call("open")?
+}
+
+pub fn Talk.roam_order(mut t: Talk, mut r: RoamLink, rest: str) -> str needs { Machine } fails { Failed } {
+    let usage = "/roam on · status · history · say TEXT · join PROFILE · off"
+    if rest == "help" { return "$usage\nLocal mode records new text turns in private Pi. /model and tool approvals stay with this chat. Joining a paired profile only reads its chat unless you use /roam say." }
+    if rest == "off" {
+        r.close()
+        t.roaming = ""
+        return "Pi Roam off. This Blood chat continues."
+    }
+    if rest == "status" {
+        if r.run.is_empty() { return "Pi Roam off. $usage" }
+        let mode = if t.shop.looking { "plan mode" } else { "Blood permissions" }
+        return "${r.call("status")?} · ${engine_word(t.kept.engine)} ${t.kept.model} · $mode"
+    }
+    if rest == "history" { return r.call("history")? }
+    if rest.starts_with("say ") {
+        let message = veil_of(t.kept.root).hide(std.text.trim(rest[4..rest.len()]))
+        return r.call("say", message)?
+    }
+    let joining = rest.starts_with("join ")
+    if !rest.is_empty() && rest != "on" && !joining { fail Failed { why: usage } }
+    if t.fleeting { fail Failed { why: "Pi Roam keeps a transcript. Use a saved chat." } }
+    if !r.run.is_empty() { return "${r.call("status")?} · /roam off before changing sessions" }
+    let profile = if joining { std.text.trim(rest[5..rest.len()]) } else { "" }
+    let ready = r.open(t.name, profile)?
+    t.roaming = if joining { "paired" } else { "local" }
+    "$ready\n$usage"
+}

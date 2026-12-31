@@ -57,30 +57,39 @@ priv fn focus_chat(name: str, session: str) -> bool needs { Disk } {
 }
 
 /// Omp accepts a lowercase UUID to identify a new session before it starts.
-priv fn new_omp_id() -> str needs { std.sys.Random } fails { Failed } {
-    let bytes = std.sys.Random.bytes(16) ?? fail Failed { why: "cannot allocate an omp session ID" }
+priv fn new_chat_id() -> str needs { std.sys.Random } fails { Failed } {
+    let bytes = std.sys.Random.bytes(16) ?? fail Failed { why: "cannot allocate a session ID" }
     bytes[6] = (bytes[6] & 15u8) | 64u8
     bytes[8] = (bytes[8] & 63u8) | 128u8
     let h = std.text.to_hex(bytes)
     "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
 }
 
-/// Omp owns the TTY. Leave a record while running so another link can focus
+/// The native agent owns the TTY. Leave a record so another link can focus
 /// this pane instead of starting a second process.
-priv fn omp_chat(load: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
-    let session = if load.is_empty() { new_omp_id()? } else { load.clone() }
-    if !chat_identifier(session) { fail Failed { why: "expected an omp session ID" } }
+priv fn native_chat(name: str, load: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    let session = if load.is_empty() { new_chat_id()? } else { load.clone() }
+    if !chat_identifier(session) || (name == "roam-local" && session.len() > 80) { fail Failed { why: "expected a session ID" } }
     let pane = chat_pane()
-    let cmd = std.sys.command("omp")
-    std.sys.arg(mut cmd, if load.is_empty() { "--session-id" } else { "--resume" })
-    std.sys.arg(mut cmd, session)
-    if load.is_empty() { std.sys.Stdio.write_out("${chat_url("omp", session)}\n")? }
-    if !pane.is_empty() {
-        let text = std.json.encode(Live { name: "omp", session: session.clone(), pane: pane.clone(), state: "running" })
-        let _ = try std.sys.Fs.make_dir_all(live_dir())
-        let _ = try std.sys.Fs.write(chat_record("omp", session), std.bytes.of_str(text))
+    let local = name == "roam-local"
+    let cmd = std.sys.command(if local { std.sys.Env.var("CODE_AGENT_BIN") ?? "code-agent" } else { "omp" })
+    if local {
+        // Keep the agent's own session tree, permission dialogs and editor.
+        let dir = std.path.join(state_dir(), "roam/$session")
+        for arg in ["chat", "--approval-mode", "always-ask", "--session-dir", dir, "--session-id", session.clone()] {
+            std.sys.arg(mut cmd, arg)
+        }
+    } else {
+        std.sys.arg(mut cmd, if load.is_empty() { "--session-id" } else { "--resume" })
+        std.sys.arg(mut cmd, session)
     }
-    defer { if !pane.is_empty() { let _ = try std.sys.Fs.remove(chat_record("omp", session)) } }
+    if load.is_empty() { std.sys.Stdio.write_out("${chat_url(name, session)}\n")? }
+    if !pane.is_empty() {
+        let text = std.json.encode(Live { name: name.clone(), session: session.clone(), pane: pane.clone(), state: "running" })
+        let _ = try std.sys.Fs.make_dir_all(live_dir())
+        let _ = try std.sys.Fs.write(chat_record(name, session), std.bytes.of_str(text))
+    }
+    defer { if !pane.is_empty() { let _ = try std.sys.Fs.remove(chat_record(name, session)) } }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
     match child.wait()? { .Code { code } => code, _ => 1 }
 }

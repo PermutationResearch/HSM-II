@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Keep the source-built utilities local, including children of bbench.
+set -euo pipefail
+bin=$(cd "$(dirname "$0")/../../.cache/stencil-tools/bin" && pwd)
+name=${1:-}
+case "$name" in
+    bawk2|bbat|bbench|bcsv|bdiff|bdu|bfd|bfzf|bgrep|bhash|bjq|blood-loc|blood-sd|bmd|bsed|bsort|bsqlite|btoml|bwc|stencil) shift ;;
+    *) echo "usage: tools/stencil/run TOOL [ARGS...]" >&2; exit 64 ;;
+esac
+expected=$(awk -v key="$name" '$2==key {print $1}' "$bin/SHA256SUMS")
+actual=$(shasum -a 256 "$bin/$name")
+if [[ -z $expected || ${actual%% *} != "$expected" ]]; then
+    echo "Rebuild the tool from the pinned source. Checksum mismatch for $name." >&2
+    exit 126
+fi
+case $(uname -s) in
+    Darwin) exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)(deny mach-lookup (global-name "com.apple.mDNSResponder"))' "$bin/$name" "$@" ;;
+    Linux) exec unshare --user --map-current-user --net -- "$bin/$name" "$@" ;;
+    *) echo "No network sandbox available" >&2; exit 126 ;;
+esac

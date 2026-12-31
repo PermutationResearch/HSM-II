@@ -46,6 +46,7 @@ pub fn Talk.tell_bar(t: Talk, surface: str = "") needs { Machine, std.sys.Stdio 
     let ours = (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"
     if status == "off" || !ours && status != "on" || !std.sys.Stdio.is_tty(2) { return }
     let lines = t.bar_lines(t.branch_line())
+    if !t.roaming.is_empty() { lines.push("collab\tRoam · ${t.roaming}") }
     // Display metadata for the native model chip. Keep the actual model
     // identifier in the normal report for routing and older terminals.
     let window = 0u64

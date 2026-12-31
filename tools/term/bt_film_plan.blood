@@ -55,6 +55,10 @@ elif path.suffix == '.cast':
     plan = {'bpm':60,'takes':{'recording':take}}
 elif path.suffix == '.json':
     plan = json.loads(path.read_text())
+    if isinstance(plan,dict) and isinstance(plan.get('takes'),dict):
+        for take in plan['takes'].values():
+            if take.get('session') or take.get('source') or take.get('direct') or take.get('steps'):
+                sys.exit('use a raw take.bin for a recorded or externally sourced Tern take')
 else:
     lines = [line.strip() for line in path.read_text().splitlines() if line.strip() and not line.lstrip().startswith('#')]
     plan = {'takes':{'main':{'duration':max(len(lines),1), 'events':[{'at':i,'cmd':s} for i,s in enumerate(lines)]}}}
@@ -155,12 +159,19 @@ args = ['ffmpeg','-nostdin','-loglevel','error','-y','-filter_complex_threads','
 graph = []
 filters = ['pad=ceil(iw/2)*2:ceil(ih/2)*2','format=yuv444p']
 effects = []
+has_drawtext = None
 expr = ['1','0.5','0.5']
 for shot in edit['shots']:
     lo = frame(shot['start'])
     hi = frame(shot['start']+(shot['to']-shot['from'])/shot['rate'])
     if hi <= max(0,lo) or lo >= total: continue
     camera = shot.get('camera')
+    if isinstance(camera,list):
+        # Tern plans store timed keyframes. An untouched window is identity.
+        if any(k.get('target','window')!='window' or k.get('pitch') or k.get('yaw') or k.get('roll') for k in camera):
+            sys.exit('use the cached take for a tracked or 3D Tern camera')
+        zooms = [k.get('zoom') or 1 for k in camera]
+        camera = {'from':[zooms[0],0.5,0.5], 'to':[zooms[-1],0.5,0.5]} if zooms else None
     if camera:
         src = camera.get('from',[1,0.5,0.5])
         dst = camera.get('to',src)
@@ -179,8 +190,27 @@ for shot in edit['shots']:
         name = pathlib.Path(frames).with_name(f'title-{lo}.txt')
         name.write_text(title,encoding='utf-8')
         when = f"enable='between(n,{lo},{hi-1})'"
-        filters += [f'drawbox=t=fill:c=black:{when}',
-                    f'drawtext=textfile={name}:expansion=none:fontcolor=white:fontsize={max(12,h//14)}:x=(w-tw)/2:y=(h-th)/2:{when}']
+        if has_drawtext is None:
+            listing = subprocess.check_output(['ffmpeg','-hide_banner','-filters'], text=True)
+            has_drawtext = ' drawtext ' in listing
+        size = max(12,h//14)
+        filters.append(f'drawbox=t=fill:c=black:{when}')
+        if has_drawtext:
+            filters.append(f'drawtext=textfile={name}:expansion=none:fontcolor=white:fontsize={size}:x=(w-tw)/2:y=(h-th)/2:{when}')
+        else:
+            # Some macOS FFmpeg builds omit libharfbuzz. Render plain text
+            # once with Pango, then keep the still over the selected frames.
+            card = name.with_suffix('.png')
+            try:
+                subprocess.run(['pango-view','--no-display','--pixels','--margin=0',
+                    '--foreground=white','--background=black','--align=center',
+                    '--wrap=word-char',f'--width={max(1,w-16)}',f'--font=Sans {size}',
+                    '--output',str(card),str(name)],check=True)
+            except FileNotFoundError:
+                sys.exit('title cards require FFmpeg drawtext or pango-view')
+            label = f'card{len(filters)}'
+            filters.append(f"null[{label}bg];movie='{card}'[{label}];"
+                           f"[{label}bg][{label}]overlay=x=(W-w)/2:y=(H-h)/2:format=yuv444:{when}")
     style = shot.get('transition','cut')
     if style != 'cut' and lo >= 0:
         n = min(hi-lo,max(1,round(seconds(shot.get('duration',0.5))*fps)))

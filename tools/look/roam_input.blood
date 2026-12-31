@@ -1,0 +1,156 @@
+namespace look
+
+/// Protocol for the signed-in adapter. No credentials or executable names.
+@derive(std.Json)
+priv struct RoamAction {
+    op: str, text: str = "", to: str = "agent", whenBusy: str = "followUp",
+    request: str = "", item: u64 = 0, channel: str = "",
+}
+
+priv struct RoamDraft {
+    words: str = "", caret: u64 = 0, people: bool = false, steer: bool = false,
+    waiting: bool = false, mode: str = "", channel: str = "", receipt: u64 = 0,
+}
+
+priv fn roam_send(mut child: std.sys.IoChild, action: RoamAction) -> bool needs { All } {
+    let line = std.json.encode(action)
+    (try child.write_all(std.bytes.of_str("$line\n").view_of())) is .Ok(_)
+}
+
+priv fn roam_can_type(v: RoamView) -> bool {
+    if v.mode == "chat" { v.send && !v.pending }
+    else if v.mode == "request" { v.question }
+    else { v.mode == "list" || v.mode == "conversations" || v.mode == "attach" || (v.mode == "shell" && v.send) }
+}
+
+priv fn roam_sync(mut d: RoamDraft, v: RoamView) {
+    if d.mode != v.mode || d.channel != v.channel || v.state == "failed" {
+        d.words = ""; d.caret = 0; d.waiting = false
+        d.mode = v.mode.clone(); d.channel = v.channel.clone()
+    }
+    if v.receipt != d.receipt {
+        d.receipt = v.receipt
+        d.waiting = false
+        if v.accepted { d.words = v.draft.clone(); d.caret = d.words.len() }
+    }
+}
+
+priv fn roam_label(d: RoamDraft, v: RoamView) -> str {
+    if v.state == "failed" { return "Ctrl-Q close" }
+    if v.mode == "attach" { return "Enter uploads to Pi  ·  Esc cancel" }
+    if v.mode == "conversations" { return "Enter conversation number  ·  Esc back" }
+    if v.mode == "people" { return "Here now  ·  Esc back" }
+    if v.mode == "history" { return "History  ·  Ctrl-O older  ·  Esc back" }
+    if v.mode == "shell" { return if v.send { "Terminal  ·  Enter sends line  ·  Esc detach" } else { "Watching terminal  ·  Esc detach" } }
+    if v.mode == "list" { return "Terminals  ·  Esc back" }
+    if v.mode == "request" { return "Request  ·  Esc back" }
+    if v.pending { return "Unconfirmed  ·  Ctrl-R retry  ·  Ctrl-D discard" }
+    if !v.send { return "Read only  ·  q close" }
+    let target = if d.people { "People" } else if d.steer { "Agent / steer" } else { "Agent / follow-up" }
+    "$target  ·  Tab target  ·  F2 delivery  ·  Ctrl-Q close"
+}
+
+/// A terminal line, a message, and a decision are separate actions.
+/// A changed request or new terminal can never receive another view's draft.
+priv fn roam_key(mut d: RoamDraft, key: Press, v: RoamView, mut child: std.sys.IoChild, mut scroll: u64) -> bool needs { All } {
+    let op = ""
+    match key {
+        .Ctrl(b) => {
+            if b == 17 { return false }
+            if b == 3 {
+                if v.mode == "shell" && v.send { op = "interrupt" }
+                else if v.mode == "chat" && v.stop && v.state == "working" { op = "stop" }
+                else { d.words = ""; d.caret = 0 }
+            }
+            if !d.waiting && v.mode == "chat" && v.pending {
+                if b == 18 { op = "retry" }
+                if b == 4 { op = "discard" }
+            }
+            if d.words.is_empty() && !d.waiting && v.mode == "chat" {
+                if b == 2 { op = "conversations" }
+                if b == 6 && v.send { op = "attach" }
+                if b == 24 && v.send { op = "remove" }
+                if b == 16 { op = "people" }
+                if b == 15 { op = "history" }
+                if b == 20 { op = "terminals" }
+                if b == 7 && !v.request.is_empty() { op = "inspect" }
+                if b == 21 && v.item != 0 { op = "take" }
+                if b == 23 && v.queued != 0 { op = "withdraw" }
+            }
+            if b == 15 && v.mode == "history" { op = "history" }
+            if v.mode == "request" && !d.waiting {
+                if b == 25 && v.grant { op = "grant" }
+                if b == 14 { op = "decline" }
+            }
+        },
+        .Esc => if !d.waiting && v.mode != "chat" { op = "back" },
+        .Tab => if v.mode == "chat" && v.send && !d.waiting { d.people = !d.people },
+        .F2 => if v.mode == "chat" && !d.waiting { d.steer = !d.steer },
+        .Up => { scroll += 1 },
+        .Down => { scroll = scroll.saturating_sub(1u64) },
+        .PgUp => { scroll += 10 },
+        .PgDn => { scroll = scroll.saturating_sub(10u64) },
+        .Left => if d.caret > 0 { d.caret = before(d.words, d.caret) },
+        .Right => if d.caret < d.words.len() { d.caret = after(d.words, d.caret) },
+        .Home => { d.caret = 0 },
+        .End => { d.caret = d.words.len() },
+        .Rub => if !d.waiting && d.caret > 0 {
+            let a = before(d.words, d.caret)
+            d.words = std.text.join([d.words[0..a].clone(), d.words[d.caret..d.words.len()].clone()], "")
+            d.caret = a
+        },
+        .Text(s) => {
+            if !v.send && v.mode == "chat" && s == "q" { return false }
+            if !d.waiting && roam_can_type(v) && d.words.len() + s.len() <= 16000 {
+                d.words = std.text.join([d.words[0..d.caret].clone(), s.clone(), d.words[d.caret..d.words.len()].clone()], "")
+                d.caret += s.len()
+            }
+        },
+        .Enter => if !d.waiting && roam_can_type(v) && (!std.text.trim(d.words).is_empty() || v.mode == "shell") {
+            op = match v.mode {
+                "shell" => "type", "list" => "select", "request" => "answer",
+                "conversations" => "choose", "attach" => "upload", _ => "submit",
+            }
+        },
+        _ => {},
+    }
+    if op.is_empty() || d.waiting || v.state == "failed" { return true }
+    let action = RoamAction {
+        op: op.clone(), text: d.words.clone(), channel: v.channel.clone(),
+        request: v.request.clone(), item: if op == "withdraw" { v.queued } else { v.item },
+        to: if d.people { "people" } else { "agent" },
+        whenBusy: if d.steer { "steer" } else { "followUp" },
+    }
+    d.waiting = roam_send(mut child, action)
+    scroll = 0
+    true
+}
+
+/// A window onto the draft. TSP cursors are UTF-16 offsets.
+priv fn roam_field(d: RoamDraft) -> (str, u64) {
+    let start = d.caret
+    while start > 0 && d.caret - start < 150 { start = before(d.words, start) }
+    let end = d.caret
+    while end < d.words.len() && end - start < 230 { end = after(d.words, end) }
+    let cursor = 0u64
+    for c: u32 in std.text.chars(d.words[start..d.caret]) { cursor += if c > 65535u32 { 2u64 } else { 1u64 } }
+    (plain(d.words[start..end]), cursor)
+}
+
+/// Terminal selections arrive bracketed. Newlines and control characters
+/// inside that paste are text, never Enter, an approval or a shell command.
+priv fn roam_presses(mut buffer: str, chunk: str) -> Vec<Press> {
+    buffer.push(chunk)
+    let out: Vec<Press> = []
+    loop {
+        let start = std.text.find(buffer, "\x1b[200~") ?? buffer.len()
+        for key in presses(std.bytes.of_str(buffer[0..start]).view_of()) { out.push(key.clone()) }
+        if start == buffer.len() { buffer = ""; break }
+        buffer = buffer[start..buffer.len()].clone()
+        let end = std.text.find(buffer, "\x1b[201~") ?? break
+        let words = buffer[6u64..end].clone().replace("\r\n", "\n").replace("\r", "\n")
+        out.push(.Text(words))
+        buffer = buffer[end + 6..buffer.len()].clone()
+    }
+    out
+}

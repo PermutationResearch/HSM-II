@@ -14,6 +14,7 @@ pub struct Provider {
     /// Sign in with OAuth discovery and PKCE instead of a static API key.
     oauth: bool = false
     /// Optional public native client registered with this provider.
+    device_login: bool = false
     oauth_client: OAuthClient = OAuthClient {}
     /// The environment variable with its key.
     env: str = ""
@@ -142,6 +143,9 @@ priv fn places_for(ours: std.json.Value, off: [str]) -> Vec<Provider> needs { Ma
             if client.issuer.is_empty() || client.client_id.is_empty() {
                 fail Failed { why: "$name needs oauth.issuer and oauth.client_id, or oauth: true for dynamic registration" }
             }
+            let flow = text_at(oauth, "flow")
+            if !flow.is_empty() && flow != "device" && flow != "pkce" { fail Failed { why: "$name needs oauth.flow pkce or device" } }
+            base.device_login = flow == "device"
             base.oauth_client = client
             base.oauth = true
         }

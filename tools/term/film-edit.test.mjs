@@ -149,3 +149,38 @@ test(
     assert.throws(() => film("--fresh", "--recut"), /choose --fresh or --recut/);
   },
 );
+
+test("film imports a repeated Tern tile and rejects a truncated capture", { skip }, async t => {
+  const { zstdCompressSync } = await import("node:zlib");
+  if (!zstdCompressSync) return t.skip("fixture requires Node zstd");
+  const cwd = mkdtempSync(join(tmpdir(), "bterm-take-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const key = Buffer.alloc(16, 1);
+  const frame = at => {
+    const f = Buffer.alloc(35);
+    f.writeDoubleLE(at);
+    f.writeFloatLE(32, 8);
+    f.writeFloatLE(32, 12);
+    key.copy(f, 16);
+    return f;
+  };
+  const block = zstdCompressSync(Buffer.alloc(32 * 32 * 4, 255));
+  assert.ok(block.length < 128);
+  const index = Buffer.concat([
+    Buffer.of(2), frame(0), frame(0.5), Buffer.of(1), key,
+    Buffer.of(32, 32, 1, 0, 1), Buffer.alloc(16), Buffer.of(block.length),
+  ]);
+  const footer = Buffer.alloc(24);
+  footer.write("STNTAKE2");
+  footer.writeBigUInt64LE(BigInt(index.length), 8);
+  const file = join(cwd, "take.bin");
+  const data = Buffer.concat([block, index, footer]);
+  const film = out => execFileSync(app, ["film", file, "--out", join(cwd, out)], { cwd, timeout: 30000, stdio: "pipe" });
+  writeFileSync(file, data);
+  film("ok.mp4");
+  const probe = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=nb_frames", "-of", "json", "ok.mp4"], { cwd });
+  assert.equal(JSON.parse(probe).streams[0].nb_frames, "2");
+  writeFileSync(file, data.subarray(1));
+  assert.throws(() => film("bad.mp4"));
+  assert.equal(existsSync(join(cwd, "bad.mp4")), false);
+});

@@ -30,7 +30,7 @@ pub struct Help { current_model: str = "", planning: bool = false, pub veils: bo
 priv fn command_choices(word: str, commands: [str], limit: u64) -> Vec<str> {
     if word != "/" { return like_most(limit, [c.clone() for c in commands], word) }
     let choices: Vec<str> = []
-    for c in ["/model ", "/login ", "/settings ", "/plan ", "/goal ", "/resume ", "/git ", "/help "] {
+    for c in ["/model ", "/login ", "/roam ", "/settings ", "/plan ", "/goal ", "/resume ", "/git ", "/help "] {
         if choices.len() < limit && one_of(commands, c) { choices.push(c.clone()) }
     }
     choices
@@ -39,6 +39,7 @@ priv fn command_choices(word: str, commands: [str], limit: u64) -> Vec<str> {
 /// Shorten the most common commands and use the full help for others.
 priv fn menu_summary(name: str) -> str {
     match name {
+        "/roam" => "Connect this chat to Pi Roam",
         "/model" => "Switch the model for this chat",
         "/modelpreset" => "Save or switch a set of models",
         "/settings" => "Open settings",

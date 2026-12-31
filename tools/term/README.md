@@ -4,6 +4,16 @@ Blood Terminal puts the Company OS cockpit beside its panes. It builds on
 `bterm`, the terminal that comes with Blood (MIT), with the changes in
 `desk.patch` and the panel of [`tools/desk`](../desk/README.md).
 
+## Open Pi Roam
+
+To stay in Blood Agent, open **New Agent Chat** or run `blood-agent chat`, then enter `/roam`. Use `/roam status`, `/roam history` or `/roam off` in the same editor. See [local and paired chat behavior](../roam/README.md).
+
+### Separate Pi pane
+
+Choose **Cmd+Shift+P → Pi Roam with Blood Agent…** to create or resume a local Pi conversation. Type `blood-agent roam` for the same picker in the managed macOS installation. With an empty composer, Ctrl-L changes models between turns. See [model options and privacy](../roam/README.md).
+
+The macOS build with `tools/term/build.sh --roam` includes the [Pi Roam client](../roam/README.md). Open the command palette with Cmd+Shift+P and choose **Pi Roam…**. Type `+` to pair a new profile or enter an existing profile name. Ctrl-Q detaches the pane.
+
 ## Open the Blood port of omp
 
 Run `code-agent chat` with the matching [Agent](../agent/README.md) build
@@ -292,6 +302,11 @@ or macOS to check the workflow entirely with local fixtures.
   installs hooks for zsh, bash, fish and interactive PowerShell (`pwsh`) on
   Linux and macOS. The PowerShell pre-execution mark uses PSReadLine.
 - `widgets = "dir branch clock load usage"` puts those lines under the side list.
+  The usage widget reads local values every ten seconds while enabled.
+  For example, put `used=8`, `limit=12` and `unit=req` on separate lines in
+  `~/.local/state/blood-terminal/usage-openai.txt` (or in `HSM_TERM_DIR`).
+  Without a file it reads `USAGE_OPENAI_USED` and `USAGE_OPENAI_LIMIT`.
+  Run `code-agent usage` manually for a live check that can contact a provider.
 - `keep_lines` sets how much scrollback Keep saves per pane for recovery after
   a crash or restart. It defaults to 3,000 lines and accepts up to 100,000.
   Set it to 0 to stop saving scrollback and remove existing copies. Alternate
@@ -386,8 +401,10 @@ or macOS to check the workflow entirely with local fixtures.
   `{"t":"Passed","s":"strong success"}`. The terminal maps emphasis,
   strikeout, dimming and status colors to its active palette.
 - Each document holds up to 96 nodes and 64 visible rows. Frames are limited
-  to 32 operations. Layout uses grid cells. CSS, soft wrapping in editors
-  and persistent document scroll anchors are unsupported.
+  to 32 operations. Layout uses grid cells. Text and editors wrap on resize.
+  Scroll position follows the first visible child across updates when it
+  survives. Stylesheets support simple node, class and ID selectors with
+  text properties. General CSS layout is outside this renderer.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
@@ -723,7 +740,9 @@ a choice, `ui.slider` for a range, and `ui.focus`, `ui.bind(key, "keydown")`, `u
 In `[ui.main]`, set `styles = ["style.css"]` for text styling. A key
 (`#button1`), class (`.accent`) or tag can set six-digit hex foreground and
 background colors, bold, italic and underline. The first matching key, class
-or tag supplies terminal attributes. Native window mounts and CSS layout are unavailable.
+or tag supplies terminal attributes. Restricted UI entries opened in a pane mount a native TSP screen.
+Text rows and buttons use the pane event channel. Input and canvas
+entries retain the PTY renderer. Full CSS layout is unavailable.
 A bundle that declares
 `capabilities = ["session"]` can use `ui.cap("session", "panes")` to read
 the local pane list only after the user grants that capability.
@@ -777,15 +796,14 @@ while no window can be seen.
 
 ## The agent's bar, and updates
 
-Run `bterm ctl omp install` to opt into automatic updates of the stable
+Run `bterm ctl omp install` to download the current stable
 `omp` command. The installer downloads the binary for this Mac or Linux
 machine from the oh-my-pi GitHub release and compares its SHA-256 digest
 with that release's manifest before replacing the command. A failed
 download or checksum leaves the installed command in place.
 
 New integrated Bash, zsh and fish shells prefer the managed command.
-Blood Terminal checks for updates at startup and every six hours while
-running. Use `bterm ctl omp check` to check now, `bterm ctl omp status`
+Managed omp only updates on request. Use `bterm ctl omp check` to check and install now, `bterm ctl omp status`
 to print the installed tag, or `bterm ctl omp stop` to stop updating and
 return new shells to the previous PATH. Other installations are untouched.
 
@@ -796,7 +814,9 @@ first. Send types Enter into the pane. `bterm ctl bar` says what it shows.
 
 Updates are off until you name your own checkout: `bterm ctl update from FOLDER`.
 `bterm ctl update` lists upstream commits. `update notes` summarizes the first 20. After a typed yes at a terminal, `update apply` fast-forwards the checkout,
-builds and installs the terminal and installs `tools/agent` as `code-agent`.
+builds and installs the terminal. It preserves the existing Pi Roam
+runtime and skips Agent replacement on managed Macs. Unmanaged installs
+also build `tools/agent` as `code-agent`.
 If installation fails, it attempts to rebuild and reinstall the previous Git
 revision and still reports failure. `update back` does the same rebuild on
 request. Neither operation rewinds the checkout.
@@ -904,7 +924,12 @@ a take before the first visible frame. Cuts share a terminal session.
 
 For recorded terminal output, run `bterm film demo.cast --plan replay.json`.
 Keep recordings in asciicast v2 format contribute output events only. A
-recorded input event never becomes a command. Native Tern sessions and cache files use a different format and cannot be imported.
+recorded input event never becomes a command. For cached Tern frames use
+`bterm film path/to/take.bin --out clip.mp4`. This reads fixed-size
+STNTAKE2 pixel tiles with Python 3.14 or later. It never replays input.
+Use `--fps` for a single frame. Named sessions, changing frame sizes
+and tracked or 3D camera paths are unsupported. Title cards use FFmpeg
+drawtext or, when absent, the local pango-view command.
 
 Use `bterm film cuts.json --cache ./frames --out demo.mp4` to save raw PNG
 frames in a private directory (mode 700). The same setup and commands can

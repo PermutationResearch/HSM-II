@@ -27,6 +27,10 @@ keep code-index
 for pair in code-index:code-index flywheel:flywheel checkout:checkout agent:code-agent desk:desk microvm:microvm e2b:e2b issues:issues durable-js:durable-js abhost:abhost-client; do
   dir=${pair%%:*}
   [ -d "$here/$dir" ] || continue
+  if [[ $dir == agent && $bin == "$HOME/.local/bin" && -d "$HOME/.local/share/omp-blood-privacy" ]]; then
+    echo "Keeping the managed code-agent launcher and its network policy"
+    continue
+  fi
   if [ -x "$here/$dir/build.sh" ]; then
     (cd "$here/$dir" && ./build.sh)
   else

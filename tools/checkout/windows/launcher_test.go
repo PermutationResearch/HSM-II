@@ -65,6 +65,8 @@ esac`)
 	}{
 		{"drive source", []string{"new", `C:\`, "--copy"}, []string{"new", "/mnt/c/", "--copy"}},
 		{"mapped root", []string{"--state", `D:\app data`, "mount", "c", `O:\`}, []string{"--state", "/mnt/d/app data", "mount", "c", `O:\`}},
+		{"mount state path", []string{"mount", "--state", `C:\`, "c", `O:\`}, []string{"mount", "--state", "/mnt/c/", "c", `O:\`}},
+		{"tune project", []string{"tune", `--project=D:\app data`}, []string{"tune", "--project", "/mnt/d/app data"}},
 		{"unmap root", []string{"unmount", `O:\`}, []string{"unmount", `O:\`}},
 		{"take", []string{"new", ".", "--take", `\\host\share\input:dir/file`, "--take", "HEAD~1:dir/demo"}, []string{"new", ".", "--take", "/mnt/share/input:dir/file", "--take", "HEAD~1:dir/demo"}},
 		{"take drive", []string{"new", ".", `--take=D:\app data:dir/file`}, []string{"new", ".", "--take", "/mnt/d/app data:dir/file"}},

@@ -773,6 +773,11 @@ Get-ChildItem O:\
 .\checkout.exe unmount O:
 ```
 
+For an optional Windows integration test, set `CHECKOUT_BIN` to the
+absolute launcher path and `CHECKOUT_TEST_DRIVE` to an unused drive letter
+such as `O:`. Run `node --test tools/checkout/windows/drive.test.mjs` to
+copy a temporary fixture, map it, read through Windows and unmap it.
+
 A drive letter defaults to SMB. The Windows client receives the mapping
 through [New-SmbMapping](https://learn.microsoft.com/en-us/powershell/module/smbshare/new-smbmapping).
 The password travels over stdin. Checkout removes it from the server's

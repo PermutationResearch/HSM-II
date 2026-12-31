@@ -432,9 +432,11 @@ priv enum Command {
         @cli.Command(short: "o", help: "Write a WAV file instead of playing it")
         out: str = "",
     },
-    /// Signs in through the vendor's own program: claude, codex, omp, vertex, bedrock
+    /// Sign in with a configured OAuth provider or a vendor client
     Login {
-        @cli.Command(positional: true, help: "Where; without it, who is signed in")
+        @cli.Command(help: "Explicitly ask installed vendor clients for account status (may contact their services)")
+        status: bool = false,
+        @cli.Command(positional: true, help: "Provider name. Without it, list local choices or open the picker")
         name: str = "",
     },
     /// Signs out again
@@ -1118,7 +1120,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Predict { text, dir } => predict(std.sys.Fs.resolve(dir)?, text)?,
         .TinyModels { what, model, json } => tiny_models(what, model, json)?,
         .Say { text, file, voice, speed, out } => say_aloud(text, file, voice, speed, out)?,
-        .Login { name } => vendor_sign("login", name)?,
+        .Login { name, status } => vendor_sign(if status { "status" } else { "login" }, name)?,
         .Logout { name } => vendor_sign("logout", name)?,
         .Voice { what, name } => voice_setup(what, name)?,
         .MemoryWork { what, name, more } => memory_work(what, name, more, me)?,

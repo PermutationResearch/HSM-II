@@ -126,6 +126,7 @@ pub fn Way.nowhere(w: Way) -> bool { w.name.is_empty() && w.first.is_empty() && 
 
 /// A chat that is going on.
 pub struct Talk {
+    roaming: str = ""
     needs_login: bool = false
     /// Whether answers are read aloud, when the person said so in this chat.
     said_on: Option<bool> = .None
@@ -299,6 +300,8 @@ pub fn Talk.keep(t: Talk) needs { Machine } fails { std.sys.IoError } { std.sys.
 
 priv fn omp_returns_to_editor(text: str) -> bool {
     let command = std.text.trim(text)
+    if command == "/roam" || command.starts_with("/roam ") { return true }
+    if command.starts_with("/model ") && command != "/model roles" { return true }
     command == "/model" || command == "/model pick" || command == "/login"
 }
 
@@ -376,6 +379,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     for c in ext_named(t.mind.desk, "commands") { commands.push("/${text_at(c, "name")} ") }
     if t.set.on_or("skills", "enableSkillCommands", true) { for x in t.skills { commands.push("/${x.name} ") } }
     for x in knows_of(t.kept.root).sayings() { commands.push("/${x.name} ") }
+    let roam = RoamLink {}
+    defer roam_drop(move roam)
     let line = Line.with(past)
     defer { line.close_dock() }
     let native = v.screen && !full.on && !t.set.yes("startup", "quiet") && native_omp()
@@ -419,6 +424,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if !unfolded { line.full.thoughts = false }
         t.ext_settle(mut v)?
         let text: str = ""
+        let from_editor = false
         if answered && !shape.shape.is_empty() {
             answered = false
             let (again, code) = shape.judge(v.last)?
@@ -448,6 +454,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             if !line.secrets_named.is_empty() { secrets_named_now(line.secrets_named)?; line.secrets_named = [] }
             match got {
                 .Text { text: said } => {
+                    from_editor = true
                     text = said.clone()
                     // A loop an extension began without a question repeats the next one typed.
                     if t.rounds > 0 && t.every == 0 && t.again_ask.is_empty() && !said.starts_with("/") && !std.text.trim(said).is_empty() { t.again_ask = said.clone() }
@@ -509,6 +516,34 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         v.full = line.full.clone()
         if !unfolded { v.full.thoughts = v.thoughts }
         v.seen = 0
+        // Only direct input may connect or speak as a person. Neither
+        // extension output nor a scheduled task can turn on sharing.
+        if from_editor && (words == "/roam" || words.starts_with("/roam ")) {
+            let rest = std.text.trim(words[5..words.len()])
+            Halt.rearm()
+            if roam.run.is_empty() && (rest.is_empty() || rest == "on" || rest.starts_with("join ")) {
+                if native && line.dock_seq > 0 {
+                    line.show_dock(OmpDock { text: "", cursor: 0, ghost: "", chat: true, busy: true, choices: [], selected: 0, hints: [] })?
+                } else if v.screen { v.say("Connecting to Pi Roam…\n")? }
+            }
+            let result = try t.roam_order(mut roam, rest)
+            if roam.run.is_empty() { t.roaming = "" }
+            let report = match result { .Ok(value) => value.clone(), .Err(e) => "Pi Roam · ${plain(e.why)}" }
+            if native && line.dock_seq > 0 {
+                let label = if rest.starts_with("say ") { "/roam say" } else { plain(words) }
+                line.events.push(OmpEventBlock { kind: "user", text: label, state: "done" })
+                line.events.push(OmpEventBlock { kind: "status", text: report.clone(), state: "done" })
+                line.home = true
+                line.conversation = true
+                surface = "active"
+            } else {
+                line.home = false
+                v.say("$report\n")?
+            }
+            if v.screen { t.tell_bar(surface); foot = t.foot() }
+            continue
+        }
+        let roam_text = if from_editor && t.roaming == "local" && !words.starts_with("/") { text.clone() } else { "" }
         text = t.ext_input(text, v)? ?? continue
         words = std.text.trim(text)
         if words.is_empty() { continue }
@@ -543,6 +578,15 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 t.tell_bar("streaming")
             }
             t.turn(text, mut v)?
+            if !roam_text.is_empty() && !t.broke && !v.last.is_empty() && !Halt.asked() {
+                let veil = veil_of(t.kept.root)
+                if (try roam.call("turn", veil.hide(roam_text), veil.hide(v.last))) is .Err(e) {
+                    t.roaming = ""
+                    if v.dock_seq > 0 {
+                        v.events.push(OmpEventBlock { kind: "error", text: plain(e.why), state: "error" })
+                    } else { v.say("\n${plain(e.why)}\n")? }
+                }
+            }
             t.follow(mut v)?
             if v.dock_seq > 0 {
                 if t.broke && !v.trouble.is_empty() && (v.events.is_empty() || v.events[v.events.len() - 1].kind != "error") {
@@ -770,8 +814,6 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     // Attached files and notes of extensions have their say in the prompt too.
     prompt = veil.hide(prompt)
     if v.screen && at == 1 { prompt.push(picture_invitations(t.set)) }
-    let (began, paid_before) = (std.sys.Clock.wall().ns, t.paid())
-    let asked_of = t.mind.model.clone()
     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
     t.messages[0] = system
@@ -783,7 +825,6 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         t.goal_changed(v)?
         v.say("${DIM}goal paused; /goal resume goes on with it$OFF\n")?
     }
-    start_otel(t.kept.root, asked_of, t.paid() - paid_before, t.broke, began)
     if ext_hears(t.mind.desk, "agent_end") {
         let all: Vec<str> = [std.json.encode(m) for m in t.messages[1..t.messages.len()]]
         let _ = ext_emit(t.mind.desk, "agent_end", "{\"messages\":[${std.text.join(all, ",")}]}")?

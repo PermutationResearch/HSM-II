@@ -1,6 +1,5 @@
 /// Provider-specific usage adapters for the widget bar. Each adapter reads a
-/// local quota file or a documented environment value. Live vendor APIs are
-/// used only when the matching key is already in the environment.
+/// local quota file or a documented environment value. No account probes.
 namespace bterm
 
 priv struct BtQuota { provider: str, used: str, limit: str, unit: str }

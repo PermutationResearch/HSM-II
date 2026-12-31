@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build Blood Terminal for Linux or macOS, including the Company OS panel.
-# Usage: tools/term/build.sh [--test] [--install] | --prepare
+# Usage: tools/term/build.sh [--test] [--roam] [--install] | --prepare
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -14,24 +14,50 @@ blood=$(command -v blood || echo "$HOME/.blood/bin/blood")
 app="$work/Blood Terminal.app"
 prepare=no
 run_tests=no
+roam=no
 install=no
 for a in "$@"; do
   case $a in
     --prepare) prepare=yes ;;
     --test) run_tests=yes ;;
     --install) install=yes ;;
-    *) echo "usage: build.sh [--test] [--install] | --prepare" >&2; exit 2 ;;
+    --roam) roam=yes ;;
+    *) echo "usage: build.sh [--test] [--roam] [--install] | --prepare" >&2; exit 2 ;;
   esac
 done
+
+if [[ $install == yes && $(uname -s) == Darwin ]]; then
+  existing="$HOME/Applications/Blood Terminal.app/Contents/MacOS/roam-node"
+  if [[ -x $existing ]]; then
+    roam=yes
+    export BLOOD_ROAM_NODE="${BLOOD_ROAM_NODE:-$existing}"
+  fi
+fi
 
 if [ "$prepare" = yes ] && [ "$#" -ne 1 ]; then
   echo "--prepare only assembles the pinned workspace" >&2
   exit 2
 fi
 
+if [ "$roam" = yes ] && [ "$(uname -s)" != Darwin ]; then
+  echo "--roam bundles the macOS client. For standalone Look see tools/roam/README.md." >&2
+  exit 2
+fi
+
 if ! git -C "$source_repo" cat-file -e "$commit:apps/bterm" 2>/dev/null; then
   echo "Blood's source at $commit is not in $source_repo. Clone github.com/anomalyco/blood there, or set BLOOD_SRC." >&2
   exit 1
+fi
+
+# An offline build must use the same tagged repository for the app sources
+# and .Blood packages. Let Blood verify and record its own provenance.
+if [ "${BLOOD_OFFLINE:-0}" = 1 ] && [ -z "${BLOOD_PKG_OFFICIAL_REPO:-}" ]; then
+  if [ "$(git -C "$source_repo" rev-parse --verify 'refs/tags/v0.0.23^{commit}' 2>/dev/null || true)" != "$commit" ]; then
+    echo "Offline build needs BLOOD_SRC pointing to a local repository with v0.0.23 at $commit." >&2
+    exit 1
+  fi
+  BLOOD_PKG_OFFICIAL_REPO="file://$(cd "$source_repo" && pwd -P)"
+  export BLOOD_PKG_OFFICIAL_REPO
 fi
 
 # The sources are made anew each time; what Blood has compiled before stays.
@@ -121,18 +147,35 @@ cp "$work/keep/keep" "$app/Contents/MacOS/keep"
 cp "$work/look/look" "$app/Contents/MacOS/look"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 cp "$work/term/LICENSE" "$app/Contents/Resources/LICENSE"
+if [ "$roam" = yes ]; then
+  bash "$here/../roam/bundle-app.sh" "$app"
+fi
 codesign --force --sign - --identifier dev.hsm.keep "$app/Contents/MacOS/keep"
 codesign --force --sign - --identifier dev.hsm.look "$app/Contents/MacOS/look"
 codesign --force --sign - --identifier dev.hsm.blood-terminal "$app"
+codesign --verify --deep --strict "$app"
 echo "Built $app"
 
 if [ "$install" = yes ]; then
   mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/Blood Terminal.app"
-  cp -R "$app" "$HOME/Applications/"
+  target="$HOME/Applications/Blood Terminal.app"
+  backups="$HOME/Library/Application Support/Blood Terminal/Backups"
+  mkdir -p "$backups"
+  slot=$(mktemp -d "$backups/update.XXXXXXXX")
+  ditto "$app" "$slot/Blood Terminal.app"
+  codesign --verify --deep --strict "$slot/Blood Terminal.app"
+  if [[ -e $target ]]; then mv "$target" "$slot/Blood Terminal.previous"; fi
+  if ! mv "$slot/Blood Terminal.app" "$target"; then
+    if [[ -d "$slot/Blood Terminal.previous" ]]; then mv "$slot/Blood Terminal.previous" "$target"; fi
+    exit 1
+  fi
   # macOS checks a new program before its first run, at times for more than ten
   # seconds. Better now than when the window asks keep what still runs.
   "$HOME/Applications/Blood Terminal.app/Contents/MacOS/keep" list >/dev/null
   "$HOME/Applications/Blood Terminal.app/Contents/MacOS/bterm" --help >/dev/null
+  if [[ "$roam" = yes && -f "$HOME/.local/bin/blood-agent" ]] &&
+     grep -qF '/omp-blood-privacy/launch blood-agent' "$HOME/.local/bin/blood-agent"; then
+    bash "$here/../roam/install-command.sh" "$slot"
+  fi
   echo "Installed in $HOME/Applications"
 fi

@@ -235,3 +235,41 @@ test "TSP replaces a live tool tail and retains completed output across draft ed
     t.feed_str("\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}\x1b\\")
     assert t.sink.tsp_editor_events("omp.editor", "input").is_empty()
 }
+
+test "TSP wraps styled cells across resize and anchors a scrolled child on insertion" {
+    let t = vt.Terminal.new(2u64, 6u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\"}\x1b\\")
+    t.feed_str("\x1b_tsp;s;{\"sf\":\"report\",\"name\":\"theme\",\"css\":\".notice { font-style: italic; color: green }\"}\x1b\\")
+    let first = r#"{"id":"tag","k":"text","p":{"class":"notice","spans":["abc",{"t":"defghi","s":"strong"}],"actions":{"click":"open"}}}"#
+    let last = r#"{"id":"last","k":"text","p":{"text":"last"}}"#
+    t.feed_str(bt_tsp_frame("{\"id\":\"main\",\"k\":\"col\",\"c\":[$first,$last]}"))
+    let bottom = bt_surface(t)
+    assert bottom.rows[0u64].runs[0u64].text == "ghi"
+    assert bottom.rows[0u64].runs[0u64].style.attrs == (vt.ATTR_BOLD | vt.ATTR_ITALIC)
+    assert t.sink.tsp_hit(bottom, 0u64, 2u64) == .Some(("tag", "open"))
+    assert t.sink.tsp_scroll(bottom, 0u64, 1i64)
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":2,\"ops\":[[\"add\",\"prev\",\"main\",\"tag\",{\"id\":\"prev\",\"k\":\"text\",\"p\":{\"text\":\"prev\"}}]]}\x1b\\")
+    assert bt_surface(t).rows[0u64].runs[0u64].text == "abc"
+    t.resize(2u64, 12u64)
+    t.feed_str("\x1b_tsp;s;{\"sf\":\"report\",\"name\":\"theme\",\"css\":null}\x1b\\")
+    let wide = bt_surface(t)
+    assert wide.rows[0u64].runs[1u64].text == "defghi"
+    assert wide.rows[0u64].runs[1u64].style.attrs == vt.ATTR_BOLD
+}
+
+test "TSP editor soft wraps preserve original UTF-16 offsets" {
+    let t = vt.Terminal.new(4u64, 4u64)
+    t.sink.tsp_listen(true)
+    t.feed_str("\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"features\":[\"edit\"]}\x1b\\")
+    t.feed_str("\x1b_tsp;o;{\"id\":\"report\"}\x1b\\")
+    let field = r#"{"id":"note","k":"editor","p":{"text":"ab😀xy","cursor":5}}"#
+    t.feed_str("\x1b_tsp;f;{\"sf\":\"report\",\"s\":1,\"ops\":[[\"add\",\"main\",\"report\",null,$field],[\"focus\",\"note\"]]}\x1b\\")
+    let snap = bt_surface(t)
+    assert snap.rows[1u64].runs[0u64].text == "xy"
+    assert snap.cursor is .Visible { row, col, .. } && row == 1u64 && col == 1u64
+    let shift = vt.KeyMods { shift: true, ..vt.KeyMods.none() }
+    assert t.sink.tsp_select(vt.KeyEvent { key: .Right, mods: shift })
+    assert t.sink.tsp_selected() == .Some("y")
+    assert t.sink.tsp_insert("!") is .Some(body) && body.contains("\"from\":5,\"to\":6")
+}

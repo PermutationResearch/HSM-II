@@ -1,0 +1,59 @@
+/// The local provider has its own entry point. A paired device never receives
+/// Agent settings and a chat link can name only an existing profile.
+namespace look
+
+priv fn roam_agent_env() -> Vec<str> needs { std.sys.Env } {
+    let env = roam_env()
+    for name in ["AGENT_CONFIG", "AGENT_STATE", "AGENT_API_KEY", "AGENT_KEYCHAIN", "CODEX_HOME",
+                 "OMP_BLOOD_RUN", "OMP_BIN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) { env.push("$name=$value") }
+    }
+    env
+}
+
+priv fn roam_config(id: str, args: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    let (dir, node) = roam_runtime()
+    let cmd = std.sys.command(node)
+    cmd.env = .Some(roam_env())
+    std.sys.arg(mut cmd, std.path.join(dir, "configure.mjs"))
+    std.sys.arg(mut cmd, id)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.wait()? { .Code { code } => code, _ => 1 }
+}
+
+priv fn roam_saved(id: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    if !chat_identifier(id) || id.len() > 80 { fail Failed { why: "expected a saved Blood Roam name" } }
+    let (dir, node) = roam_runtime()
+    loop {
+        let code = roam_view("roam-agent", id, dir, node)?
+        if code != 75 { return code }
+        let changed = roam_config(id, ["--edit"])?
+        if changed != 0 { return changed }
+    }
+}
+
+priv fn roam_agent(args: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    let id = "main"
+    let first = 0u64
+    if args.len() == 0 {
+        std.sys.Stdio.write_out("\nPi Roam with Blood Agent\n\n")?
+        let code = roam_config(id, ["--list"])?
+        if code != 0 { return code }
+        let pick = roam_ask("\nConversation name [main] or / to close > ")?
+        if pick == "/" { return 0u8 }
+        if !pick.is_empty() { id = pick.clone() }
+    } else if !args[0].starts_with("-") { id = args[0].clone(); first = 1u64 }
+    if !chat_identifier(id) || id.len() > 80 { fail Failed { why: "use a short name with letters, digits, dots, dashes or underscores" } }
+    if first < args.len() && (args[first] == "--list" || args[first] == "--help" || args[first] == "-h") {
+        return roam_config(id, args[first..args.len()])?
+    }
+    if focus_chat("roam-agent", id) {
+        if args.len() > first { std.sys.Stdio.write_out("Already open. Press Ctrl-L in the existing pane to change models.\n")? }
+        return 0u8
+    }
+    let saved = roam_config(id, args[first..args.len()])?
+    if saved != 0 { return saved }
+    for a in args { if a == "--save" { return 0u8 } }
+    roam_saved(id)?
+}

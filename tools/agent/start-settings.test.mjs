@@ -81,7 +81,7 @@ test("auth.encrypt seals the file store under a key of the keyring", async (t) =
   assert.match(store()[0], /very-secret/);
 });
 
-test("telemetry sends a span, metrics and a log without the words, only where OTEL_ says", async (t) => {
+test("the private build never exports telemetry, even with an endpoint and a legacy opt-in", async (t) => {
   const got = [];
   const server = createServer((req, res) => {
     let body = "";
@@ -109,21 +109,14 @@ test("telemetry sends a span, metrics and a log without the words, only where OT
     ]);
   assert.equal((await ask()).code, 0);
   assert.equal(got.length, 0);
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(join(l.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ telemetry: { otlpExportEnabled: true } }));
+  delete l.env.OTEL_SDK_DISABLED;
   l.env.OTEL_EXPORTER_OTLP_ENDPOINT = `http://127.0.0.1:${server.address().port}`;
   l.env.OTEL_EXPORTER_OTLP_HEADERS = "Authorization=Bearer%20t0ken";
   assert.equal((await ask()).code, 0);
-  assert.deepEqual(
-    got.map((x) => x.path),
-    ["/v1/traces", "/v1/metrics", "/v1/logs"],
-  );
-  assert.equal(got[0].auth, "Bearer t0ken");
-  const [span] = JSON.parse(got[0].body).resourceSpans[0].scopeSpans[0].spans;
-  assert.equal(span.attributes[0].value.stringValue, "m");
-  const [turns, cost] = JSON.parse(got[1].body).resourceMetrics[0].scopeMetrics[0].metrics;
-  assert.deepEqual([turns.name, cost.name], ["agent.turns", "agent.cost_usd"]);
-  const [record] = JSON.parse(got[2].body).resourceLogs[0].scopeLogs[0].logRecords;
-  assert.equal(record.traceId, span.traceId);
-  for (const one of got) assert.doesNotMatch(one.body, /private/);
+  assert.deepEqual(got, []);
 });
 
 test("vault.enabled: a note is read and written by its vault:// address", async (t) => {

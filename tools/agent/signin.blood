@@ -113,7 +113,7 @@ pub fn sign_in(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys
     if lend_sign(url, secret_get(VAULT, url))? { let _gone: Option<()> = try secret_drop(VAULT, url) }
 }
 
-pub fn sign_in_here(url: str, account: str = "", client: OAuthClient = OAuthClient {}) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+pub fn sign_in_here(url: str, account: str = "", client: OAuthClient = OAuthClient {}, device: bool = false) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
     if !url.starts_with("https://") && !on_this_mac(url) { fail Failed { why: "sign-in requires HTTPS or a loopback URL" } }
     let about: std.json.Value = .Null
     let issuer = client.issuer.clone()
@@ -135,11 +135,12 @@ pub fn sign_in_here(url: str, account: str = "", client: OAuthClient = OAuthClie
     let doors: std.json.Value = .Null
     for at in ["$base/.well-known/oauth-authorization-server$tail", "$root/.well-known/openid-configuration"] {
         doors = std.json.Value.parse(ask_web(at, "") ?? "") ?? continue
-        if !text_at(doors, "authorization_endpoint").is_empty() { break }
+        if !text_at(doors, if device { "device_authorization_endpoint" } else { "authorization_endpoint" }).is_empty() { break }
     }
     if (!client.client_id.is_empty() || !text_at(doors, "issuer").is_empty()) && text_at(doors, "issuer") != issuer {
         fail Failed { why: "OAuth metadata does not match the configured issuer" }
     }
+    if device { return device_sign_in(doors, account, client)? }
     let start = text_at(doors, "authorization_endpoint")
     let give = text_at(doors, "token_endpoint")
     for x in [start.clone(), give.clone()] { if !x.starts_with("https://") && !on_this_mac(x) { fail Failed { why: "$url does not say where to sign in" } } }
@@ -289,3 +290,45 @@ priv fn in_query(url: str, key: str) -> str {
 }
 
 priv fn nibble(b: u8) -> u8 { if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { 255u8 } }
+
+/// RFC 8628 for registered subscription clients on a headless terminal.
+/// Only the human code is displayed. The device code travels over stdin.
+priv fn device_sign_in(doors: std.json.Value, account: str, client: OAuthClient) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let device = text_at(doors, "device_authorization_endpoint")
+    let give = text_at(doors, "token_endpoint")
+    for url in [device.clone(), give.clone()] {
+        if !url.starts_with("https://") && !on_this_mac(url) { fail Failed { why: "no secure device sign-in endpoint" } }
+    }
+    let id = web_quoted(client.client_id)
+    let scope = if client.scope.is_empty() { "" } else { "&scope=${web_quoted(client.scope)}" }
+    let response = ask_web(device, "data = \"client_id=$id$scope\"\n")?
+    let auth = std.json.Value.parse(response) ?? fail Failed { why: "invalid device authorization response" }
+    let page = text_at(auth, "verification_uri")
+    let user = text_at(auth, "user_code")
+    let code = text_at(auth, "device_code")
+    let life = dig(auth, ["expires_in"]).as_i64() ?? 0
+    let interval = dig(auth, ["interval"]).as_i64() ?? 5
+    if (!page.starts_with("https://") && !on_this_mac(page)) || code.is_empty() || user.is_empty() || life <= 0 || interval < 1 {
+        fail Failed { why: "incomplete device authorization response" }
+    }
+    std.sys.Stdio.eprintln("Open ${plain(page)} and enter ${plain(user)}. Ctrl-C cancels.")
+    let until = std.sys.Clock.wall().ns + std.num.min(life, 3600) * 1_000_000_000
+    let form = "grant_type=urn:ietf:params:oauth:grant-type:device_code&client_id=$id&device_code=${web_quoted(code)}"
+    while !Halt.asked() {
+        if interval > 3600 { break }
+        let next = std.sys.Clock.wall().ns + interval * 1_000_000_000
+        if next >= until { break }
+        while std.sys.Clock.wall().ns < next && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(100)) }
+        if Halt.asked() || std.sys.Clock.wall().ns >= until { break }
+        let got = std.json.Value.parse(ask_web(give, "data = \"$form\"\n")?) ?? std.json.Value.Null
+        let cause = text_at(got, "error")
+        if cause == "authorization_pending" { continue }
+        if cause == "slow_down" { interval += 5; continue }
+        if !cause.is_empty() || text_at(got, "access_token").is_empty() { fail Failed { why: "device sign-in refused or expired" } }
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        let expires = if dig(got, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }
+        secret_put(VAULT, account, std.json.encode(Signed { access_token: text_at(got, "access_token"), refresh_token: text_at(got, "refresh_token"), expires_at: expires, client_id: client.client_id.clone(), token_endpoint: give, minted: now }))?
+        return
+    }
+    fail Failed { why: "device sign-in cancelled or expired" }
+}

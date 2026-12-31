@@ -107,6 +107,9 @@ test "project search preserves split characters and separators in file names" {
 test "chat link targets are identifiers rather than files or command flags" {
     let (agent, id) = chat_target(chat_url("fake", "a.2-7_q"))?
     assert agent == "fake" && id == "a.2-7_q"
+    let (roam, profile) = chat_target(chat_url("roam", "review-2"))?
+    assert roam == "roam" && profile == "review-2"
+    assert (try chat_target("bterm://chat/roam/review?token=x")) is .Err(_)
     let (omp, session) = chat_target(chat_url("omp", "s1"))?
     assert omp == "omp" && session == "s1"
     let (alias, sid) = chat_target("tern://chat/omp/s1")?
@@ -309,4 +312,23 @@ test "screen input uses target key conventions and ignores mouse releases outsid
     assert screen_pointer(ScreenView {}, "\u{1b}[<0;13;5m", cells, pixels, 640) is .None
     assert screen_pointer(ScreenView {}, "\u{1b}[<0;13;20M", cells, pixels, 640) is .None
     assert screen_pointer(ScreenView {}, "\u{1b}[<0;77;5M", cells, pixels, 640) is .None
+}
+
+test "Roam paste keeps control keys and newlines out of actions" {
+    let buffer = ""
+    assert roam_presses(mut buffer, "\x1b[200~a\r\n").is_empty()
+    let keys = roam_presses(mut buffer, "b\x19\x1b[201~")
+    assert keys.len() == 1
+    assert keys[0] is .Text(s) && s == "a\nb\x19"
+    let d = RoamDraft { words: "a😀x", caret: 5 }
+    let (_, pos) = roam_field(d)
+    assert pos == 3
+}
+
+test "Roam clears a draft on channel change and preserves it on rejected delivery" {
+    let d = RoamDraft { mode: "chat", words: "retry", waiting: true }
+    roam_sync(mut d, RoamView { state: "idle", lines: [], receipt: 1 })
+    assert !d.waiting && d.words == "retry"
+    roam_sync(mut d, RoamView { state: "idle", lines: [], mode: "shell", channel: "one" })
+    assert d.words.is_empty()
 }

@@ -347,6 +347,73 @@ def canvas_frame(spec, images):
                    'm='+str(int(i+4096<len(encoded)))+';'+encoded[i:i+4096]+'\033\\'
                    for i in range(0,len(encoded),4096))
 
+class Mount:
+    """Map a restricted entry to one native surface in its own pane."""
+    def __init__(self):
+        self.seq = 0
+        self.last = None
+
+    def send(self, verb, data):
+        sys.stdout.write('\033_tsp;'+verb+';'+json.dumps(data, separators=(',',':'),ensure_ascii=False)+'\033\\')
+
+    def close(self):
+        if self.seq:
+            self.send('x',dict(id='plugin',keep=False))
+            sys.stdout.flush()
+            self.seq = 0
+            self.last = None
+
+    def paint(self, text, images):
+        actions, nodes = [], []
+        for line in text.splitlines():
+            fields = line.split('\t',2)
+            # Input prompts and raster canvases use the existing PTY path.
+            if fields[0] in ('@canvas','@input') or len(nodes) >= 64:
+                self.close()
+                return display(text, images)
+            click = len(fields)==3 and fields[0]=='@act'
+            raw = fields[2] if click else line
+            sgr = re.findall(r'\033\[([0-9;]+)m',raw)
+            label = re.sub(r'[\x00-\x1f\x7f-\x9f]', '', re.sub(r'\033\[[0-9;]+m','',raw))
+            if len(label.encode()) > 240:
+                self.close()
+                return display(text, images)
+            props = dict(text=label)
+            node = dict(id='row'+str(len(nodes)), k='text', p=props)
+            if click:
+                actions.append(fields[:2])
+                node.update(k='button', id='button'+str(len(actions)))
+                props.update(text=f'{len(actions)}  {label}',actions={'click':str(len(actions))})
+            elif sgr:
+                tokens = {'1':'strong','3':'em','4':'link','31':'error','32':'success'}
+                style = ' '.join(tokens.get(k,'') for k in sgr[0].split(';'))
+                props.clear()
+                props['spans'] = [dict(t=label,s=style)]
+            nodes.append(node)
+        if nodes != self.last:
+            if not self.seq: self.send('o',dict(id='plugin',mode='screen'))
+            self.seq += 1
+            self.send('f',dict(sf='plugin',s=self.seq,ops=[['replace','main',dict(id='main',k='col',c=nodes)]]))
+            sys.stdout.flush()
+            self.last = nodes
+        return actions
+
+def surface_event(actions):
+    data = bytearray()
+    while len(data) < 4096 and select.select([0],[],[],0.2)[0]:
+        ch = os.read(0,1)
+        if not ch: return None
+        data += ch
+        if data.endswith(b'\033\\'):
+            if data.startswith(b'tsp;e;'):
+                try: msg = json.loads(data[6:-2])
+                except ValueError: break
+                if isinstance(msg,dict) and msg.get('sf')=='plugin' and msg.get('ev')=='action':
+                    for i,(_,name) in enumerate(actions,1):
+                        if msg.get('id')=='button'+str(i) and msg.get('act')==str(i): return name
+            break
+    return ''  # acknowledgements are not plugin input
+
 def display(text, images):
     actions = []
     print('\033[H\033[2J', end='')
@@ -366,6 +433,7 @@ def input_event(actions, old):
     if not key: return None
     if key=='\x1b' and select.select([0],[],[],0.02)[0]:
         suffix = os.read(0,1)
+        if suffix == b'_' and os.getenv('BTERM_UI_SURFACE')=='1': return surface_event(actions)
         if suffix in (b'[',b'O') and select.select([0],[],[],0.02)[0]:
             arrow = os.read(0,1)
             return 'key:'+{b'C':'ArrowRight',b'D':'ArrowLeft',b'H':'Home',b'F':'End',b'A':'ArrowUp',b'B':'ArrowDown'}.get(arrow,'Escape')
@@ -446,6 +514,7 @@ def main(prelude, ui_code, file, *args):
     answers = journal.read_text().splitlines(True) if journal and journal.is_file() else []
     events = os.getenv('BTERM_EVENTS','').splitlines()
     old = termios.tcgetattr(0) if block and os.isatty(0) else None
+    mount = Mount() if bundle and os.getenv('BTERM_UI_SURFACE')=='1' else None
     supervisor = Supervisor()
     if bundle: supervisor.ui_caps = set(bundle["caps"])
     if old: tty.setcbreak(0, termios.TCSANOW)
@@ -453,16 +522,18 @@ def main(prelude, ui_code, file, *args):
         try:
             while True:
                 text = render(Path(f.name), program, events, answers, journal, supervisor)
-                if block: actions = display(text, images)
-                event = supervisor.next_event(block)
-                if event is None:
-                    sys.stdout.write(text)
-                    break
-                if event == 'input':
+                if block: actions = mount.paint(text, images) if mount else display(text, images)
+                while True:
+                    event = supervisor.next_event(block)
+                    if event != 'input': break
                     event = input_event(actions, old)
-                    if event is None: break
+                    if event != '': break
+                if event is None:
+                    if not block: sys.stdout.write(text)
+                    break
                 events.append(event)
         finally:
+            if mount: mount.close()
             if old: termios.tcsetattr(0, termios.TCSANOW, old)
             supervisor.shutdown()
 
