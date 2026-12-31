@@ -198,6 +198,13 @@ async fn run_owned_command_inner(
 
     #[cfg(unix)]
     {
+        // The owner may have gone before this task got its first turn.
+        if !matches!(
+            cancel.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ) {
+            return Err(OwnedProcessError::Cancelled);
+        }
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -296,9 +303,45 @@ async fn run_owned_command_inner(
     }
 }
 
+/// Adds a byte to `log` whenever `command` is launched. The new process writes it
+/// before its program begins, so no later kill can hide that it was launched.
+#[cfg(all(test, unix))]
+pub(crate) fn record_launches(command: &mut Command, log: &std::path::Path) {
+    use std::os::fd::AsRawFd;
+
+    let log = std::fs::File::create(log).expect("create launch log");
+    // SAFETY: between fork and exec the child only calls write(2), which is
+    // async-signal-safe, on a descriptor the closure keeps open.
+    unsafe {
+        command.pre_exec(
+            move || match libc::write(log.as_raw_fd(), b"x".as_ptr().cast(), 1) {
+                1 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            },
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_cancelled_before_its_first_turn_never_launches() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let log = temp.path().join("launches");
+        let mut command = Command::new("true");
+        record_launches(&mut command, &log);
+
+        // This test has a single thread: the first poll queues the supervisor,
+        // which cannot take its turn before the run is dropped.
+        let mut run = Box::pin(run_owned_command(command, Duration::from_secs(5), 4096));
+        assert!(futures_util::poll!(&mut run).is_pending());
+        drop(run);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(std::fs::read(&log).expect("read launch log"), b"");
+    }
 
     #[tokio::test]
     async fn timeout_kills_descendants_before_their_delayed_side_effect() {

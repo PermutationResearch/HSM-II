@@ -321,7 +321,10 @@ async fn run_docker_stage(
     timeout: Duration,
     cancel: &mut oneshot::Receiver<()>,
 ) -> Result<(String, String, i32), String> {
+    // A cancellation that arrived while the container was being created wins:
+    // polling the start first could already launch it.
     tokio::select! {
+        biased;
         _ = cancel => Err("docker execution cancelled by its owner".to_string()),
         result = super::owned_process::run_owned_command(command, timeout, MAX_DOCKER_OUTPUT_BYTES) => {
             result.map_err(|error| error.to_string())
@@ -534,6 +537,26 @@ mod tests {
             .contains("cancelled"));
         let calls = std::fs::read_to_string(log).expect("read driver log");
         assert!(calls.contains("rm -f test-container"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_container_cancelled_before_its_start_is_never_started() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let log = temp.path().join("launches");
+        // Many rounds, since which of two ready futures goes first is chance.
+        for _ in 0..200 {
+            let mut start = tokio::process::Command::new("true");
+            super::super::owned_process::record_launches(&mut start, &log);
+            let (cancel_tx, mut cancel_rx) = oneshot::channel();
+            cancel_tx.send(()).expect("cancel before the start");
+            let result = run_docker_stage(start, Duration::from_secs(5), &mut cancel_rx).await;
+            assert!(result
+                .expect_err("cancellation is an error")
+                .contains("cancelled"));
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            assert_eq!(std::fs::read(&log).expect("read launch log"), b"");
+        }
     }
 
     #[cfg(unix)]
