@@ -115,7 +115,9 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     _exit(127);
   }
   // A machine takes seconds to go on: long enough for a second request to come.
-  if (state_n) sleep(1);
+  // MV_RESUME_MS is for what times a resume.
+  const char *wake = getenv("MV_RESUME_MS");
+  if (state_n) usleep((wake && *wake ? atoi(wake) : 1000) * 1000);
   close(ends[1]);
   fcntl(ends[0], F_SETFD, FD_CLOEXEC);
   if (!state_n && mark_cap >= 1) *mark = 1, *mark_n = 1;

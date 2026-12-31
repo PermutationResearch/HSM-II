@@ -219,7 +219,8 @@ used it and no command ran.
 
 - A copy sees the folders of its snapshot, or another `/work` with `--dir`. It
   may change them only with its own `--rw`.
-- A machine is not paused or saved while someone waits for a command in it.
+- A machine is not paused or saved while someone waits for a command in it. A
+  line to a port and a watch of a folder do not count: a pause ends them.
 - After a pause and in a copy the time of day is set, the random numbers are
   new, and the folder is mounted again. A program that had files of `/work`
   open has to open them again.
@@ -346,6 +347,10 @@ TCP connections to the same process and has their names looked up on the Mac.
   unnamed datagram or ping.
 - `allowOut` (addresses, blocks, names, `*.name`) goes before `denyOut`
   (addresses and blocks);
+- a name in `allowOut` opens ports 80 and 443 only, as on E2B; other ports need
+  an address or block. What the program sends has to ask for an allowed name too
+  (`Host` on port 80, the TLS server name on 443), or the connection is ended;
+- when all is shut, a name that is not allowed is not looked up either;
 - names in `allowOut` need `denyOut` to hold `0.0.0.0/0`, and what is written
   badly is refused in E2B's words;
 - `egressProxy` sends everything on through a SOCKS5 proxy, over TLS where

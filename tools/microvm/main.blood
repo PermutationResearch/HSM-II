@@ -517,7 +517,7 @@ priv fn made_ready(image: str, name: str, start: str, ready: str, me: str, guard
     if guarded { guard(mut k) }
     if there(named(snapshots(), name)?) { forget(name)? }
     let place = if k.place.is_empty() { "/" } else { k.place.clone() }
-    let machine = "build-${std.sys.Clock.wall().ns}"
+    let machine = "build-${random_letters(16u64)}"
     begin(machine, k, me)?
     defer { quietly_stop(machine) }
     start_service(machine, start, ready, place, me)?
@@ -575,7 +575,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             let k = kind_of(Wish { bare, dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone() }, me)?
             k.once = true
             say_what(mut o, k)?
-            let name = "run-${std.sys.Clock.wall().ns}"
+            let name = "run-${random_letters(16u64)}"
             begin(name, k, me)?
             return exec(name, o, input, if terminal { 0u32 } else { seconds }, me)?
         },

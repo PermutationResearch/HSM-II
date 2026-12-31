@@ -10,7 +10,8 @@ export async function origin(address, tls, port = 443) {
     if (req.url === "/headers") {
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ headers: { "x-token": req.headers["x-token"] } }));
-    } else res.end("ok");
+    } else if (req.url === "/host") res.end(req.headers.host);
+    else res.end("ok");
   };
   const http = plain(reply);
   const https = secure(tls, reply);

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -36,6 +37,81 @@ int32_t mv_fork(void) {
     signal(SIGINT, SIG_DFL);
   }
   return p;
+}
+
+// A new process and a line to it: `end` gets this side's end of the line in each
+// of the two. As mv_fork, or below zero if there is no process.
+int32_t mv_part(int32_t *end, size_t n) {
+  int ends[2];
+  if (!n || socketpair(AF_UNIX, SOCK_STREAM, 0, ends)) return -1;
+  for (int i = 0; i < 2; i++) fcntl(ends[i], F_SETFD, FD_CLOEXEC);
+  int32_t child = mv_fork();
+  int mine = child ? 0 : 1;
+  close(ends[!mine]);
+  if (child < 0) { close(ends[0]); return -1; }
+  end[0] = ends[mine];
+  return child;
+}
+
+// Hands an open file over such a line, or with `fd` below zero the news that
+// there is none.
+void mv_give(int32_t line, int32_t fd) {
+  char byte = fd < 0 ? 'n' : 'y';
+  struct iovec one = {&byte, 1};
+  union { struct cmsghdr head; char room[CMSG_SPACE(sizeof(int))]; } with = {0};
+  struct msghdr m = {.msg_iov = &one, .msg_iovlen = 1};
+  if (fd >= 0) {
+    m.msg_control = with.room;
+    m.msg_controllen = sizeof with.room;
+    struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+    h->cmsg_level = SOL_SOCKET;
+    h->cmsg_type = SCM_RIGHTS;
+    h->cmsg_len = CMSG_LEN(sizeof fd);
+    memcpy(CMSG_DATA(h), &fd, sizeof fd);
+  }
+  while (sendmsg(line, &m, 0) < 0 && errno == EINTR) {}
+}
+
+// The file that came over it, or -1.
+int32_t mv_take(int32_t line) {
+  char byte;
+  struct iovec one = {&byte, 1};
+  union { struct cmsghdr head; char room[CMSG_SPACE(sizeof(int))]; } with = {0};
+  struct msghdr m = {.msg_iov = &one, .msg_iovlen = 1, .msg_control = with.room, .msg_controllen = sizeof with.room};
+  ssize_t got;
+  while ((got = recvmsg(line, &m, 0)) < 0 && errno == EINTR) {}
+  struct cmsghdr *h = got == 1 ? CMSG_FIRSTHDR(&m) : NULL;
+  if (!h || h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) return -1;
+  int fd;
+  memcpy(&fd, CMSG_DATA(h), sizeof fd);
+  fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+  // One that is gone is an error to `mv_offer`, not a signal.
+  int yes = 1;
+  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
+#endif
+  return fd;
+}
+
+#ifdef SO_NOSIGPIPE
+enum { NO_SIGNAL = 0 };
+#else
+enum { NO_SIGNAL = MSG_NOSIGNAL };
+#endif
+
+// Sends what a connection takes at once: how much, or below zero when it is gone.
+int64_t mv_offer(int32_t fd, const uint8_t *p, size_t n) {
+  ssize_t k;
+  while ((k = send(fd, p, n, MSG_DONTWAIT | NO_SIGNAL)) < 0 && errno == EINTR) {}
+  if (k >= 0) return k;
+  return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS ? 0 : -1;
+}
+
+// Ends a connection for good, also where another process still has it open.
+void mv_hang_up(int32_t fd) {
+  if (fd < 0) return;
+  shutdown(fd, SHUT_RDWR);
+  close(fd);
 }
 
 // Notes that the server was asked to stop, which it looks at between

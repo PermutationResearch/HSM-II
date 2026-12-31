@@ -12,6 +12,7 @@ extern int waitpid(int, int *, int), kill(int, int), reboot(int), poll(void *, u
 extern int tcgetattr(int, void *), tcsetattr(int, int, const void *), atoi(const char *);
 extern int listen(int, int), accept(int, void *, void *);
 extern int socket(int, int, int), connect(int, const void *, unsigned), bind(int, const void *, unsigned), setsockopt(int, int, int, const void *, unsigned), shutdown(int, int);
+extern long send(int, const void *, size_t, int);
 extern long sendto(int, const void *, size_t, int, const void *, unsigned);
 extern void cfmakeraw(void *), sync(void), _exit(int), *malloc(size_t), free(void *), *opendir(const char *), *readdir(void *), (*signal(int, void (*)(int)))(int);
 extern void *memcpy(void *, const void *, size_t), *memset(void *, int, size_t);
@@ -29,7 +30,8 @@ extern int lsetxattr(const char *, const char *, const void *, size_t, int);
 extern void *realloc(void *, size_t);
 extern int getpagesize(void), swapon(const char *, int);
 extern long sysconf(int);
-extern int madvise(void *, size_t, int), sscanf(const char *, const char *, ...);
+extern int madvise(void *, size_t, int);
+extern unsigned long strtoul(const char *, char **, int);
 extern char *strchr(const char *, int);
 extern char *strstr(const char *, const char *);
 extern int access(const char *, int);
@@ -769,12 +771,16 @@ static int take(const char *to, const char *name, const char *owner, int content
   return bad;
 }
 
+// Small pieces go out at once, not when the last one has been taken.
+static void at_once(int s) { int yes = 1; setsockopt(s, 6, 1, &yes, 4); }
+
 // Joins the channel to a port of the guest.
 static int join_port(int port, int tell) {
   static char piece[65536];
   byte to[16] = {2, 0, port >> 8, port, 127, 0, 0, 1};
   int s = socket(2, 1 | CLOEXEC, 0);
   if (connect(s, to, 16)) { say(2, "microvm: nothing listens on that port\n"); return 1; }
+  at_once(s);
   if (tell) say(2, "microvm: joined\n");
   struct { int fd; short events, revents; } w[2] = {{0, IN, 0}, {s, IN, 0}};
   while (w[1].fd >= 0) {
@@ -789,9 +795,10 @@ static int join_port(int port, int tell) {
 // at 127.0.0.1:3128, and each connection goes to the host over our input and
 // output, as a letter, a number, a length, and the bytes. The host decides.
 static void put_piece(char kind, int id, const char *body, int n) {
-  char head[5] = {kind, id, id >> 8, n, n >> 8};
-  whole(1, head, 5);
-  whole(1, body, n);
+  static char all[5 + 65536];
+  all[0] = kind, all[1] = id, all[2] = id >> 8, all[3] = n, all[4] = n >> 8;
+  memcpy(all + 5, body, n);
+  whole(1, all, 5 + n);
 }
 
 // A program that ignores the proxy variables goes by the routes instead. They
@@ -964,16 +971,59 @@ static void by_the_routes(int *tun, int *door) {
   name_server();
 }
 
+// What a program has yet to take of its connection. It is asked for no more
+// (`s`) until it has taken most of it (`g`), so that one that is slow or still
+// holds up no other.
+enum { MOST_KEPT = 262144 };
+static struct pollfd { int fd; short events, revents; } w[4 + 100];
+static struct { struct texts left; size_t sent; int id; char full, last; } way[100];
+
+static void end_way(int i) {
+  close(w[4 + i].fd), w[4 + i].fd = -1;
+  free(way[i].left.at);
+  memset(&way[i], 0, sizeof way[i]);
+}
+
+// Gives it what it takes without waiting; 0 when it is gone.
+static int hand_on(int i, const char *p, size_t n) {
+  enum { NO_WAIT = 0x40, NO_SIGNAL = 0x4000 };
+  struct texts *t = &way[i].left;
+  if (way[i].sent < t->n) {
+    long k = send(w[4 + i].fd, t->at + way[i].sent, t->n - way[i].sent, NO_WAIT | NO_SIGNAL);
+    if (k < 0 && *__errno_location() != 11) return 0;
+    if (k > 0) way[i].sent += k;
+    if (way[i].sent == t->n) way[i].sent = t->n = 0;
+  }
+  if (n && !t->n) {
+    long k = send(w[4 + i].fd, p, n, NO_WAIT | NO_SIGNAL);
+    if (k < 0 && *__errno_location() != 11) return 0;
+    if (k > 0) p += k, n -= k;
+  }
+  if (n) {
+    // What has gone makes room for what comes.
+    if (way[i].sent > t->n / 2) {
+      t->n -= way[i].sent;
+      for (size_t at = 0; at < t->n; at++) t->at[at] = t->at[at + way[i].sent];
+      way[i].sent = 0;
+    }
+    if (!keep(t, p, n)) return 0;
+  }
+  size_t left = t->n - way[i].sent;
+  if (left) w[4 + i].events |= OUT; else w[4 + i].events &= ~OUT;
+  if (!way[i].full && left > MOST_KEPT) way[i].full = 1, put_piece('s', way[i].id, "", 0);
+  if (way[i].full && left < MOST_KEPT / 4) way[i].full = 0, put_piece('g', way[i].id, "", 0);
+  return left || !way[i].last;
+}
+
 static int egress(void) {
   static char in[5 + 65536], piece[32768];
   static byte sent[65536];
-  static struct { int fd; short events, revents; } w[4 + 100];
-  int of[100], have = 0, next = 1, yes = 1, tun = -1, routed = -1;
+  int have = 0, next = 1, yes = 1, tun = -1, routed = -1;
   byte at[16] = {2, 0, 3128 >> 8, 3128 & 255, 127, 0, 0, 1};
   int door = socket(2, 1 | CLOEXEC, 0);
   setsockopt(door, 1, 2, &yes, 4);
   if (door < 0 || bind(door, at, 16) || listen(door, 64)) return 1;
-  memset(of, 0, sizeof of);
+  put_piece('v', 0, "", 0); // we know `s` and `g`
   w[0].fd = 0, w[0].events = IN;
   w[1].fd = door, w[1].events = IN;
   if (!has_net) by_the_routes(&tun, &routed);
@@ -994,22 +1044,30 @@ static int egress(void) {
       int s = accept(w[from].fd, peer, &size), i = 0;
       while (i < 100 && w[4 + i].fd >= 0) i++;
       if (s >= 0 && i < 100) {
-        w[4 + i].fd = s, w[4 + i].revents = 0, of[i] = next;
+        at_once(s);
+        w[4 + i].fd = s, w[4 + i].revents = 0, w[4 + i].events = IN, way[i].id = next;
         next = next % 65535 + 1;
         unsigned at = (peer[2] << 8 | peer[3]) - FIRST_PORT;
-        if (from == 1) put_piece('o', of[i], "", 0);
+        if (from == 1) put_piece('o', way[i].id, "", 0);
         else if (at < KEPT) {
           char to[6];
           memcpy(to, went[at].to, 4), store((byte *)to + 4, went[at].port);
-          put_piece('t', of[i], to, 6);
-        } else close(s), w[4 + i].fd = -1;
+          put_piece('t', way[i].id, to, 6);
+        } else end_way(i);
       } else if (s >= 0) close(s);
     }
     for (int i = 0; i < 100; i++) {
       if (w[4 + i].fd < 0 || !w[4 + i].revents) continue;
+      if (w[4 + i].revents & OUT && !hand_on(i, "", 0)) {
+        if (!way[i].last) put_piece('c', way[i].id, "", 0);
+        end_way(i);
+        continue;
+      }
+      if (!(w[4 + i].revents & ~OUT)) continue;
+      if (way[i].last) { if (w[4 + i].revents & ~(IN | OUT)) end_way(i); continue; } // the program is gone
       long n = read(w[4 + i].fd, piece, sizeof piece);
-      if (n > 0) put_piece('d', of[i], piece, n);
-      else { put_piece('c', of[i], "", 0); close(w[4 + i].fd); w[4 + i].fd = -1; }
+      if (n > 0) put_piece('d', way[i].id, piece, n);
+      else { put_piece('c', way[i].id, "", 0); end_way(i); }
     }
     if (!w[0].revents) continue;
     long got = read(0, in + have, sizeof in - have);
@@ -1023,9 +1081,13 @@ static int egress(void) {
       if (h[0] == 'r') { looked_up(tun, id - 1, in + done + 5, n); done += 5 + n; continue; }
       if (h[0] == 'u' || h[0] == 'i') { came_back(tun, h[0] == 'u', id - 1, in + done + 5, n); done += 5 + n; continue; }
       for (int i = 0; i < 100; i++) {
-        if (w[4 + i].fd < 0 || of[i] != id) continue;
-        if (h[0] == 'd' && whole(w[4 + i].fd, in + done + 5, n)) continue;
-        close(w[4 + i].fd), w[4 + i].fd = -1;
+        if (w[4 + i].fd < 0 || way[i].id != id || way[i].last) continue;
+        if (h[0] == 's') { w[4 + i].events &= ~IN; continue; }
+        if (h[0] == 'g') { w[4 + i].events |= IN; continue; }
+        if (h[0] == 'd' && hand_on(i, in + done + 5, n)) continue;
+        // What it was sent before the end is still for it.
+        if (h[0] == 'c' && way[i].left.n) { way[i].last = 1, w[4 + i].events = OUT; continue; }
+        end_way(i);
         if (h[0] == 'd') put_piece('c', id, "", 0);
       }
       done += 5 + n;
@@ -1678,6 +1740,28 @@ static long read_file(const char *path, char *text, size_t cap) {
   return have;
 }
 
+// Only smaps headers start with a hexadecimal range. Skip offset, device
+// and inode without pulling the general scanf machinery into the guest.
+static int mapping_range(const char *row, unsigned long *lo, unsigned long *hi) {
+  char *p;
+  *lo = strtoul(row, &p, 16);
+  if (p == row || *p != '-') return 0;
+  const char *right = p + 1;
+  *hi = strtoul(right, &p, 16);
+  if (p == right || *p != ' ') return 0;
+  while (*p == ' ') ++p;
+  if (strncmp(p, "rw-p ", 5)) { *hi = 0; return 1; }
+  p += 5;
+  for (int i = 0; i < 3; ++i) {
+    while (*p == ' ') ++p;
+    if (!*p) { *hi = 0; return 1; }
+    while (*p && *p != ' ') ++p;
+  }
+  while (*p == ' ') ++p;
+  if (*p && strcmp(p, "[heap]")) *hi = 0;
+  return 1;
+}
+
 // Request huge pages in the persistent guest agent, before the command forks.
 // Only complete 2 MiB spans of private anonymous writable mappings are eligible.
 static int collapse_pages(char *reply, size_t cap) {
@@ -1691,9 +1775,7 @@ static int collapse_pages(char *reply, size_t cap) {
     char *next = strchr(row, '\n');
     if (next) *next++ = 0;
     unsigned long lo, hi;
-    char perms[5], name[16];
-    int fields = sscanf(row, "%lx-%lx %4s %*s %*s %*s %15s", &lo, &hi, perms, name);
-    if (fields >= 3 || !*row) {
+    if (!*row || mapping_range(row, &lo, &hi)) {
       if (end > start) {
         regions++;
         unsigned long first = (start + huge - 1) & ~(huge - 1);
@@ -1707,9 +1789,9 @@ static int collapse_pages(char *reply, size_t cap) {
       }
       if (!*row) break;
       start = lo;
-      end = !strcmp(perms, "rw-p") && (fields == 3 || !strcmp(name, "[heap]")) ? hi : 0;
+      end = hi;
       already = 0;
-    } else if (end) sscanf(row, "AnonHugePages: %lu", &already);
+    } else if (end && !strncmp(row, "AnonHugePages:", 14)) already = strtoul(row + 14, 0, 10);
     row = next ? next : maps + n;
   }
   return snprintf(reply, cap,

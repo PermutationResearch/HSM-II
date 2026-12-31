@@ -10,13 +10,22 @@ pub const CA_BUNDLE: str = "/etc/ssl/certs/ca-certificates.crt"
 pub fn tls_helper(dir: str, socket: str, words: Vec<str>) -> Option<i32> needs { Stay, Door } fails { Refused, std.sys.IoError } {
     let at = std.path.join(dir, socket)
     if call(at) is .Some(fd) { return .Some(fd) }
-    let script = std.path.join(dir, "tls.py")
-    std.sys.Fs.write_atomic(script, std.bytes.of_str(built_in(4i32)))?
-    let all: Vec<str> = [script.clone()]
-    for w in words { all.push(w.clone()) }
-    alone("/usr/bin/python3", all)?
-    for _ in 0..400 {
-        std.sys.Clock.sleep(std.time.millis(50))
+    // Connections are made side by side, but one helper answers them all: whoever
+    // has the lock starts it, the others wait for it.
+    let lock = std.sys.Fs.open("$at.lock", .ReadWriteCreate)?
+    defer { let _ = try std.sys.Fs.close(move lock) }
+    let mine = false
+    for _ in 0..2_000 {
+        if !mine && (try std.sys.Fs.lock(lock, .Exclusive)) is .Ok(_) {
+            mine = true
+            if call(at) is .Some(fd) { return .Some(fd) }
+            let script = std.path.join(dir, "tls.py")
+            std.sys.Fs.write_atomic(script, std.bytes.of_str(built_in(4i32)))?
+            let all: Vec<str> = [script.clone()]
+            for w in words { all.push(w.clone()) }
+            alone("/usr/bin/python3", all)?
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
         if call(at) is .Some(fd) { return .Some(fd) }
     }
     .None

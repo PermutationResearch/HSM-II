@@ -178,7 +178,7 @@ def message(head):
 def reach(ip, host):
     context = ssl.create_default_context()
     context.set_alpn_protocols(["http/1.1"])
-    plain = socket.create_connection((ip, 443), timeout=30)
+    plain = quick(socket.create_connection((ip, 443), timeout=30))
     plain.settimeout(IDLE)
     try:
         return context.wrap_socket(plain, server_hostname=host)
@@ -498,6 +498,12 @@ def join(raw, me, name, port):
     finally:
         child.kill()
         child.wait()
+
+
+def quick(sock):
+    """Small pieces go out at once, not when the last one has been taken."""
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return sock
 
 
 def pipe(a, b):
@@ -923,7 +929,7 @@ class Two:
 
 def one(two, to):
     """HTTP/1.1 after the handshake: the bytes go to the server and back."""
-    inside = socket.create_connection(("127.0.0.1", to))
+    inside = quick(socket.create_connection(("127.0.0.1", to)))
 
     def back():
         try:
@@ -966,7 +972,7 @@ def to_proxy(conn):
     ip, port, name, authorities = line.decode().split()
     own = None if authorities == "-" else base64.b64decode(authorities).decode()
     context = ssl.create_default_context(cadata=own)
-    with socket.create_connection((ip, int(port)), timeout=30) as plain:
+    with quick(socket.create_connection((ip, int(port)), timeout=30)) as plain:
         with context.wrap_socket(plain, server_hostname=name) as outside:
             outside.settimeout(None)
             conn.settimeout(None)
@@ -983,6 +989,8 @@ def serve(door, work, alive):
         except socket.timeout:
             continue
         conn.settimeout(120)
+        if conn.family != socket.AF_UNIX:
+            quick(conn)
 
         def one(c=conn):
             try:
@@ -1025,7 +1033,7 @@ def main():
                     two.close()
                 return
             with context.wrap_socket(conn, server_side=True) as outside:
-                inside = socket.create_connection(("127.0.0.1", int(to)))
+                inside = quick(socket.create_connection(("127.0.0.1", int(to))))
                 tunnel(inside, outside)
 
         return serve(door, through, lambda: os.getppid() == server)

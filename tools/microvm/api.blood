@@ -520,7 +520,8 @@ priv fn end_in(id: str, seconds: i64) needs { Stay } fails { Wrong, Refused, std
 
 /// What traffic that wakes a sandbox gives it: the lifetime it was made with,
 /// and 300 s at least. A command from this machine's line leaves it as it was.
-pub fn rouse(id: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+pub fn rouse(id: str, me: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    team_has_room(1u64)?
     let dir = named(machines(), id)?
     let life = life_in(dir)
     if life.asked > 0u64 {
@@ -665,6 +666,8 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     // What this node was asked to start, and what became of it.
     count_create("a")
     begin_with(id, k, life, s.me)?
+    // Whoever asked is told of a failure only, and could never end it.
+    defer { if !done { let _gone: Option<()> = try stop(id) } }
     // Without a snapshot nothing of the template's service is going yet.
     let service = std.path.join(std.path.join(images(), snapshot ?? image ?? ""), "service.json")
     if there(service) { std.sys.Fs.write_atomic(std.path.join(std.path.join(machines(), id), "service.json"), std.sys.Fs.read(service)?)? }

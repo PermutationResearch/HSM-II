@@ -1,9 +1,10 @@
 // The official e2b package against the server over the stand-in (try.sh).
 import assert from "node:assert/strict";
-import { execSync, spawn } from "node:child_process";
+import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { createServer as createPlain } from "node:http";
 import { createServer } from "node:https";
 import tls from "node:tls";
 import net from "node:net";
@@ -26,6 +27,20 @@ await step("create", async () => {
   });
 });
 if (!box) process.exit(1);
+// One whose keeper is gone, as after a restart of the computer, and whose time is
+// over: the server clears it away within a minute, which the last step looks at.
+const lost = await Sandbox.create("base", { timeoutMs: 60_000 });
+const lostDir = `${process.env.MICROVM_HOME}/machines/${lost.sandboxId}`;
+const lostPid = execFileSync("sudo", ["cat", `${lostDir}/pid`])
+  .toString()
+  .trim();
+execFileSync("sudo", ["kill", "-9", lostPid]);
+execFileSync("sudo", [
+  "python3",
+  "-c",
+  'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["ends"] -= 3600; json.dump(d, open(p, "w"))',
+  `${lostDir}/life.json`,
+]);
 await step("info", async () => {
   const info = await box.getInfo();
   assert.equal(info.metadata.team, "red");
@@ -492,6 +507,82 @@ await step("pause and connect", async () => {
   await Sandbox.connect(box.sandboxId);
   assert.equal((await box.commands.run("echo back")).stdout, "back\n");
 });
+await step("a pause or snapshot does not wait for open ports and watches", async () => {
+  const other = await Sandbox.create("base", { timeoutMs: 300_000 });
+  try {
+    await other.files.write(
+      "/tmp/hold.py",
+      `import http.server,os,time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200); s.end_headers(); s.wfile.write(b"first "); s.wfile.flush()
+        while s.path == "/hold" and not os.path.exists("/tmp/go-on-${other.sandboxId}"): time.sleep(.05)
+        s.wfile.write(b"last")
+    def log_message(*a): pass
+http.server.ThreadingHTTPServer(("127.0.0.1", 8123), H).serve_forever()
+`,
+    );
+    await other.commands.run("python3 /tmp/hold.py", { background: true });
+    const ask = (path) =>
+      fetch(`${process.env.E2B_SANDBOX_URL}${path}`, {
+        headers: {
+          "E2b-Sandbox-Id": other.sandboxId,
+          "E2b-Sandbox-Port": "8123",
+          "e2b-traffic-access-token": other.trafficAccessToken ?? "",
+        },
+        signal: AbortSignal.timeout(20_000),
+      });
+    const until = Date.now() + 10_000;
+    while ((await ask("/")).status !== 200 && Date.now() < until);
+    await other.files.makeDir("/tmp/watched");
+    await other.files.watchDir("/tmp/watched", () => {}, { onExit: () => {} });
+    const held = await ask("/hold");
+    assert.equal(held.status, 200);
+    // A snapshot leaves the line as it is.
+    const kept = await other.createSnapshot();
+    await other.files.write(`/tmp/go-on-${other.sandboxId}`, "");
+    assert.equal(await held.text(), "first last");
+    await other.files.remove(`/tmp/go-on-${other.sandboxId}`);
+    await Sandbox.deleteSnapshot(kept.snapshotId);
+    const cut = (await ask("/hold")).text().catch(() => "cut");
+    await other.pause();
+    assert.notEqual(await cut, "first last");
+    await Sandbox.connect(other.sandboxId);
+    // The stand-in keeps no memory, so the server in it is started anew.
+    await other.commands.run("python3 /tmp/hold.py", { background: true });
+    const again = Date.now() + 10_000;
+    while ((await ask("/")).status !== 200 && Date.now() < again);
+    assert.equal(await (await ask("/")).text(), "first last");
+  } finally {
+    await other.kill();
+  }
+});
+await step("a create that fails leaves nothing that runs", async () => {
+  const before = (await Sandbox.list().nextItems()).length;
+  const broken = `${process.env.MICROVM_HOME}/images/base/service.json`;
+  execFileSync("sudo", ["mkdir", broken]);
+  try {
+    await assert.rejects(Sandbox.create("base", { timeoutMs: 60_000 }));
+  } finally {
+    execFileSync("sudo", ["rmdir", broken]);
+  }
+  assert.equal((await Sandbox.list().nextItems()).length, before);
+});
+await step("traffic does not wake more sandboxes than the team may have", async () => {
+  const team = { apiKey: process.env.TEAM_KEY };
+  const first = await Sandbox.create("base", {
+    ...team,
+    timeoutMs: 60_000,
+    lifecycle: { onTimeout: "pause", autoResume: true },
+  });
+  await first.pause();
+  const second = await Sandbox.create("base", { ...team, timeoutMs: 60_000 });
+  await assert.rejects(first.commands.run("true"));
+  assert.equal((await first.getInfo()).state, "paused");
+  await second.kill();
+  assert.equal((await first.commands.run("echo woken")).stdout, "woken\n");
+  await first.kill();
+});
 await step("requests that meet a sandbox while it wakes", async () => {
   const other = await Sandbox.create("base", { timeoutMs: 300_000 });
   const api = (method, path) =>
@@ -549,8 +640,12 @@ await step("network rules, a change of them, and a secret added on the way out",
   });
   try {
     assert.equal(await status(ruled, "https://allowed.test"), "200 200");
-    assert.equal(await status(ruled, `http://allowed.test:${target.http}`), "200 000");
+    // As on E2B, a name opens ports 80 and 443 only.
+    assert.equal(await status(ruled, `http://allowed.test:${target.http}`), "403 000");
     assert.equal(await status(ruled, "https://blocked.test"), "000 403");
+    // A name that is not allowed is not looked up: one that nobody has gets the
+    // same answer.
+    assert.equal(await status(ruled, "https://no-such-name.test"), "000 403");
     // A private address stays shut.
     assert.equal(await status(ruled, "http://10.0.0.1/"), "403 000");
     const echo = await ruled.commands.run("curl -s -m 20 http://headers.test/headers");
@@ -600,6 +695,23 @@ await step("network rules, a change of them, and a secret added on the way out",
   await box.updateNetwork({ denyOut: ["0.0.0.0/0"], allowOut: ["allowed.test"] });
   assert.equal(await direct("https://allowed.test"), "200 000");
   assert.equal(await direct("https://blocked.test"), "000 000");
+  // Nor does an allowed name lead to another host at the same address.
+  const web = createPlain((req, res) => res.end(req.headers.host));
+  await once(web.listen(80, insideAddress), "listening");
+  try {
+    const posing = "--connect-to blocked.test:443:allowed.test:443 https://blocked.test";
+    assert.equal(await status(box, posing), "000 200");
+    assert.equal(await direct(posing), "000 000");
+    assert.equal(await direct("http://allowed.test/"), "200 000");
+    assert.equal(await direct("-H 'Host: blocked.test' http://allowed.test/"), "000 000");
+    const said = await box.commands.run(
+      "curl -s -m 15 -H 'Host: blocked.test' http://allowed.test/",
+    );
+    assert.equal(said.stdout, "allowed.test");
+  } finally {
+    web.closeAllConnections();
+    web.close();
+  }
   await box.updateNetwork({});
   assert.ok(await Secret.destroy("api-token"));
 });
@@ -725,6 +837,74 @@ await step("header rules go with every request, and bodies stream both ways", as
   }
 });
 const socksTarget = await origin(insideAddress, certificate);
+await step("a connection that is still holds up no other, and loses nothing", async () => {
+  const size = 8 << 20;
+  const held = [];
+  let took = 0;
+  const quiet = (s) => s.on("error", () => {});
+  // One that takes nothing until it is told to, and one that only sends.
+  const taker = net.createServer({ pauseOnConnect: true }, (s) => held.push(quiet(s)));
+  const giver = net.createServer((s) => quiet(s).end(Buffer.alloc(size, "x")));
+  for (const s of [taker, giver]) await once(s.listen(0, insideAddress), "listening");
+  const go = `/tmp/go-${process.pid}`;
+  const connect = (server) => `import os,socket,time
+s=socket.create_connection(("127.0.0.1",3128))
+s.sendall(b"CONNECT allowed.test:${server.address().port} HTTP/1.1\\r\\n\\r\\n")
+`;
+  const other = async (what) => {
+    // Until the still one has filled all that is between.
+    await new Promise((done) => setTimeout(done, 500));
+    const began = performance.now();
+    assert.equal(await status(box, "https://allowed.test"), "200 200", what);
+    assert.ok(performance.now() - began < 3_000, what);
+  };
+  try {
+    await box.files.write(
+      "/tmp/push.py",
+      `${connect(taker)}s.recv(99)\ns.sendall(b"y"*${size})\ns.close()\n`,
+    );
+    const push = await box.commands.run("python3 /tmp/push.py", { background: true });
+    await other("beside a server that takes nothing");
+    held[0].on("data", (d) => (took += d.length));
+    const end = once(held[0], "close");
+    held[0].resume();
+    await push.wait();
+    await end;
+    assert.equal(took, size);
+    await box.files.write(
+      "/tmp/pull.py",
+      `${connect(giver)}n=0
+while not os.path.exists("${go}"): time.sleep(.05)
+while True:
+    d=s.recv(65536)
+    if not d: break
+    n+=d.count(b"x")
+print(n)
+`,
+    );
+    const pull = await box.commands.run("python3 /tmp/pull.py", { background: true });
+    await other("beside a program that takes nothing");
+    await box.files.write(go, "");
+    assert.equal((await pull.wait()).stdout, `${size}\n`);
+    // Nor does a host that never answers, by the proxy or by the routes.
+    execSync("sudo iptables -I INPUT -p tcp --dport 9999 -j DROP");
+    try {
+      for (const how of ["", "--noproxy '*'"]) {
+        const dead = `curl -s -m 20 ${how} https://allowed.test:9999/`;
+        const asked = await box.commands.run(dead, { background: true });
+        await other("beside a host that does not answer");
+        await asked.kill();
+      }
+    } finally {
+      execSync("sudo iptables -D INPUT -p tcp --dport 9999 -j DROP");
+    }
+  } finally {
+    await box.files.remove(go).catch(() => {});
+    for (const s of held) s.destroy();
+    taker.close();
+    giver.close();
+  }
+});
 await step("an egress proxy that speaks SOCKS5", async () => {
   const went = [];
   const asked = (from) => {
@@ -946,6 +1126,12 @@ await step("a lifetime counts from when the sandbox runs, and ends it", async ()
   assert.equal((await short.commands.run("echo here")).stdout, "here\n");
   await new Promise((r) => setTimeout(r, 4000));
   assert.equal(await short.isRunning(), false);
+});
+await step("a sandbox that lost its keeper is cleared away when its time is over", async () => {
+  const there = () => spawnSync("sudo", ["test", "-e", lostDir]).status === 0;
+  const until = Date.now() + 65_000;
+  while (there() && Date.now() < until) await new Promise((r) => setTimeout(r, 500));
+  assert.equal(there(), false);
 });
 await step("kill", async () => {
   assert.ok(await box.kill());

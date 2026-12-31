@@ -40,11 +40,11 @@ trap 'rm -f "$hosts/client" "$hosts/server"; rmdir "$hosts"' EXIT
 cp /etc/hosts "$hosts/client"
 cp "$hosts/client" "$hosts/server"
 echo "$inside upstream.test allowed.test blocked.test headers.test" >> "$hosts/server"
-sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=443
+sudo sysctl -qw net.ipv4.ip_unprivileged_port_start=80
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=upstream.test -addext "subjectAltName=DNS:upstream.test,DNS:allowed.test,DNS:blocked.test,DNS:headers.test,IP:$inside" -keyout /tmp/upstream.key -out /tmp/upstream.crt 2>/dev/null
 cat /etc/ssl/certs/ca-certificates.crt /tmp/upstream.crt >/tmp/authorities.pem
 # As root, as the guest changes to the user it is asked for.
-sudo env MV_GUEST_HOSTS="$hosts/client" SSL_CERT_FILE=/tmp/authorities.pem MICROVM_EGRESS_INTERNAL_ALLOW=$MICROVM_EGRESS_INTERNAL_ALLOW MICROVM_HOME=$MICROVM_HOME MV_GUEST=$MV_GUEST MICROVM_KERNEL=$MICROVM_KERNEL MV_CPUS=$MV_CPUS MV_CGROUP=$MV_CGROUP MV_CGROUP_TOP=${MV_CGROUP_TOP:-} MV_INIT=$MV_INIT MV_BALLOON=$MV_BALLOON MV_BUILD_SECONDS=$MV_BUILD_SECONDS MICROVM_S3_COPY_BYTES=${MICROVM_S3_COPY_BYTES:-} MICROVM_S3_MOUNTS_ALLOW_PRIVATE=${MICROVM_S3_MOUNTS_ALLOW_PRIVATE:-} \
+sudo env MV_GUEST_HOSTS="$hosts/client" SSL_CERT_FILE=/tmp/authorities.pem MICROVM_EGRESS_INTERNAL_ALLOW=$MICROVM_EGRESS_INTERNAL_ALLOW MICROVM_HOME=$MICROVM_HOME MV_GUEST=$MV_GUEST MICROVM_KERNEL=$MICROVM_KERNEL MV_CPUS=$MV_CPUS MV_CGROUP=$MV_CGROUP MV_CGROUP_TOP=${MV_CGROUP_TOP:-} MV_INIT=$MV_INIT MV_BALLOON=$MV_BALLOON MV_BUILD_SECONDS=$MV_BUILD_SECONDS MV_RESUME_MS=${MV_RESUME_MS:-} MICROVM_S3_COPY_BYTES=${MICROVM_S3_COPY_BYTES:-} MICROVM_S3_MOUNTS_ALLOW_PRIVATE=${MICROVM_S3_MOUNTS_ALLOW_PRIVATE:-} \
   unshare --mount sh -ec 'mount --bind "$1" /etc/hosts; exec "$2" serve --port 4999' _ "$hosts/server" "$top/microvm" >/tmp/serve.log 2>&1 &
 for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4999/health && break; sleep 0.2; done
 mkdir -p /tmp/sdk && cp standin/*.mjs /tmp/sdk/ && cd /tmp/sdk
